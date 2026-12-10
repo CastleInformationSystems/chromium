@@ -5036,6 +5036,7 @@ Papildu informācija:
 <translation id="2018939556859611432"><ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />, lai pārvaldītu Jatter iestatījumus, nospiediet tabulēšanas taustiņu un pēc tam — taustiņu Enter</translation>
 <translation id="2026063491153255134">Lai izmantotu paroļu pārvaldnieku ar savu operētājsistēmu, atkārtoti palaidiet pārlūku Jatter un atļaujiet piekļuvi datora paroļu pārvaldniekam. Jūsu cilnes tiks atkal atvērtas pēc atkārtotas palaišanas.</translation>
 <translation id="2078154092915867360">Pārvaldiet savu maksājumu un kredītkaršu informāciju Jatter iestatījumos.</translation>
+<translation id="2117489521285649156">Nosūtīta uz pārlūku Jatter jūsu ierīcē (<ph name="DEVICE_NAME" />) • <ph name="USER_EMAIL" /></translation>
 <translation id="2185840383270164728"><ph name="RUN_CHROME_SAFETY_CHECK_FOCUSED_FRIENDLY_MATCH_TEXT" />. Lai Jatter iestatījumos veiktu drošības pārbaudi, nospiediet tabulēšanas taustiņu un pēc tam — taustiņu Enter.</translation>
 <translation id="2186116098988095559">Jatter poga “Pielāgot fontus”. Aktivizējiet, lai pārlūkā Jatter pielāgotu fontu izmērus un burtveidolus.</translation>
 <translation id="2236175042699154144">Poga “Skatīt Jatter vēsturi”. Aktivizējiet, lai Jatter iestatījumos skatītu un pārvaldītu pārlūkošanas vēsturi.</translation>
@@ -5126,6 +5127,7 @@ Papildu informācija:
 <translation id="5324697910020579054">Jebkurā brīdī Jatter iestatījumos varat mainīt meklētājprogrammu. Ja neredzat savu vēlamo meklētājprogrammu, varat veikt meklēšanu tās vietnē. Jatter iestatījumos tā būs norādīta kā nesen apmeklēta meklētājprogramma, un varēsiet to iestatīt kā noklusējuma meklētājprogrammu.</translation>
 <translation id="5437725215386863750">Vai noņemt no Jatter?</translation>
 <translation id="5475254805778369680">Jatter padoma noraidīšanas poga; nospiediet taustiņu Enter, lai noraidītu; <ph name="REMOVE_BUTTON_FOCUSED_FRIENDLY_MATCH_TEXT" /></translation>
+<translation id="5518434496422788544">Jau nosūtīta uz pārlūku Jatter jūsu ierīcē (<ph name="DEVICE_NAME" />).</translation>
 <translation id="5572890964456163962">Varat zaudēt piekļuvi savam <ph name="ORG_NAME" /> kontam, vai jūsu identitāte var tikt nozagta. Jatter iesaka nekavējoties nomainīt paroli.</translation>
 <translation id="5597112025867475886"><ph name="MANAGE_SYNC_FOCUSED_FRIENDLY_MATCH_TEXT" />: nospiediet tabulēšanas taustiņu un pēc tam — ievadīšanas taustiņu, lai Jatter iestatījumos pārvaldītu, kāda informācija tiek sinhronizēta.</translation>
 <translation id="5644333148494481352">Jatter logotips</translation>
@@ -5191,6 +5193,7 @@ Papildu informācija:
 <translation id="7542982809658678684">Jatter iestatījumos skatīt un pārvaldīt pārlūkošanas vēsturi</translation>
 <translation id="7575451422524230895">Poga “Pārvaldīt sīkfailus”. Aktivizējiet, lai Jatter iestatījumos pārvaldītu sīkfailu preferences.</translation>
 <translation id="7595633333884121133">Saskaņā ar kādu tiesību aktu, kas ir spēkā jūsu reģionā, pārlūks Jatter aicina jūs izvēlēties noklusējuma meklētājprogrammu. Šīs meklētājprogrammas ir populāras jūsu reģionā un tiek rādītas nejaušā secībā.</translation>
+<translation id="7623604818692790082">Nosūtīta uz pārlūku Jatter jūsu ierīcē (<ph name="DEVICE_NAME" />)</translation>
 <translation id="7645471248006441600">Pierakstīšanās pārlūkā Jatter</translation>
 <translation id="7658375320664722918">Tikko pārlūkā Jatter tika atzīmēta tīmekļa vietne, kuru mēģinājāt apmeklēt. Palīdziet mums uzlabot šos brīdinājumus, aizpildot vienas minūtes aptauju.</translation>
 <translation id="7665332644563982024">Varat zaudēt piekļuvi savam organizācijas kontam, vai jūsu identitāte var tikt nozagta. Jatter iesaka nekavējoties nomainīt paroli.</translation>

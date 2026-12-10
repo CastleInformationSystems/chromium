@@ -5037,6 +5037,7 @@ Farðu í <ph name="BEGIN_LINK" />greiðslustillingar<ph name="END_LINK" /> til 
 <translation id="2018939556859611432"><ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />, ýttu á dálkalykilinn (Tab) og svo á Enter til að stjórna stillingum Jatter</translation>
 <translation id="2026063491153255134">Til að nota Aðgangsorðastjórnun með stýrikerfinu þínu skaltu endurræsa Jatter og veita aðgang að aðgangsorðastjórnun tölvunnar. Fliparnir þínir opnast aftur eftir endurræsingu.</translation>
 <translation id="2078154092915867360">Stjórnaðu greiðslunum þínum og kreditkortaupplýsingum í stillingum Jatter</translation>
+<translation id="2117489521285649156">Sent í Jatter í <ph name="DEVICE_NAME" /> • <ph name="USER_EMAIL" /></translation>
 <translation id="2185840383270164728"><ph name="RUN_CHROME_SAFETY_CHECK_FOCUSED_FRIENDLY_MATCH_TEXT" />, ýttu á dálkalykilinn (Tab) og svo Enter til að keyra öryggisathugun í stillingum Jatter</translation>
 <translation id="2186116098988095559">Hnappurinn „Sérsníða leturgerðir í Jatter“, virkjaðu til að sérsníða leturstærðir og leturgerðir í Jatter</translation>
 <translation id="2236175042699154144">Hnappurinn „Skoða Jatter ferilinn þinn“, virkjaðu til að skoða og stjórna vafraferlinum þínum í stillingum Jatter</translation>
@@ -5127,6 +5128,7 @@ Farðu í <ph name="BEGIN_LINK" />greiðslustillingar<ph name="END_LINK" /> til 
 <translation id="5324697910020579054">Þú getur skipt um leitarvél hvenær sem er í stillingum Jatter. Ef þú sérð ekki leitarvélina sem þú vilt nota geturðu leitað á vefsvæði hennar. Þú munt sjá hana á listanum yfir nýlega heimsóttar leitarvélar í stillingum Jatter og þú getur stillt hana sem sjálfgefna.</translation>
 <translation id="5437725215386863750">Fjarlægja úr Jatter?</translation>
 <translation id="5475254805778369680">Hnappur til að hunsa ábendingu frá Jatter, ýttu á Enter til að hunsa, <ph name="REMOVE_BUTTON_FOCUSED_FRIENDLY_MATCH_TEXT" /></translation>
+<translation id="5518434496422788544">Þegar sent til Jatter í <ph name="DEVICE_NAME" /></translation>
 <translation id="5572890964456163962">Þú gætir glatað aðganginum að <ph name="ORG_NAME" /> reikningnum þínum eða orðið fyrir auðkennisstuldi. Jatter mælir með því að þú skiptir um aðgangsorð núna.</translation>
 <translation id="5597112025867475886"><ph name="MANAGE_SYNC_FOCUSED_FRIENDLY_MATCH_TEXT" />, ýttu á dálkalykilinn (Tab) og svo „Enter“ til að opna stillingar Jatter og stjórna því hvaða upplýsingar þú samstillir</translation>
 <translation id="5644333148494481352">Jatter lógóið</translation>
@@ -5192,6 +5194,7 @@ Farðu í <ph name="BEGIN_LINK" />greiðslustillingar<ph name="END_LINK" /> til 
 <translation id="7542982809658678684">Skoða og stjórna vafraferli í stillingum Jatter</translation>
 <translation id="7575451422524230895">Hnappurinn „Stjórna fótsporum“, virkjaðu til að stjórna fótsporastillingum í stillingum Jatter</translation>
 <translation id="7595633333884121133">Lög á þínu svæði skylda Jatter til að biðja þig um að velja sjálfgefna leitarvél. Þessar leitarvélar eru vinsælar á þínu svæði og birtast í handahófskenndri röð.</translation>
+<translation id="7623604818692790082">Sent í Jatter í <ph name="DEVICE_NAME" /></translation>
 <translation id="7645471248006441600">Skráðu þig inn á Jatter</translation>
 <translation id="7658375320664722918">Jatter var rétt í þessu að flagga vefsvæði sem þú reyndir að opna. Taktu þátt í örstuttri könnun til að hjálpa okkur að bæta þessar viðvaranir.</translation>
 <translation id="7665332644563982024">Þú gætir misst aðgang að fyrirtækisreikningnum eða orðið fyrir auðkennisstuldi. Jatter mælir með því að þú skiptir um aðgangsorð núna.</translation>

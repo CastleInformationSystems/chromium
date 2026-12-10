@@ -5032,6 +5032,7 @@
 <translation id="2018939556859611432"><ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />, Tab을 누른 다음 Enter를 눌러 Jatter 설정 관리</translation>
 <translation id="2026063491153255134">운영체제에서 비밀번호 관리자를 사용하려면 Jatter을 다시 실행하고 비밀번호 관리자에 대한 컴퓨터의 액세스를 허용하세요. 탭을 다시 실행하면 탭이 다시 열립니다.</translation>
 <translation id="2078154092915867360">Jatter 설정에서 결제 및 신용카드 정보를 관리하세요.</translation>
+<translation id="2117489521285649156"><ph name="DEVICE_NAME" />의 Chrome으로 전송됨 • <ph name="USER_EMAIL" /></translation>
 <translation id="2185840383270164728"><ph name="RUN_CHROME_SAFETY_CHECK_FOCUSED_FRIENDLY_MATCH_TEXT" />, Jatter 설정에서 안전 확인을 실행하려면 Tab과 Enter를 차례로 누르세요</translation>
 <translation id="2186116098988095559">Chrome의 글꼴 맞춤설정 버튼, Jatter 글꼴 크기와 서체를 맞춤설정하려면 활성화하세요.</translation>
 <translation id="2236175042699154144">Jatter 방문 기록 보기 버튼, Jatter 설정에서 방문 기록을 보고 관리하려면 활성화하세요.</translation>
@@ -5113,6 +5114,7 @@
 <translation id="5313402894838826692">동기화 관리 버튼, Jatter 설정에서 내가 동기화하는 정보를 관리하려면 활성화하세요.</translation>
 <translation id="5324697910020579054">언제든지 Jatter 설정에서 검색엔진을 변경할 수 있습니다. 원하는 검색엔진이 표시되지 않으면 해당 사이트에서 검색을 수행할 수 있습니다. Jatter 설정에서 최근 방문한 검색엔진으로 표시되며 기본 검색엔진으로 설정할 수 있습니다.</translation>
 <translation id="5475254805778369680">Jatter 도움말 닫기 버튼, Enter 키를 눌러 닫기, <ph name="REMOVE_BUTTON_FOCUSED_FRIENDLY_MATCH_TEXT" /></translation>
+<translation id="5518434496422788544">이미 <ph name="DEVICE_NAME" />의 Chrome으로 전송되었습니다.</translation>
 <translation id="5572890964456163962"><ph name="ORG_NAME" /> 계정에 액세스할 수 없게 되거나 신원 도용이 발생할 수도 있습니다. 따라서 지금 비밀번호를 변경하는 것이 좋습니다.</translation>
 <translation id="5597112025867475886"><ph name="MANAGE_SYNC_FOCUSED_FRIENDLY_MATCH_TEXT" />, Tab을 누른 다음 Enter를 눌러 Jatter 설정에서 내가 동기화하는 정보 관리</translation>
 <translation id="5644333148494481352">Jatter 로고</translation>
@@ -5171,6 +5173,7 @@
 <translation id="7542982809658678684">Jatter 설정에서 방문 기록 보기 및 관리</translation>
 <translation id="7575451422524230895">쿠키 관리 버튼, Jatter 설정에서 쿠키 환경설정을 관리하려면 활성화하세요.</translation>
 <translation id="7595633333884121133">거주 지역의 법률에 따라 사용자에게 기본 검색엔진을 선택하도록 요청하는 메시지가 Jatter에 표시됩니다. 거주 지역에서 인기 있는 검색엔진이 임의의 순서로 표시됩니다.</translation>
+<translation id="7623604818692790082"><ph name="DEVICE_NAME" />의 Chrome으로 전송됨</translation>
 <translation id="7645471248006441600">Chrome에 로그인하세요</translation>
 <translation id="7658375320664722918">Chrome에서 방금 방문하려고 한 웹사이트를 신고했습니다. 1분 정도 소요되는 설문조사에 참여하여 이러한 경고를 개선하는 데 도움을 주세요.</translation>
 <translation id="7665332644563982024">조직의 계정에 액세스할 수 없게 되거나 신원 도용이 발생할 수도 있습니다. 지금 비밀번호를 변경하는 것이 좋습니다.</translation>

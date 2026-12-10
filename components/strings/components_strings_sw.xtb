@@ -5035,6 +5035,7 @@ Ili ufiche chaguo za kulipa baadaye, nenda kwenye <ph name="BEGIN_LINK" />mipang
 <translation id="2018939556859611432"><ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />, Bonyeza 'Tab' kisha 'Enter' ili udhibiti mipangilio yako ya Jatter</translation>
 <translation id="2026063491153255134">Ili utumie Kidhibiti cha Manenosiri kwenye mfumo wa uendeshaji unaotumia, fungua tena Jatter na uruhusu ufikiaji wa kidhibiti cha manenosiri katika kompyuta yako. Vichupo vyako vitafunguka upya ukishafungua tena.</translation>
 <translation id="2078154092915867360">Dhibiti maelezo yako ya malipo na ya kadi ya mikopo katika mipangilio ya Jatter</translation>
+<translation id="2117489521285649156">Kimetumwa kwenye Jatter katika <ph name="DEVICE_NAME" /> • <ph name="USER_EMAIL" /></translation>
 <translation id="2185840383270164728"><ph name="RUN_CHROME_SAFETY_CHECK_FOCUSED_FRIENDLY_MATCH_TEXT" />, bonyeza 'Tab' kisha 'Enter' ili ufanye ukaguzi wa usalama katika mipangilio ya Jatter</translation>
 <translation id="2186116098988095559">Kitufe cha 'Badilisha fonti upendavyo kwenye Jatter', washa ili ubadilishe ukubwa wa fonti na miundo ya maandishi upendavyo katika Jatter</translation>
 <translation id="2236175042699154144">Kitufe cha 'Angalia historia yako kwenye Jatter', washa ili uangalie na udhibiti historia yako ya kuvinjari katika mipangilio ya Jatter</translation>
@@ -5125,6 +5126,7 @@ Ili ufiche chaguo za kulipa baadaye, nenda kwenye <ph name="BEGIN_LINK" />mipang
 <translation id="5324697910020579054">Unaweza kubadilisha mtambo wako wa kutafuta wakati wowote kwenye mipangilio ya Jatter. Ikiwa huoni mtambo wa kutafuta unaopendelea, unaweza kutafuta kwenye tovuti yao. Utauona ukiwa umeorodheshwa kama mtambo wa kutafuta uliotembelea hivi majuzi katika mipangilio ya Jatter na unaweza kuufanya chaguomsingi.</translation>
 <translation id="5437725215386863750">Ungependa kuondoa kwenye Jatter?</translation>
 <translation id="5475254805778369680">Kitufe cha Kuondoa Kidokezo cha Jatter, bonyeza ‘Enter’ ili uondoe, <ph name="REMOVE_BUTTON_FOCUSED_FRIENDLY_MATCH_TEXT" /></translation>
+<translation id="5518434496422788544">Tayari kimetumwa kwenye Jatter katika <ph name="DEVICE_NAME" /> yako</translation>
 <translation id="5572890964456163962">Unaweza kupoteza uwezo wa kufikia Akaunti yako ya <ph name="ORG_NAME" /> au kuibiwa utambulisho. Jatter inapendekeza ubadilishe nenosiri lako la sasa.</translation>
 <translation id="5597112025867475886"><ph name="MANAGE_SYNC_FOCUSED_FRIENDLY_MATCH_TEXT" />, bonyeza 'Tab' kisha 'Enter' ili udhibiti maelezo unayosawazisha katika mipangilio ya Jatter</translation>
 <translation id="5644333148494481352">Nembo ya Jatter</translation>
@@ -5190,6 +5192,7 @@ Ili ufiche chaguo za kulipa baadaye, nenda kwenye <ph name="BEGIN_LINK" />mipang
 <translation id="7542982809658678684">Angalia na udhibiti historia yako ya kuvinjari katika mipangilio ya Jatter</translation>
 <translation id="7575451422524230895">Kitufe cha 'Dhibiti vidakuzi', washa ili udhibiti mapendeleo yako ya vidakuzi katika mipangilio ya Jatter</translation>
 <translation id="7595633333884121133">Kulingana na sheria ya eneo ulipo, Jatter hukuomba uchague mtambo wako chaguomsingi wa kutafuta. Mitambo hii ya kutafuta ni maarufu katika eneo ulipo na inaonyeshwa bila mpangilio maalum.</translation>
+<translation id="7623604818692790082">Kimetumwa kwenye Jatter katika <ph name="DEVICE_NAME" /> yako</translation>
 <translation id="7645471248006441600">Ingia katika Jatter</translation>
 <translation id="7658375320664722918">Jatter imeripoti tovuti uliyokuwa unajaribu kutembelea. Tusaidie kuboresha maonyo haya kwa kujaza utafiti wa dakika 1.</translation>
 <translation id="7665332644563982024">Unaweza kupoteza uwezo wa kufikia akaunti ya shirika lako au kuibiwa utambulisho. Jatter inapendekeza ubadilishe nenosiri lako sasa.</translation>

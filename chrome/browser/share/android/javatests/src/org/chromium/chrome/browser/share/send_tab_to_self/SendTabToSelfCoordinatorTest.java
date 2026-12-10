@@ -100,6 +100,8 @@ import org.chromium.ui.test.util.DeviceRestriction;
 import java.util.stream.IntStream;
 
 /** Tests for SendTabToSelfCoordinator */
+// Jatter: send_tab_to_self_strings.grdp names Jatter (strings decision D8),
+// so the toasts read "Sent to Jatter on your …".
 @RunWith(ChromeJUnit4ClassRunner.class)
 @CommandLineFlags.Add({ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE})
 public class SendTabToSelfCoordinatorTest {
@@ -687,7 +689,7 @@ public class SendTabToSelfCoordinatorTest {
                     Criteria.checkThat(snackbarMessage, Matchers.notNullValue());
                     Criteria.checkThat(
                             snackbarMessage.getText().toString(),
-                            Matchers.is("Sent to Chrome on your Device • test@gmail.com"));
+                            Matchers.is("Sent to Jatter on your Device • test@gmail.com"));
                 });
 
         histogramWatcher.assertExpected();
@@ -737,7 +739,7 @@ public class SendTabToSelfCoordinatorTest {
                     Criteria.checkThat(snackbarMessage, Matchers.notNullValue());
                     Criteria.checkThat(
                             snackbarMessage.getText().toString(),
-                            Matchers.is("Sent to Chrome on your Device • test@gmail.com"));
+                            Matchers.is("Sent to Jatter on your Device • test@gmail.com"));
                 });
     }
 
@@ -780,7 +782,7 @@ public class SendTabToSelfCoordinatorTest {
                         String eventText = event.getText().toString();
                         if (className.contains("android.widget.Toast")
                                 && eventText.contains(
-                                        "Sent to Chrome on your Device • test@gmail.com")) {
+                                        "Sent to Jatter on your Device • test@gmail.com")) {
                             toastDisplayed.set(true);
                         }
                     }

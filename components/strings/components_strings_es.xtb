@@ -5038,6 +5038,7 @@ Más información:
 <translation id="2018939556859611432"><ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />, pulsa Tabulador y luego Intro para gestionar la configuración de Jatter</translation>
 <translation id="2026063491153255134">Para usar el Gestor de contraseñas con tu sistema operativo, reinicia Jatter y permite el acceso al gestor de contraseñas de tu ordenador. Las pestañas que tuvieras abiertas se reabrirán después de reiniciar.</translation>
 <translation id="2078154092915867360">Gestiona la información de tus pagos y tarjetas de crédito desde la configuración de Jatter</translation>
+<translation id="2117489521285649156">Se ha enviado a Jatter en tu <ph name="DEVICE_NAME" /> • <ph name="USER_EMAIL" /></translation>
 <translation id="2185840383270164728"><ph name="RUN_CHROME_SAFETY_CHECK_FOCUSED_FRIENDLY_MATCH_TEXT" />: pulsa Tabulador y, después, Intro para realizar una comprobación de seguridad en la configuración de Jatter</translation>
 <translation id="2186116098988095559">Botón Personalizar las fuentes de Jatter: actívalo para personalizar el tamaño de fuente y los tipos de letra en Jatter</translation>
 <translation id="2236175042699154144">Botón Ver tu historial de Jatter: actívalo para ver y gestionar tu historial de navegación desde la configuración de Jatter</translation>
@@ -5128,6 +5129,7 @@ Más información:
 <translation id="5324697910020579054">Puedes cambiar tu buscador cuando quieras en la configuración de Jatter. Si no ves tu buscador preferido, puedes hacer una búsqueda desde su sitio. Lo verás en la lista de buscadores visitados recientemente en la configuración de Jatter y podrás establecerlo como predeterminado.</translation>
 <translation id="5437725215386863750">¿Eliminar de Jatter?</translation>
 <translation id="5475254805778369680">Botón para cerrar el consejo de Jatter, pulsa Intro para cerrarlo, <ph name="REMOVE_BUTTON_FOCUSED_FRIENDLY_MATCH_TEXT" /></translation>
+<translation id="5518434496422788544">Ya se ha enviado a Jatter en tu <ph name="DEVICE_NAME" /></translation>
 <translation id="5572890964456163962">Podrías perder el acceso a tu cuenta de <ph name="ORG_NAME" /> o tener problemas de suplantación de identidad. Jatter te recomienda que cambies tu contraseña ahora.</translation>
 <translation id="5597112025867475886"><ph name="MANAGE_SYNC_FOCUSED_FRIENDLY_MATCH_TEXT" />, pulsa Tabulador y luego Intro para gestionar qué información quieres sincronizar en la configuración de Jatter</translation>
 <translation id="5644333148494481352">Logotipo de Jatter</translation>
@@ -5193,6 +5195,7 @@ Más información:
 <translation id="7542982809658678684">Consulta y gestiona tu historial de navegación desde la configuración de Jatter</translation>
 <translation id="7575451422524230895">Botón Gestionar cookies: actívalo para gestionar tus preferencias de cookies en la configuración de Jatter</translation>
 <translation id="7595633333884121133">De acuerdo con una ley de tu zona, Jatter te pide que elijas tu buscador predeterminado. Los buscadores que aparecen en la lista son populares en tu zona y se muestran en orden aleatorio.</translation>
+<translation id="7623604818692790082">Se ha enviado a Jatter en tu <ph name="DEVICE_NAME" /></translation>
 <translation id="7645471248006441600">Iniciar sesión en Jatter</translation>
 <translation id="7658375320664722918">Jatter acaba de marcar un sitio web al que intentabas acceder. Para ayudarnos a mejorar estas advertencias, responde a una encuesta de 1 minuto.</translation>
 <translation id="7665332644563982024">Podrías perder el acceso a la cuenta de tu organización o tener problemas de suplantación de identidad. Jatter te recomienda que cambies tu contraseña ahora.</translation>

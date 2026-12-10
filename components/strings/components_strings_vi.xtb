@@ -5040,6 +5040,7 @@ Thông tin chi tiết bổ sung:
 <translation id="2018939556859611432"><ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />, Nhấn phím Tab rồi nhấn phím Enter để quản lý chế độ cài đặt Jatter của bạn</translation>
 <translation id="2026063491153255134">Để sử dụng Trình quản lý mật khẩu trên hệ điều hành của bạn, hãy chạy lại Jatter và cho phép truy cập vào trình quản lý mật khẩu trên máy tính. Các thẻ sẽ mở lại sau khi bạn chạy lại Jatter.</translation>
 <translation id="2078154092915867360">Quản lý thông tin thanh toán và thẻ tín dụng của bạn trong phần cài đặt của Jatter</translation>
+<translation id="2117489521285649156">Đã gửi đến Jatter trên <ph name="DEVICE_NAME" /> • <ph name="USER_EMAIL" /></translation>
 <translation id="2185840383270164728"><ph name="RUN_CHROME_SAFETY_CHECK_FOCUSED_FRIENDLY_MATCH_TEXT" />, nhấn phím Tab rồi nhấn phím Enter để chạy quy trình kiểm tra an toàn trong phần Cài đặt của Jatter</translation>
 <translation id="2186116098988095559">Nút Tuỳ chỉnh phông chữ trong Jatter, hãy nhấn nút này để tuỳ chỉnh cỡ chữ và kiểu chữ trong Jatter</translation>
 <translation id="2236175042699154144">Nút Xem nhật ký duyệt web trên Jatter, hãy nhấn nút này để xem và quản lý nhật ký duyệt web trong phần cài đặt của Jatter</translation>
@@ -5130,6 +5131,7 @@ Thông tin chi tiết bổ sung:
 <translation id="5324697910020579054">Bạn có thể thay đổi công cụ tìm kiếm bất kỳ lúc nào trong phần cài đặt của Jatter. Nếu không thấy công cụ tìm kiếm mà bạn muốn, hãy thực hiện một lượt tìm kiếm trên trang web của công cụ đó. Bạn sẽ thấy công cụ đó trong danh sách công cụ tìm kiếm mà bạn đã truy cập gần đây trong phần cài đặt của Jatter và có thể đặt công cụ đó làm mặc định.</translation>
 <translation id="5437725215386863750">Xoá khỏi Jatter?</translation>
 <translation id="5475254805778369680">Nút Đóng mẹo sử dụng Jatter, nhấn Enter để đóng, <ph name="REMOVE_BUTTON_FOCUSED_FRIENDLY_MATCH_TEXT" /></translation>
+<translation id="5518434496422788544">Đã được gửi đến Jatter trên <ph name="DEVICE_NAME" /> của bạn</translation>
 <translation id="5572890964456163962">Bạn có thể mất quyền truy cập vào tài khoản <ph name="ORG_NAME" /> của mình hoặc bị đánh cắp danh tính. Jatter khuyên bạn nên thay đổi mật khẩu ngay bây giờ.</translation>
 <translation id="5597112025867475886"><ph name="MANAGE_SYNC_FOCUSED_FRIENDLY_MATCH_TEXT" />, hãy nhấn Tab, sau đó nhấn Enter để quản lý loại thông tin bạn đồng bộ hóa trong phần Cài đặt của Jatter</translation>
 <translation id="5644333148494481352">Biểu trưng Jatter</translation>
@@ -5195,6 +5197,7 @@ Thông tin chi tiết bổ sung:
 <translation id="7542982809658678684">Xem và quản lý nhật ký duyệt web của bạn trong phần cài đặt Jatter</translation>
 <translation id="7575451422524230895">Nút Quản lý cookie, hãy nhấn nút này để quản lý các lựa chọn ưu tiên về cookie trong phần cài đặt của Jatter</translation>
 <translation id="7595633333884121133">Dựa trên luật tại khu vực của bạn, Jatter sẽ yêu cầu bạn chọn công cụ tìm kiếm mặc định. Đây là những công cụ tìm kiếm phổ biến tại khu vực của bạn và được hiển thị theo thứ tự ngẫu nhiên.</translation>
+<translation id="7623604818692790082">Đã gửi đến Jatter trên <ph name="DEVICE_NAME" /> của bạn</translation>
 <translation id="7645471248006441600">Đăng nhập vào Jatter</translation>
 <translation id="7658375320664722918">Jatter vừa gắn cờ một trang web mà bạn đã cố gắng truy cập. Hãy giúp chúng tôi cải thiện những cảnh báo này bằng cách làm bài khảo sát kéo dài 1 phút.</translation>
 <translation id="7665332644563982024">Bạn có thể mất quyền truy cập vào tài khoản của tổ chức mình hoặc bị đánh cắp danh tính. Jatter khuyên bạn nên thay đổi mật khẩu ngay bây giờ.</translation>

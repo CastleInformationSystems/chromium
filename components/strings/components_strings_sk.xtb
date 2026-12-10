@@ -5032,6 +5032,7 @@ Ak chcete skryť možnosti zaplatenia neskôr, prejdite do sekcie <ph name="BEGI
 <translation id="2018939556859611432"><ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />, po stlačení klávesov Tab a Enter môžete spravovať nastavenia Chromu</translation>
 <translation id="2026063491153255134">Ak chcete používať Správcu hesiel so svojím operačným systémom, znova spustite Jatter a povoľte prístup k Správcovi hesiel v počítači. Po opätovnom spustení sa karty znova otvoria.</translation>
 <translation id="2078154092915867360">Spravovať platby a informácie o kreditných kartách v nastaveniach Chromu</translation>
+<translation id="2117489521285649156">Odoslané do Chromu vo vašom zariadení <ph name="DEVICE_NAME" /> • <ph name="USER_EMAIL" /></translation>
 <translation id="2185840383270164728"><ph name="RUN_CHROME_SAFETY_CHECK_FOCUSED_FRIENDLY_MATCH_TEXT" />, postupným stlačením klávesov Tab a Enter spustite kontrolu bezpečnosti v Jatter</translation>
 <translation id="2186116098988095559">Tlačidlo Prispôsobiť písma v Jatter, ktorého aktivovaním prispôsobíte veľkosť a typ písma v Jatter</translation>
 <translation id="2236175042699154144">Tlačidlo Zobraziť históriu Chromu, ktorého aktivovaním môžete zobraziť a spravovať históriu prehliadania v nastaveniach Chromu</translation>
@@ -5119,6 +5120,7 @@ Ak chcete skryť možnosti zaplatenia neskôr, prejdite do sekcie <ph name="BEGI
 <translation id="5313402894838826692">Tlačidlo Spravovať synchronizáciu, ktorého aktivovaním môžete v nastaveniach Chromu spravovať, aké údaje sa budú synchronizovať</translation>
 <translation id="5324697910020579054">Vyhľadávač môžete kedykoľvek zmeniť v nastaveniach prehliadača Jatter. Ak sa váš preferovaný vyhľadávač nezobrazuje, môžete uskutočniť vyhľadávanie na jeho webe. V nastaveniach prehliadača Jatter ho uvidíte ako nedávno navštívený vyhľadávač a môžete ho nastaviť ako predvolený.</translation>
 <translation id="5475254805778369680">Tlačidlo Zavrieť tip pre Jatter, zavrite stlačením klávesa Enter, <ph name="REMOVE_BUTTON_FOCUSED_FRIENDLY_MATCH_TEXT" /></translation>
+<translation id="5518434496422788544">Už bolo odoslané do Chromu vo vašom zariadení <ph name="DEVICE_NAME" /></translation>
 <translation id="5572890964456163962">Môžete stratiť prístup do účtu <ph name="ORG_NAME" /> alebo vám niekto môže ukradnúť identitu. Jatter odporúča, aby ste si ihneď zmenili heslo.</translation>
 <translation id="5597112025867475886"><ph name="MANAGE_SYNC_FOCUSED_FRIENDLY_MATCH_TEXT" />, postupným stlačením klávesov Tab a Enter môžete v nastaveniach Chromu spravovať, aké údaje sa synchronizujú</translation>
 <translation id="5644333148494481352">Logo Jatter</translation>
@@ -5182,6 +5184,7 @@ Ak chcete skryť možnosti zaplatenia neskôr, prejdite do sekcie <ph name="BEGI
 <translation id="7542982809658678684">Zobraziť a spravovať históriu prehliadania v nastaveniach Chromu</translation>
 <translation id="7575451422524230895">Tlačidlo Spravovať súbory cookie, ktorého aktivovaním môžete spravovať predvoľby súborov cookie v nastaveniach Chromu</translation>
 <translation id="7595633333884121133">Na základe práva vo vašom regióne vás Jatter žiada, aby ste si vybrali predvolený vyhľadávač. Tieto vyhľadávače sú populárne vo vašom regióne a zobrazujú sa v náhodnom poradí.</translation>
+<translation id="7623604818692790082">Odoslané do Chromu vo vašom zariadení <ph name="DEVICE_NAME" /></translation>
 <translation id="7645471248006441600">Prihláste sa do Chromu</translation>
 <translation id="7658375320664722918">Jatter práve nahlásil web, ktorý ste sa pokúšali navštíviť. Vyplnením minútového prieskumu nám pomôžete tieto upozornenia zlepšiť.</translation>
 <translation id="7665332644563982024">Môžete stratiť prístup do účtu svojej organizácie alebo vám niekto môže ukradnúť totožnosť. Jatter odporúča, aby ste si ihneď zmenili heslo.</translation>

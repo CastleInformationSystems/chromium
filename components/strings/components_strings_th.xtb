@@ -5037,6 +5037,7 @@
 <translation id="2018939556859611432"><ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" /> กด Tab ตามด้วย Enter เพื่อจัดการการตั้งค่า Jatter</translation>
 <translation id="2026063491153255134">หากต้องการใช้เครื่องมือจัดการรหัสผ่านกับระบบปฏิบัติการ ให้เปิด Jatter อีกครั้งและอนุญาตให้เข้าถึงเครื่องมือจัดการรหัสผ่านของคอมพิวเตอร์ แท็บจะเปิดขึ้นมาใหม่หลังจากที่เปิดอีกครั้ง</translation>
 <translation id="2078154092915867360">จัดการการชำระเงินและข้อมูลบัตรเครดิตในการตั้งค่า Jatter</translation>
+<translation id="2117489521285649156">ส่งไปยัง Jatter ใน <ph name="DEVICE_NAME" /> แล้ว • <ph name="USER_EMAIL" /></translation>
 <translation id="2185840383270164728"><ph name="RUN_CHROME_SAFETY_CHECK_FOCUSED_FRIENDLY_MATCH_TEXT" /> กด Tab ตามด้วย Enter เพื่อเรียกใช้การตรวจสอบความปลอดภัยในการตั้งค่า Jatter</translation>
 <translation id="2186116098988095559">ปุ่มปรับแต่งแบบอักษรใน Jatter เปิดใช้งานเพื่อปรับแต่งขนาดแบบอักษรและลักษณะแบบอักษรใน Jatter</translation>
 <translation id="2236175042699154144">ปุ่มดูประวัติการเข้าชมใน Jatter เปิดใช้งานเพื่อดูและจัดการประวัติการท่องเว็บในการตั้งค่า Jatter</translation>
@@ -5127,6 +5128,7 @@
 <translation id="5324697910020579054">คุณเปลี่ยนเครื่องมือค้นหาได้ตลอดเวลาในการตั้งค่าของ Jatter หากไม่เห็นเครื่องมือค้นหาที่ต้องการ คุณสามารถค้นหาจากเว็บไซต์ของเครื่องมือค้นหานั้นได้ คุณจะเห็นเครื่องมือค้นหานี้แสดงเป็นเครื่องมือค้นหาที่เข้าชมล่าสุดในการตั้งค่า Jatter และคุณสามารถตั้งค่าให้เป็นค่าเริ่มต้นได้</translation>
 <translation id="5437725215386863750">นำออกจาก Jatter ไหม</translation>
 <translation id="5475254805778369680">ปุ่ม "ปิดเคล็ดลับสำหรับ Jatter" กด Enter เพื่อปิด <ph name="REMOVE_BUTTON_FOCUSED_FRIENDLY_MATCH_TEXT" /></translation>
+<translation id="5518434496422788544">ส่งไปยัง Jatter ใน <ph name="DEVICE_NAME" /> แล้ว</translation>
 <translation id="5572890964456163962">คุณอาจเข้าถึงบัญชี <ph name="ORG_NAME" /> ไม่ได้หรือถูกโจรกรรมข้อมูลประจำตัว Jatter ขอแนะนำให้เปลี่ยนรหัสผ่านตอนนี้เลย</translation>
 <translation id="5597112025867475886"><ph name="MANAGE_SYNC_FOCUSED_FRIENDLY_MATCH_TEXT" /> กด Tab ตามด้วย Enter เพื่อจัดการข้อมูลที่คุณซิงค์ในการตั้งค่า Jatter</translation>
 <translation id="5644333148494481352">โลโก้ Jatter</translation>
@@ -5192,6 +5194,7 @@
 <translation id="7542982809658678684">ดูและจัดการประวัติการท่องเว็บในการตั้งค่า Jatter</translation>
 <translation id="7575451422524230895">ปุ่มจัดการคุกกี้ เปิดใช้งานเพื่อจัดการค่ากำหนดของคุกกี้ในการตั้งค่า Jatter</translation>
 <translation id="7595633333884121133">Jatter จะขอให้คุณเลือกเครื่องมือค้นหาเริ่มต้นตามกฎหมายในภูมิภาคของคุณ เครื่องมือค้นหาเหล่านี้ได้รับความนิยมในภูมิภาคดังกล่าว และแสดงแบบสุ่มลำดับ</translation>
+<translation id="7623604818692790082">ส่งไปยัง Jatter ใน <ph name="DEVICE_NAME" /> แล้ว</translation>
 <translation id="7645471248006441600">ลงชื่อเข้าใช้ Jatter</translation>
 <translation id="7658375320664722918">Jatter เพิ่งแจ้งเตือนเกี่ยวกับเว็บไซต์ที่คุณพยายามเข้าชม ช่วยเราปรับปรุงคำเตือนเหล่านี้โดยตอบแบบสำรวจซึ่งใช้เวลาเพียง 1 นาที</translation>
 <translation id="7665332644563982024">คุณอาจเข้าถึงบัญชีขององค์กรไม่ได้หรือถูกโจรกรรมข้อมูลประจำตัว Jatter ขอแนะนำให้เปลี่ยนรหัสผ่านตอนนี้เลย</translation>

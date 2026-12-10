@@ -289,6 +289,11 @@ MANAGED_SINCE_M159 = [
     # Chrome Enterprise Core" banner (see D8 section 5).
     ('components/policy_strings.grdp', SOURCE, SCRUB_CHROME_KEEP_NAMES,
      FLAG_CHROME_KEEP_NAMES),
+    # Send tab to self: "Sent to Jatter on your iPhone". CHROME_WORD alone:
+    # its one "Chromium" is a placeholder example ("Chromium - The Chromium
+    # Projects" on www.chromium.org).
+    ('components/send_tab_to_self_strings.grdp', SOURCE, CHROME_WORD,
+     FLAG_CHROME),
 ]
 FAMILIES += MANAGED_SINCE_M159
 KEEP_UPSTREAM_TRANSLATION = frozenset(

@@ -5030,6 +5030,7 @@ Aanvullende informatie:
 <translation id="2018939556859611432"><ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />, druk op Tab en daarna op Enter om je Jatter-instellingen te beheren</translation>
 <translation id="2026063491153255134">Als je Wachtwoordmanager wilt gebruiken met je besturingssysteem, start je Jatter opnieuw en geef je toegang tot de wachtwoordmanager van je computer. Je tabbladen worden opnieuw geopend na de herstart.</translation>
 <translation id="2078154092915867360">Je betalingen en creditcardgegevens beheren in de Jatter-instellingen</translation>
+<translation id="2117489521285649156">Verstuurd naar Jatter op je <ph name="DEVICE_NAME" /> • <ph name="USER_EMAIL" /></translation>
 <translation id="2185840383270164728"><ph name="RUN_CHROME_SAFETY_CHECK_FOCUSED_FRIENDLY_MATCH_TEXT" />, druk op Tab en daarna op Enter om een veiligheidscheck uit te voeren in de Jatter-instellingen</translation>
 <translation id="2186116098988095559">Knop Lettertypen aanpassen in Jatter. Activeer deze om lettertypen en lettergrootten aan te passen in Jatter.</translation>
 <translation id="2236175042699154144">Knop Je Jatter-geschiedenis bekijken. Activeer deze om je browsegeschiedenis te bekijken en te beheren in de Jatter-instellingen.</translation>
@@ -5120,6 +5121,7 @@ Aanvullende informatie:
 <translation id="5324697910020579054">Je kunt je zoekmachine op elk moment wijzigen via de instellingen van Jatter. Als je je favoriete zoekmachine niet ziet, kun je zoeken vanaf de site van de zoekmachine. Je ziet de zoekmachine in de Jatter-instellingen als recent bezochte zoekmachine en kunt deze instellen als je standaard zoekmachine.</translation>
 <translation id="5437725215386863750">Verwijderen uit Jatter?</translation>
 <translation id="5475254805778369680">Knop Jatter-tip sluiten, druk op Enter om te sluiten, <ph name="REMOVE_BUTTON_FOCUSED_FRIENDLY_MATCH_TEXT" /></translation>
+<translation id="5518434496422788544">Al naar Jatter gestuurd op je <ph name="DEVICE_NAME" /></translation>
 <translation id="5572890964456163962">Je kunt de toegang tot je account van <ph name="ORG_NAME" /> kwijtraken of slachtoffer worden van identiteitsdiefstal. Jatter raadt je aan je wachtwoord nu te wijzigen.</translation>
 <translation id="5597112025867475886"><ph name="MANAGE_SYNC_FOCUSED_FRIENDLY_MATCH_TEXT" />, druk op Tab en daarna op Enter om de informatie die je synchroniseert te beheren in de Jatter-instellingen</translation>
 <translation id="5644333148494481352">Jatter-logo</translation>
@@ -5185,6 +5187,7 @@ Aanvullende informatie:
 <translation id="7542982809658678684">Je browsegeschiedenis bekijken en beheren in de Jatter-instellingen</translation>
 <translation id="7575451422524230895">Knop Cookies beheren. Activeer deze om je cookievoorkeuren te beheren in de Jatter-instellingen.</translation>
 <translation id="7595633333884121133">Op basis van een wet in je regio vraagt Jatter je om je standaard zoekmachine te kiezen. Deze zoekmachines zijn populair in je regio en worden in willekeurige volgorde getoond.</translation>
+<translation id="7623604818692790082">Verstuurd naar Jatter op je <ph name="DEVICE_NAME" /></translation>
 <translation id="7645471248006441600">Inloggen bij Jatter</translation>
 <translation id="7658375320664722918">Jatter heeft zojuist een website gemarkeerd die je probeerde te bezoeken. Help ons deze waarschuwingen te verbeteren door een enquête van 1 minuut in te vullen.</translation>
 <translation id="7665332644563982024">Je kunt de toegang tot het account van je organisatie kwijtraken of slachtoffer worden van identiteitsdiefstal. Jatter raadt je aan je wachtwoord nu te wijzigen.</translation>

@@ -5033,6 +5033,7 @@ Ulteriori dettagli:
 <translation id="2018939556859611432"><ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />, premi Tab e poi Invio per gestire le tue impostazioni di Jatter</translation>
 <translation id="2026063491153255134">Per usare Gestore delle password con il tuo sistema operativo, riavvia Jatter e consenti l'accesso al gestore delle password del tuo computer. Le schede verranno riaperte dopo il riavvio.</translation>
 <translation id="2078154092915867360">Gestisci i metodi di pagamento e le informazioni delle tue carte di credito nelle impostazioni di Jatter</translation>
+<translation id="2117489521285649156">Inviato a Jatter sul tuo <ph name="DEVICE_NAME" /> • <ph name="USER_EMAIL" /></translation>
 <translation id="2185840383270164728"><ph name="RUN_CHROME_SAFETY_CHECK_FOCUSED_FRIENDLY_MATCH_TEXT" />, premi Tab e poi Invio per eseguire il controllo di sicurezza nelle impostazioni di Jatter</translation>
 <translation id="2186116098988095559">Pulsante Personalizza i caratteri in Jatter, attiva per personalizzare dimensioni dei caratteri e caratteri alternativi in Jatter</translation>
 <translation id="2236175042699154144">Pulsante Visualizza la tua cronologia di Jatter, attiva per visualizzare e gestire la tua cronologia di navigazione nelle impostazioni di Jatter</translation>
@@ -5123,6 +5124,7 @@ Ulteriori dettagli:
 <translation id="5324697910020579054">Puoi modificare il motore di ricerca in qualsiasi momento nelle impostazioni di Jatter. Se non vedi il tuo motore di ricerca preferito, puoi eseguire una ricerca dal sito. Lo vedrai elencato come motore di ricerca visitato di recente nelle impostazioni di Jatter e potrai impostarlo come predefinito.</translation>
 <translation id="5437725215386863750">Rimuovere da Jatter?</translation>
 <translation id="5475254805778369680">Pulsante chiusura suggerimento di Jatter, premi Invio per chiudere, <ph name="REMOVE_BUTTON_FOCUSED_FRIENDLY_MATCH_TEXT" /></translation>
+<translation id="5518434496422788544">Già inviato a Jatter sul tuo <ph name="DEVICE_NAME" /></translation>
 <translation id="5572890964456163962">Potresti non riuscire più ad accedere al tuo account <ph name="ORG_NAME" /> o subire un furto d'identità. Jatter ti consiglia di cambiare subito la password.</translation>
 <translation id="5597112025867475886"><ph name="MANAGE_SYNC_FOCUSED_FRIENDLY_MATCH_TEXT" />, premi Tab e poi Invio per gestire le informazioni da sincronizzare nelle impostazioni di Jatter</translation>
 <translation id="5644333148494481352">Logo di Jatter</translation>
@@ -5188,6 +5190,7 @@ Ulteriori dettagli:
 <translation id="7542982809658678684">Visualizza e gestisci la tua cronologia di navigazione nelle impostazioni di Jatter</translation>
 <translation id="7575451422524230895">Pulsante Gestisci i cookie, attiva per gestire le preferenze relative ai cookie nelle impostazioni di Jatter</translation>
 <translation id="7595633333884121133">In base a una legge della tua regione, Jatter ti chiede di scegliere il motore di ricerca predefinito. Questi motori di ricerca sono diffusi nella tua regione e vengono mostrati in ordine casuale.</translation>
+<translation id="7623604818692790082">Inviato a Jatter sul tuo <ph name="DEVICE_NAME" /></translation>
 <translation id="7645471248006441600">Accedi a Jatter</translation>
 <translation id="7658375320664722918">Jatter ha appena segnalato un sito web che stavi cercando di visitare. Aiutaci a migliorare questi avvisi partecipando a un sondaggio di 1 minuto.</translation>
 <translation id="7665332644563982024">Potresti perdere l'accesso all'account della tua organizzazione oppure subire un furto d'identità. Jatter ti consiglia di cambiare subito la password.</translation>

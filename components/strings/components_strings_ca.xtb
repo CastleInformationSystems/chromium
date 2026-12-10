@@ -5037,6 +5037,7 @@ Detalls addicionals:
 <translation id="2018939556859611432"><ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />: prem Tab i després Retorn per gestionar la configuració de Jatter</translation>
 <translation id="2026063491153255134">Per utilitzar el gestor de contrasenyes amb el teu sistema operatiu, reinicia Jatter i permet l'accés al gestor de contrasenyes de l'ordinador. Les pestanyes es tornaran a obrir després de reiniciar.</translation>
 <translation id="2078154092915867360">Gestiona la informació dels pagaments i de les targetes de crèdit a la configuració de Jatter</translation>
+<translation id="2117489521285649156">S'ha enviat a Jatter al teu <ph name="DEVICE_NAME" /> • <ph name="USER_EMAIL" />.</translation>
 <translation id="2185840383270164728"><ph name="RUN_CHROME_SAFETY_CHECK_FOCUSED_FRIENDLY_MATCH_TEXT" />: prem Tab i després Retorn per executar la comprovació de seguretat a la configuració de Jatter</translation>
 <translation id="2186116098988095559">Botó Personalitza els tipus de lletra a Jatter: activa'l per personalitzar les fonts i els cossos de les fonts a Jatter</translation>
 <translation id="2236175042699154144">Botó Mostra l'historial de Jatter: activa'l per veure i gestionar l'historial de navegació a la configuració de Jatter</translation>
@@ -5127,6 +5128,7 @@ Detalls addicionals:
 <translation id="5324697910020579054">Pots canviar el motor de cerca en qualsevol moment a la configuració de Jatter. Si no veus el teu motor de cerca preferit, pots fer una cerca des del seu lloc web. Veuràs que apareix com a motor de cerca visitat recentment a la configuració de Jatter i podràs establir-lo com a motor de cerca predeterminat.</translation>
 <translation id="5437725215386863750">Vols suprimir-ho de Jatter?</translation>
 <translation id="5475254805778369680">Botó per ignorar el consell de Jatter, prem Retorn per ignorar-lo, <ph name="REMOVE_BUTTON_FOCUSED_FRIENDLY_MATCH_TEXT" /></translation>
+<translation id="5518434496422788544">Ja s'ha enviat a Jatter al teu <ph name="DEVICE_NAME" /></translation>
 <translation id="5572890964456163962">Podries perdre l'accés al compte de <ph name="ORG_NAME" /> o tenir problemes de suplantació d'identitat. Jatter et recomana que canviïs la contrasenya ara.</translation>
 <translation id="5597112025867475886"><ph name="MANAGE_SYNC_FOCUSED_FRIENDLY_MATCH_TEXT" />: prem Tab i després Retorn per gestionar la informació que sincronitzes a la configuració de Jatter</translation>
 <translation id="5644333148494481352">Logotip de Jatter</translation>
@@ -5192,6 +5194,7 @@ Detalls addicionals:
 <translation id="7542982809658678684">Consulta i gestiona l'historial de navegació a la configuració de Jatter</translation>
 <translation id="7575451422524230895">Botó Gestiona les galetes: activa'l per gestionar les preferències de galetes a la configuració de Jatter</translation>
 <translation id="7595633333884121133">D'acord amb una llei de la teva regió, Jatter et demana que triïs un motor de cerca predeterminat. Aquests motors de cerca són populars a la teva regió i es mostren en ordre aleatori.</translation>
+<translation id="7623604818692790082">S'ha enviat a Jatter al teu <ph name="DEVICE_NAME" /></translation>
 <translation id="7645471248006441600">Inicia la sessió a Jatter</translation>
 <translation id="7658375320664722918">Jatter acaba de marcar un lloc web que estaves provant de visitar. Completa una enquesta d'un minut per ajudar-nos a millorar aquests advertiments</translation>
 <translation id="7665332644563982024">Podries perdre l'accés al compte de la teva organització o ser víctima d'un robatori d'identitat. Jatter et recomana que canviïs la contrasenya ara.</translation>

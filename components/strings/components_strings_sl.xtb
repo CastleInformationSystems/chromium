@@ -5036,6 +5036,7 @@ Dodatne podrobnosti:
 <translation id="2018939556859611432"><ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />, pritisnite tabulatorko, nato Enter, če želite upravljati Chromove nastavitve</translation>
 <translation id="2026063491153255134">Če želite z operacijskim sistemom uporabljati upravitelja gesel, znova zaženite Jatter in omogočite dostop do upravitelja gesel v računalniku. Zavihki se bodo po vnovičnem zagonu znova odprli.</translation>
 <translation id="2078154092915867360">Upravljanje plačil in podatkov o kreditnih karticah v nastavitvah v Chromu</translation>
+<translation id="2117489521285649156">Poslano v Jatter v napravi <ph name="DEVICE_NAME" /> • <ph name="USER_EMAIL" /></translation>
 <translation id="2185840383270164728"><ph name="RUN_CHROME_SAFETY_CHECK_FOCUSED_FRIENDLY_MATCH_TEXT" />, pritisnite tabulatorko, nato Enter, če želite v nastavitvah Chroma zagnati varnostno preverjanje.</translation>
 <translation id="2186116098988095559">Gumb za prilagajanje pisav v Chromu, aktivirajte, če želite prilagoditi velikosti pisav in tipografije v Chromu</translation>
 <translation id="2236175042699154144">Gumb za ogled zgodovine uporabe Chroma, aktivirajte za ogled in upravljanje zgodovine brskanja v Chromovih nastavitvah</translation>
@@ -5121,6 +5122,7 @@ Dodatne podrobnosti:
 <translation id="5313402894838826692">Gumb za upravljanje sinhronizacije, aktivirajte, če želite upravljati, kateri podatki se sinhronizirajo v Chromovih nastavitvah</translation>
 <translation id="5324697910020579054">Iskalnik lahko kadar koli spremenite v Jatterovih nastavitvah. Če ne vidite želenega iskalnika, ga lahko poiščete na njegovem spletnem mestu. V Jatterovih nastavitvah bo naveden kot nedavno obiskan iskalnik in ga lahko nastavite kot privzetega.</translation>
 <translation id="5475254805778369680">Gumb za opustitev nasveta za Jatter, pritisnite Enter, če želite opustiti, <ph name="REMOVE_BUTTON_FOCUSED_FRIENDLY_MATCH_TEXT" /></translation>
+<translation id="5518434496422788544">Že poslano v Jatter v napravi <ph name="DEVICE_NAME" /></translation>
 <translation id="5572890964456163962">Izgubite lahko dostop do računa za <ph name="ORG_NAME" /> ali postanete žrtev kraje identitete. Jatter priporoča, da spremenite geslo.</translation>
 <translation id="5597112025867475886"><ph name="MANAGE_SYNC_FOCUSED_FRIENDLY_MATCH_TEXT" />, pritisnite tabulatorko, nato Enter, če želite upravljati, kateri podatki se sinhronizirajo v Chromovih nastavitvah.</translation>
 <translation id="5644333148494481352">Chromov logotip</translation>
@@ -5180,6 +5182,7 @@ Dodatne podrobnosti:
 <translation id="7542982809658678684">Ogled in upravljanje zgodovine brskanja v Chromovih nastavitvah</translation>
 <translation id="7575451422524230895">Gumb za upravljanje piškotkov, aktivirajte, če želite upravljati nastavitve piškotkov v Chromovih nastavitvah</translation>
 <translation id="7595633333884121133">Jatter na podlagi zakonodaje na vašem območju zahteva, da izberete privzeti iskalnik. Ti iskalniki so priljubljeni na vašem območju in so prikazani v naključnem vrstnem redu.</translation>
+<translation id="7623604818692790082">Poslano v Jatter v napravi <ph name="DEVICE_NAME" /></translation>
 <translation id="7645471248006441600">Prijava v Jatter</translation>
 <translation id="7658375320664722918">Jatter je pravkar izdal opozorilo za spletno mesto, ki ste ga poskušali obiskati. Izpolnite enominutno anketo in nam pomagajte izboljšati ta opozorila.</translation>
 <translation id="7665332644563982024">Izgubite lahko dostop do računa za organizacijo ali postanete žrtev kraje identitete. Jatter priporoča, da spremenite geslo.</translation>

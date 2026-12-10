@@ -5038,6 +5038,7 @@
 <translation id="2018939556859611432"><ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" /> です。Tab、Enter キーの順に押すと、Jatter の設定を管理します</translation>
 <translation id="2026063491153255134">お使いのオペレーティング システムでパスワード マネージャーを使用するには、Jatter を再起動してパソコンのパスワード マネージャーへのアクセスを許可してください。再起動すると、タブが再度開きます。</translation>
 <translation id="2078154092915867360">Jatter の設定でお支払いとクレジット カード情報を管理します</translation>
+<translation id="2117489521285649156"><ph name="DEVICE_NAME" /> • <ph name="USER_EMAIL" /> の Jatter に送信しました</translation>
 <translation id="2185840383270164728"><ph name="RUN_CHROME_SAFETY_CHECK_FOCUSED_FRIENDLY_MATCH_TEXT" /> です。Tab、Enter キーの順に押すと、Jatter の設定で安全チェックを実行できます</translation>
 <translation id="2186116098988095559">[Jatter のフォントをカスタマイズ] ボタンです。実行すると、Jatter のフォントサイズと書体をカスタマイズできます</translation>
 <translation id="2236175042699154144">[Jatter 履歴を表示] ボタンです。実行すると、Jatter の設定で閲覧履歴を表示、管理できます</translation>
@@ -5128,6 +5129,7 @@
 <translation id="5324697910020579054">検索エンジンは Jatter の設定でいつでも変更できます。ご希望の検索エンジンが表示されない場合は、その検索エンジンのサイトで検索してください。Jatter の設定に最近アクセスした検索エンジンとして表示され、デフォルトに設定できます。</translation>
 <translation id="5437725215386863750">Jatter から削除しますか？</translation>
 <translation id="5475254805778369680">Jatter のヒントの閉じるボタンです。閉じるには Enter キーを押します。<ph name="REMOVE_BUTTON_FOCUSED_FRIENDLY_MATCH_TEXT" /></translation>
+<translation id="5518434496422788544"><ph name="DEVICE_NAME" /> の Jatter にすでに送信されています</translation>
 <translation id="5572890964456163962"><ph name="ORG_NAME" /> アカウントにアクセスできなくなったり、個人情報が盗まれたりする可能性があります。今すぐパスワードを変更することをおすすめします。</translation>
 <translation id="5597112025867475886"><ph name="MANAGE_SYNC_FOCUSED_FRIENDLY_MATCH_TEXT" /> です。Tab キー、Enter キーの順に押して、Jatter の設定で同期する情報を管理します</translation>
 <translation id="5644333148494481352">Jatter ロゴ</translation>
@@ -5191,6 +5193,7 @@
 <translation id="7542982809658678684">Jatter の設定で閲覧履歴を表示、管理します</translation>
 <translation id="7575451422524230895">[Cookie を管理] ボタンです。実行すると、Jatter の設定で Cookie の設定を管理できます</translation>
 <translation id="7595633333884121133">お住まいの地域の法律に基づき、Jatter ではデフォルトの検索エンジンの選択を求めるメッセージが表示されます。これらの検索エンジンはお住まいの地域で一般的に使用されているもので、順不同です。</translation>
+<translation id="7623604818692790082"><ph name="DEVICE_NAME" /> の Jatter に送信しました</translation>
 <translation id="7645471248006441600">Jatter にログイン</translation>
 <translation id="7658375320664722918">Jatter で、アクセスしようとしたウェブサイトが危険と判断されました。これらの警告を改善するため、1 分間のアンケートにご協力ください。</translation>
 <translation id="7665332644563982024">組織のアカウントにアクセスできなくなったり、個人情報が盗まれたりする可能性があります。今すぐパスワードを変更することをおすすめします。</translation>

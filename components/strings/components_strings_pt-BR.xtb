@@ -5039,6 +5039,7 @@ incomuns e incorretas. Isso pode acontecer quando um invasor está fingindo ser 
 <translation id="2018939556859611432"><ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />. Pressione Tab e depois Enter para gerenciar as configurações do Jatter</translation>
 <translation id="2026063491153255134">Para usar o Gerenciador de senhas com seu sistema operacional, reinicie o Jatter e permita o acesso ao gerenciador de senhas do computador. Suas guias serão reabertas após a reinicialização.</translation>
 <translation id="2078154092915867360">Gerencie seus pagamentos e suas informações de cartão de crédito nas configurações do Jatter</translation>
+<translation id="2117489521285649156">Enviado para o Jatter no seu <ph name="DEVICE_NAME" /> • <ph name="USER_EMAIL" />.</translation>
 <translation id="2185840383270164728"><ph name="RUN_CHROME_SAFETY_CHECK_FOCUSED_FRIENDLY_MATCH_TEXT" />. Pressione Tab e depois Enter para executar a confirmação de segurança nas configurações do Jatter</translation>
 <translation id="2186116098988095559">Botão "Personalizar fontes no Jatter". Ative para personalizar tamanhos e tipos de fontes no Jatter</translation>
 <translation id="2236175042699154144">Botão "Ver seu histórico do Jatter". Ative para abrir e gerenciar seu histórico de navegação nas configurações do Jatter</translation>
@@ -5129,6 +5130,7 @@ incomuns e incorretas. Isso pode acontecer quando um invasor está fingindo ser 
 <translation id="5324697910020579054">Você pode mudar o mecanismo de pesquisa quando quiser nas configurações do Jatter. Caso o mecanismo da sua preferência não esteja listado, acesse o site dele e faça uma pesquisa. Ele será exibido entre os mecanismo de pesquisa usados recentemente nas configurações do Jatter, e você poderá defini-lo como padrão.</translation>
 <translation id="5437725215386863750">Remover do Jatter?</translation>
 <translation id="5475254805778369680">Botão "Dispensar dica do Jatter", pressione Enter para dispensar, <ph name="REMOVE_BUTTON_FOCUSED_FRIENDLY_MATCH_TEXT" /></translation>
+<translation id="5518434496422788544">Já enviado para o Jatter no seu <ph name="DEVICE_NAME" /></translation>
 <translation id="5572890964456163962">Você pode perder o acesso à sua conta de <ph name="ORG_NAME" /> ou ter sua identidade roubada. O Jatter recomenda que sua senha seja alterada agora.</translation>
 <translation id="5597112025867475886"><ph name="MANAGE_SYNC_FOCUSED_FRIENDLY_MATCH_TEXT" />. Pressione "Tab" e "Enter" para gerenciar quais informações são sincronizadas nas configurações do Jatter</translation>
 <translation id="5644333148494481352">Logotipo do Jatter</translation>
@@ -5194,6 +5196,7 @@ incomuns e incorretas. Isso pode acontecer quando um invasor está fingindo ser 
 <translation id="7542982809658678684">Ver e gerenciar seu histórico de navegação nas configurações do Jatter</translation>
 <translation id="7575451422524230895">Botão "Gerenciar cookies". Ative para gerenciar suas preferências de cookies nas configurações do Jatter</translation>
 <translation id="7595633333884121133">Com base na legislação da sua região, o Jatter pede que você escolha o mecanismo de pesquisa padrão. Esses mecanismos são famosos na sua região e estão em ordem aleatória.</translation>
+<translation id="7623604818692790082">Enviado para o Jatter no seu <ph name="DEVICE_NAME" /></translation>
 <translation id="7645471248006441600">Faça login no Jatter</translation>
 <translation id="7658375320664722918">O Jatter acabou de sinalizar um site que você estava tentando acessar. Responda a essa pesquisa de um minuto e ajude a melhorar esses avisos.</translation>
 <translation id="7665332644563982024">Você pode perder o acesso à conta da sua organização ou sofrer roubo de identidade. O Jatter recomenda que você altere sua senha agora.</translation>

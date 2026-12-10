@@ -5029,6 +5029,7 @@ Další podrobnosti:
 <translation id="2018939556859611432"><ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />, stisknutím tabulátoru a poté klávesy Enter můžete spravovat nastavení Chromu</translation>
 <translation id="2026063491153255134">Pokud chcete Správce hesel používat s operačním systémem, spusťte Jatter znovu a povolte přístup ke správci hesel v počítači. Karty se po opětovném spuštění znovu otevřou.</translation>
 <translation id="2078154092915867360">Spravujte své platební údaje a informace o platebních kartách v nastavení Chromu</translation>
+<translation id="2117489521285649156">Odesláno do Chromu na zařízení <ph name="DEVICE_NAME" /> • <ph name="USER_EMAIL" /></translation>
 <translation id="2185840383270164728"><ph name="RUN_CHROME_SAFETY_CHECK_FOCUSED_FRIENDLY_MATCH_TEXT" />, stisknutím klávesy Tab a poté Enter spustíte bezpečnostní kontrolu v nastavení Chromu</translation>
 <translation id="2186116098988095559">Tlačítko přizpůsobení písem v Chromu, aktivací si můžete přizpůsobit velikosti a typy písem v Chromu</translation>
 <translation id="2236175042699154144">Tlačítko zobrazení historie Chromu, aktivací můžete v nastavení Chromu zobrazit a spravovat historii prohlížení</translation>
@@ -5113,6 +5114,7 @@ Další podrobnosti:
 <translation id="5313402894838826692">Tlačítko Správa synchronizace, aktivací můžete v nastavení Chromu spravovat, jaké informace synchronizujete</translation>
 <translation id="5324697910020579054">Vyhledávač si můžete v nastavení Chromia kdykoli změnit. Pokud svůj preferovaný vyhledávač nevidíte, můžete vyhledávat na jeho webu. V nastavení Chromia pak bude k dispozici v seznamu nedávno navštívených vyhledávačů a budete ho moct nastavit jako výchozí.</translation>
 <translation id="5475254805778369680">Tlačítko k zavření tipu pro Jatter, zavřete ho stisknutím klávesy Enter, <ph name="REMOVE_BUTTON_FOCUSED_FRIENDLY_MATCH_TEXT" /></translation>
+<translation id="5518434496422788544">Už odesláno do Chromu na zařízení <ph name="DEVICE_NAME" /></translation>
 <translation id="5572890964456163962">Mohli byste ztratit přístup k účtu <ph name="ORG_NAME" /> nebo by mohlo dojít k odcizení vaší identity. Doporučujeme vám okamžitě změnit heslo.</translation>
 <translation id="5597112025867475886"><ph name="MANAGE_SYNC_FOCUSED_FRIENDLY_MATCH_TEXT" />, stisknutím tabulátoru a poté klávesy Enter můžete v nastavení Chromu spravovat, jaké informace synchronizujete</translation>
 <translation id="5644333148494481352">Logo Jatter</translation>
@@ -5173,6 +5175,7 @@ Další podrobnosti:
 <translation id="7542982809658678684">Zobrazit a spravovat v nastavení Chromu historii prohlížení</translation>
 <translation id="7575451422524230895">Tlačítko Spravovat soubory cookie, aktivací můžete spravovat nastavení souborů cookie v nastavení Chromu</translation>
 <translation id="7595633333884121133">V souladu s právními předpisy ve vaší oblasti vás Jatter žádá, abyste si vybrali výchozí vyhledávač. Tyto vyhledávače jsou ve vašem regionu oblíbené a zobrazují se v náhodném pořadí.</translation>
+<translation id="7623604818692790082">Odesláno do Chromu na zařízení <ph name="DEVICE_NAME" /></translation>
 <translation id="7645471248006441600">Přihlášení do Chromu</translation>
 <translation id="7658375320664722918">Jatter právě označil web, který jste se pokoušeli navštívit. Zúčastněte se tohoto jednominutového průzkumu a pomozte nám tak tato varování zlepšit.</translation>
 <translation id="7665332644563982024">Mohli byste ztratit přístup k účtu organizace nebo by mohlo dojít k odcizení vaší identity. Jatter doporučuje okamžitě změnit heslo.</translation>

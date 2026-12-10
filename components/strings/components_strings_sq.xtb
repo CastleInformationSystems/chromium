@@ -5036,6 +5036,7 @@ Detaje shtesë:
 <translation id="2018939556859611432"><ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />. Shtyp "Tab" dhe më pas "Enter" për të menaxhuar cilësimet e Jatter</translation>
 <translation id="2026063491153255134">Për të përdorur "Menaxherin e fjalëkalimeve" me sistemin tënd operativ, nis sërish Jatter dhe lejo qasje te menaxheri i fjalëkalimeve i kompjuterit tënd. Skedat e tua do të rihapen pasi ta nisësh sërish.</translation>
 <translation id="2078154092915867360">Menaxho informacionet e pagesave dhe të kartës së kreditit te cilësimet e Jatter</translation>
+<translation id="2117489521285649156">U dërgua te Jatter në <ph name="DEVICE_NAME" /> • <ph name="USER_EMAIL" /></translation>
 <translation id="2185840383270164728"><ph name="RUN_CHROME_SAFETY_CHECK_FOCUSED_FRIENDLY_MATCH_TEXT" />, shtyp "Tab", më pas "Enter" për të ekzekutuar një kontroll sigurie te cilësimet e Jatter</translation>
 <translation id="2186116098988095559">Butoni "Personalizo fontet në Jatter". Aktivizoje për të personalizuar madhësitë e fonteve dhe llojin e karaktereve në Jatter</translation>
 <translation id="2236175042699154144">Butoni "Shiko historikun tënd të Jatter". Aktivizoje për të shikuar dhe menaxhuar historikun tënd të shfletimit te cilësimet e Jatter</translation>
@@ -5126,6 +5127,7 @@ Detaje shtesë:
 <translation id="5324697910020579054">Mund ta ndryshosh motorin e kërkimit në çdo kohë te cilësimet e Jatter. Nëse nuk e shikon motorin e preferuar të kërkimit, mund të kryesh një kërkim nga sajti i tyre. Do ta shohësh të listuar si një motor kërkimi të vizituar së fundi te cilësimet e Jatter dhe mund ta bësh atë të parazgjedhurin tënd.</translation>
 <translation id="5437725215386863750">Të hiqet nga Jatter?</translation>
 <translation id="5475254805778369680">Butoni "Hiq këshillën për Jatter". Shtyp "Enter" për ta hequr, <ph name="REMOVE_BUTTON_FOCUSED_FRIENDLY_MATCH_TEXT" /></translation>
+<translation id="5518434496422788544">U dërgua tashmë te Jatter në <ph name="DEVICE_NAME" /></translation>
 <translation id="5572890964456163962">Mund të ndodhë që të humbësh qasjen në llogarinë tënde të <ph name="ORG_NAME" /> ose mund të pësosh vjedhje të identitetit. Jatter rekomandon që ta ndryshosh fjalëkalimin tani.</translation>
 <translation id="5597112025867475886"><ph name="MANAGE_SYNC_FOCUSED_FRIENDLY_MATCH_TEXT" />. Shtyp "Tab" dhe më pas "Enter" për të menaxhuar se çfarë informacionesh sinkronizon ti te cilësimet e Jatter</translation>
 <translation id="5644333148494481352">Logoja e Jatter</translation>
@@ -5191,6 +5193,7 @@ Detaje shtesë:
 <translation id="7542982809658678684">Shiko dhe menaxho historikun e shfletimit te cilësimet e Jatter</translation>
 <translation id="7575451422524230895">Butoni "Menaxho kukit". Aktivizoje për të menaxhuar preferencat e tua për kukit te cilësimet e Jatter</translation>
 <translation id="7595633333884121133">Në bazë të një ligji në rajonin tënd, Jatter të kërkon të zgjedhësh motorin e parazgjedhur të kërkimit. Këta motorë kërkimi janë të njohur në rajonin tënd dhe shfaqen në renditje të rastësishme.</translation>
+<translation id="7623604818692790082">U dërgua te Jatter në <ph name="DEVICE_NAME" /></translation>
 <translation id="7645471248006441600">Identifikohu në Jatter</translation>
 <translation id="7658375320664722918">Jatter sapo raportoi një uebsajt që po përpiqeshe të vizitoje. Na ndihmo t'i përmirësojmë këto paralajmërime duke plotësuar një anketë 1-minutëshe.</translation>
 <translation id="7665332644563982024">Mund të humbasësh qasjen në llogarinë e organizatës ose mund të pësosh vjedhje të identitetit. Jatter rekomandon që ta ndryshosh fjalëkalimin tani.</translation>

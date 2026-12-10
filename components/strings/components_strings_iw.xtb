@@ -5042,6 +5042,7 @@ Del</translation>
 <translation id="2018939556859611432">‏<ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />, מקישים על Tab ואז על Enter כדי לנהל את הגדרות Jatter</translation>
 <translation id="2026063491153255134">‏כדי להשתמש במנהל הסיסמאות עם מערכת ההפעלה, צריך להפעיל מחדש את Jatter ולאפשר גישה למנהל הסיסמאות במחשב. הכרטיסיות ייפתחו מחדש אחרי ההפעלה.</translation>
 <translation id="2078154092915867360">‏ניהול התשלומים ופרטי כרטיס האשראי בהגדרות Jatter</translation>
+<translation id="2117489521285649156">‏הכרטיסייה נשלחה ל-Jatter במכשיר <ph name="DEVICE_NAME" /> ‏• <ph name="USER_EMAIL" /></translation>
 <translation id="2185840383270164728">‏<ph name="RUN_CHROME_SAFETY_CHECK_FOCUSED_FRIENDLY_MATCH_TEXT" />, לוחצים על Tab ואז על Enter כדי להריץ בדיקת אבטחה בהגדרות Jatter</translation>
 <translation id="2186116098988095559">‏הכפתור להתאמה אישית של הגופנים ב-Jatter, מפעילים אותו כדי להתאים אישית את הגופנים וגודל הטקסט ב-Jatter</translation>
 <translation id="2236175042699154144">‏הכפתור להצגת ההיסטוריה ב-Jatter, מפעילים אותו כדי להציג ולנהל את היסטוריית הגלישה בהגדרות Jatter</translation>
@@ -5132,6 +5133,7 @@ Del</translation>
 <translation id="5324697910020579054">‏תמיד אפשר לבחור מנוע חיפוש אחר בהגדרות של Jatter. אם מנוע החיפוש הרצוי לא מופיע ברשימה, אפשר להיכנס ישירות לאתר שלו ולחפש משם. הוא יופיע בהגדרות של Jatter ברשימת מנועי החיפוש שביקרת בהם לאחרונה, ותהיה לך אפשרות להגדיר אותו כברירת מחדל.</translation>
 <translation id="5437725215386863750">‏להסיר מ-Jatter?</translation>
 <translation id="5475254805778369680">‏לסגירת הכפתור של הטיפ ל-Jatter, לוחצים על Enter, <ph name="REMOVE_BUTTON_FOCUSED_FRIENDLY_MATCH_TEXT" /></translation>
+<translation id="5518434496422788544">‏הכרטיסייה כבר נשלחה ל-Jatter במכשיר <ph name="DEVICE_NAME" /></translation>
 <translation id="5572890964456163962">‏הגישה שלך לחשבון <ph name="ORG_NAME" /> עשויה להישלל והזהות שלך עשויה להיגנב. ההמלצה של Jatter היא לשנות את הסיסמה עכשיו.</translation>
 <translation id="5597112025867475886">‏<ph name="MANAGE_SYNC_FOCUSED_FRIENDLY_MATCH_TEXT" />, יש להקיש על Tab ואז על Enter כדי לקבוע איזה מידע יסונכרן בהגדרות Jatter</translation>
 <translation id="5644333148494481352">‏הלוגו של Jatter</translation>
@@ -5197,6 +5199,7 @@ Del</translation>
 <translation id="7542982809658678684">‏הצגה וניהול של היסטוריית הגלישה בהגדרות Jatter</translation>
 <translation id="7575451422524230895">‏הכפתור לניהול קובצי cookie, מפעילים אותו כדי לנהל את ההעדפות לגבי קובצי cookie בהגדרות Jatter</translation>
 <translation id="7595633333884121133">‏בהתאם לחוק באזור שלך, אנחנו מאפשרים לך לבחור את מנוע החיפוש שישמש כברירת המחדל ב-Jatter. מנועי החיפוש האלה פופולריים באזור שלך ומוצגים בסדר אקראי.</translation>
+<translation id="7623604818692790082">‏הכרטיסייה נשלחה ל-Jatter במכשיר <ph name="DEVICE_NAME" /></translation>
 <translation id="7645471248006441600">‏כניסה ל-Jatter</translation>
 <translation id="7658375320664722918">‏‫Jatter התריע על אתר שניסית להיכנס אליו. הסקר הקצר הזה יעזור לנו לשפר את האזהרות האלה.</translation>
 <translation id="7665332644563982024">‏ייתכן שלא יתאפשר לך לגשת לחשבון הארגוני, והזהות שלך עלולה להיגנב. לגלישה בטוחה ב-Jatter, מומלץ לשנות את הסיסמה עכשיו.</translation>

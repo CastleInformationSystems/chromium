@@ -5037,6 +5037,7 @@ Mer informasjon:
 <translation id="2018939556859611432"><ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" /> – trykk på Tab og deretter på Enter for å administrere Jatter-innstillingene dine</translation>
 <translation id="2026063491153255134">For å bruke Passordlagring med operativsystemet ditt, start Jatter på nytt og gi tilgang til passordlagringen på datamaskinen. Fanene dine åpnes på nytt når du starter på nytt.</translation>
 <translation id="2078154092915867360">Administrer betalingene og kredittkortopplysningene dine i Jatter-innstillingene</translation>
+<translation id="2117489521285649156">Sendt til Jatter på <ph name="DEVICE_NAME" /> • <ph name="USER_EMAIL" /></translation>
 <translation id="2185840383270164728"><ph name="RUN_CHROME_SAFETY_CHECK_FOCUSED_FRIENDLY_MATCH_TEXT" /> – trykk på Tab og deretter på Enter for å kjøre en sikkerhetssjekk i Jatter-innstillingene</translation>
 <translation id="2186116098988095559">Knappen «Tilpass skrifttyper i Jatter» – aktiver for å tilpasse skriftstørrelser og -typer i Jatter</translation>
 <translation id="2236175042699154144">Knappen «Se Jatter-loggen din» – aktiver for å se og administrere nettleserloggen din i Jatter-innstillingene</translation>
@@ -5127,6 +5128,7 @@ Mer informasjon:
 <translation id="5324697910020579054">Du kan når som helst bytte søkemotor i Jatter-innstillingene. Hvis du ikke ser søkemotoren du foretrekker, kan du søke fra nettstedet deres. Du ser den oppført som en nylig besøkt søkemotor i Jatter-innstillingene, og du kan gjøre den til standard.</translation>
 <translation id="5437725215386863750">Vil du fjerne dette fra Jatter?</translation>
 <translation id="5475254805778369680">Knappen «Lukk Jatter-tipset» – trykk på Enter for å lukke, <ph name="REMOVE_BUTTON_FOCUSED_FRIENDLY_MATCH_TEXT" /></translation>
+<translation id="5518434496422788544">Allerede sendt til Jatter på <ph name="DEVICE_NAME" /></translation>
 <translation id="5572890964456163962">Du kan miste tilgangen til <ph name="ORG_NAME" />-kontoen din eller bli utsatt for identitetstyveri. Jatter anbefaler at du endrer passordet ditt nå.</translation>
 <translation id="5597112025867475886"><ph name="MANAGE_SYNC_FOCUSED_FRIENDLY_MATCH_TEXT" /> – trykk på Tab og deretter på Enter for å administrere hvilken informasjon du synkroniserer, i Jatter-innstillingene</translation>
 <translation id="5644333148494481352">Jatter-logo</translation>
@@ -5192,6 +5194,7 @@ Mer informasjon:
 <translation id="7542982809658678684">Se og administrer nettleserloggen din i Jatter-innstillingene</translation>
 <translation id="7575451422524230895">Knappen «Administrer informasjonskapsler» – aktiver for å administrere preferansene dine for informasjonskapsler i Jatter-innstillingene</translation>
 <translation id="7595633333884121133">På grunn av en lov i regionen din ber vi deg om å velge en standardsøkemotor for Jatter. Disse søkemotorene er populære i regionen din og vises i tilfeldig rekkefølge.</translation>
+<translation id="7623604818692790082">Sendt til Jatter på <ph name="DEVICE_NAME" /></translation>
 <translation id="7645471248006441600">Logg på Jatter</translation>
 <translation id="7658375320664722918">Jatter har nettopp flagget et nettsted du prøvde å besøke. Hjelp oss med å forbedre disse advarslene ved å svare på en undersøkelse. Det tar ett minutt.</translation>
 <translation id="7665332644563982024">Du kan miste tilgangen til organisasjonskontoen din eller bli utsatt for identitetstyveri. Jatter anbefaler at du endrer passordet ditt nå.</translation>

@@ -5038,6 +5038,7 @@ Additional details:
 <translation id="2018939556859611432"><ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />: press Tab then Enter to manage your Jatter settings</translation>
 <translation id="2026063491153255134">To use Password Manager with your operating system, relaunch Jatter and allow access to your computer's password manager. Your tabs will reopen after relaunching.</translation>
 <translation id="2078154092915867360">Manage your payments and credit card info in Jatter settings</translation>
+<translation id="2117489521285649156">Sent to Jatter on your <ph name="DEVICE_NAME" /> • <ph name="USER_EMAIL" /></translation>
 <translation id="2185840383270164728"><ph name="RUN_CHROME_SAFETY_CHECK_FOCUSED_FRIENDLY_MATCH_TEXT" />; press tab and then Enter to run a safety check in Jatter settings</translation>
 <translation id="2186116098988095559">Customise fonts in Jatter button, activate to customise font sizes and typefaces in Jatter</translation>
 <translation id="2236175042699154144">View your Jatter history button, activate to view and manage your browsing history in Jatter settings</translation>
@@ -5128,6 +5129,7 @@ Additional details:
 <translation id="5324697910020579054">You can change your search engine at any time in Jatter's settings. If you don't see your preferred search engine, you can perform a search from their site. You'll see it listed as a recently visited search engine in Jatter settings, and you can make it your default.</translation>
 <translation id="5437725215386863750">Remove from Jatter?</translation>
 <translation id="5475254805778369680">Dismiss Jatter tip button, press Enter to dismiss, <ph name="REMOVE_BUTTON_FOCUSED_FRIENDLY_MATCH_TEXT" /></translation>
+<translation id="5518434496422788544">Already sent to Jatter on your <ph name="DEVICE_NAME" /></translation>
 <translation id="5572890964456163962">You could lose access to your <ph name="ORG_NAME" /> account or experience identity theft. Jatter recommends changing your password now.</translation>
 <translation id="5597112025867475886"><ph name="MANAGE_SYNC_FOCUSED_FRIENDLY_MATCH_TEXT" />, press Tab then Enter to manage what info you sync in Jatter settings</translation>
 <translation id="5644333148494481352">Jatter logo</translation>
@@ -5193,6 +5195,7 @@ Additional details:
 <translation id="7542982809658678684">View and manage your browsing history in Jatter settings</translation>
 <translation id="7575451422524230895">Manage cookies button, activate to manage your cookie preferences in Jatter settings</translation>
 <translation id="7595633333884121133">Based on a law in your region, Jatter asks you to choose your default search engine. These search engines are popular in your region and are shown in random order.</translation>
+<translation id="7623604818692790082">Sent to Jatter on your <ph name="DEVICE_NAME" /></translation>
 <translation id="7645471248006441600">Sign in to Jatter</translation>
 <translation id="7658375320664722918">Jatter just flagged a website that you were trying to visit. Help us improve these warnings by taking a 1-minute survey.</translation>
 <translation id="7665332644563982024">You could lose access to your organisation's account or experience identity theft. Jatter recommends changing your password now.</translation>

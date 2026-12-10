@@ -5040,6 +5040,7 @@ Papildoma išsami informacija:
 <translation id="2018939556859611432"><ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />, paspauskite tabuliavimo klavišą, tada – „Enter“, jei norite tvarkyti „Jatter“ nustatymus.</translation>
 <translation id="2026063491153255134">Jei norite naudoti Slaptažodžių tvarkyklę savo operacinėje sistemoje, iš naujo paleiskite „Jatter“ ir leiskite pasiekti kompiuterio slaptažodžių tvarkyklę. Paleidus iš naujo skirtukai bus atidaryti iš naujo.</translation>
 <translation id="2078154092915867360">Tvarkykite mokėjimų ir kredito kortelės informaciją „Jatter“ nustatymuose</translation>
+<translation id="2117489521285649156">Išsiųsta į „Jatter“ įrenginyje „<ph name="DEVICE_NAME" />“ • <ph name="USER_EMAIL" /></translation>
 <translation id="2185840383270164728"><ph name="RUN_CHROME_SAFETY_CHECK_FOCUSED_FRIENDLY_MATCH_TEXT" />, paspauskite tabuliavimo klavišą, tada – „Enter“, jei norite paleisti saugos patikrą „Jatter“ nustatymuose</translation>
 <translation id="2186116098988095559">Mygtukas „Tinkinti šriftus naršyklėje „Jatter“; suaktyvinkite, kad galėtumėte tinkinti šriftų dydį ir šriftų šeimas naršyklėje „Jatter“</translation>
 <translation id="2236175042699154144">Mygtukas „Peržiūrėti „Jatter“ istoriją“; suaktyvinkite, kad galėtumėte peržiūrėti ir tvarkyti naršymo istoriją „Jatter“ nustatymuose</translation>
@@ -5130,6 +5131,7 @@ Papildoma išsami informacija:
 <translation id="5324697910020579054">Paieškos variklį galite bet kada pakeisti „Jatter“ nustatymuose. Jei nematote pageidaujamo paieškos variklio, galite atlikti paiešką jo svetainėje. Jis bus rodomas kaip neseniai lankytas paieškos variklis „Jatter“ nustatymuose ir galėsite jį nustatyti kaip numatytąjį.</translation>
 <translation id="5437725215386863750">Pašalinti iš „Jatter“?</translation>
 <translation id="5475254805778369680">„Jatter“ patarimo uždarymo mygtukas, paspauskite „Enter“, kad uždarytumėte, <ph name="REMOVE_BUTTON_FOCUSED_FRIENDLY_MATCH_TEXT" /></translation>
+<translation id="5518434496422788544">Jau išsiųsta į „Jatter“ „<ph name="DEVICE_NAME" />“ įrenginyje</translation>
 <translation id="5572890964456163962">Galite prarasti galimybę pasiekti „<ph name="ORG_NAME" />“ paskyrą arba gali būti pavogta tapatybė. „Jatter“ rekomenduoja pakeisti slaptažodį dabar.</translation>
 <translation id="5597112025867475886"><ph name="MANAGE_SYNC_FOCUSED_FRIENDLY_MATCH_TEXT" />; paspauskite tabuliavimo klavišą, tada „Enter“, jei norite tvarkyti sinchronizuojamą informaciją „Jatter“ nustatymuose</translation>
 <translation id="5644333148494481352">„Jatter“ logotipas</translation>
@@ -5195,6 +5197,7 @@ Papildoma išsami informacija:
 <translation id="7542982809658678684">Peržiūrėkite ir tvarkykite naršymo istoriją „Jatter“ nustatymuose</translation>
 <translation id="7575451422524230895">Mygtukas „Tvarkyti slapukus“; suaktyvinkite, kad galėtumėte tvarkyti slapukų nuostatas „Jatter“ nustatymuose</translation>
 <translation id="7595633333884121133">Atsižvelgdama į jūsų regiono įstatymus, „Jatter“ prašo pasirinkti numatytąjį paieškos variklį. Šie paieškos varikliai populiarūs jūsų regione ir rodomi atsitiktine tvarka.</translation>
+<translation id="7623604818692790082">Išsiųsta į „Jatter“ įrenginyje „<ph name="DEVICE_NAME" />“</translation>
 <translation id="7645471248006441600">Prisijungimas prie „Jatter“</translation>
 <translation id="7658375320664722918">„Jatter“ ką tik pažymėjo svetainę, kurioje bandėte apsilankyti. Padėkite mums tobulinti šiuos įspėjimus – dalyvaukite vienos minutės trukmės apklausoje.</translation>
 <translation id="7665332644563982024">Galite prarasti prieigą prie organizacijos paskyros arba gali būti pavogta tapatybė. „Jatter“ rekomenduoja pakeisti slaptažodį dabar.</translation>

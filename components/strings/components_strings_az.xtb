@@ -5033,6 +5033,7 @@ Sonra ödəmə seçimlərini gizlətmək üçün <ph name="BEGIN_LINK" />ödəni
 <translation id="2018939556859611432"><ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />, Tab düyməsi, sonra Enter düyməsinə basaraq Jatter ayarlarınızı idarə edin</translation>
 <translation id="2026063491153255134">Əməliyyat sisteminiz ilə Parol menecerindən istifadə üçün Jatter-u yenidən başladın və kompüterin parol menecerinə giriş imkanı verin. Yenidən başlatmadan sonra tablar təkrar açılacaq.</translation>
 <translation id="2078154092915867360">Ödəniş və kredit kartı məlumatlarınızı Jatter ayarlarında idarə edin</translation>
+<translation id="2117489521285649156"><ph name="DEVICE_NAME" /> cihazındakı Jatter-a göndərildi • <ph name="USER_EMAIL" /></translation>
 <translation id="2185840383270164728"><ph name="RUN_CHROME_SAFETY_CHECK_FOCUSED_FRIENDLY_MATCH_TEXT" />, Tab düyməsi, sonra Enter düyməsinə basaraq Jatter ayarlarında Təhlükəsizlik Yoxlanışını icra edin</translation>
 <translation id="2186116098988095559">"Jatter-da şriftləri fərdiləşdirin" düyməsi, aktivləşdirərək Jatter-da şrift ölçüsünü və yazı növlərini fərdiləşdirin</translation>
 <translation id="2236175042699154144">"Jatter tarixçəsinə baxın" düyməsi, aktivləşdirərək Jatter ayarlarında brauzer tarixçənizə baxıb, onu idarə edin</translation>
@@ -5123,6 +5124,7 @@ Sonra ödəmə seçimlərini gizlətmək üçün <ph name="BEGIN_LINK" />ödəni
 <translation id="5324697910020579054">Jatter ayarlarında axtarış mexanizmini dəyişə bilərsiniz. Tərcih etdiyiniz axtarış sistemini görmürsünüzsə, onun saytından axtarış edə bilərsiniz. Onu Jatter ayarlarında son daxil olduğunuz axtarış mexanizmi kimi görəcəksiniz və defolt olaraq ayarlaya bilərsiniz.</translation>
 <translation id="5437725215386863750">Jatter-dan silinsin?</translation>
 <translation id="5475254805778369680">Jatter tövsiyəsini rədd etmək üçün düymə, rədd etmək üçün Enter üzərinə basın, <ph name="REMOVE_BUTTON_FOCUSED_FRIENDLY_MATCH_TEXT" /></translation>
+<translation id="5518434496422788544">Artıq <ph name="DEVICE_NAME" /> cihazındakı Jatter-a göndərilib</translation>
 <translation id="5572890964456163962"><ph name="ORG_NAME" /> hesabına girişi itirə və ya kimlik oğurluğu ilə üzləşə bilərsiniz. Jatter parollarınızı indi dəyişməyi məsləhət görür.</translation>
 <translation id="5597112025867475886"><ph name="MANAGE_SYNC_FOCUSED_FRIENDLY_MATCH_TEXT" />, Jatter ayarlarında sinxronlaşdırdığınız məlumatları idarə etmək üçün Tab, sonra Enter düyməsinə basın</translation>
 <translation id="5644333148494481352">Jatter logosu</translation>
@@ -5188,6 +5190,7 @@ Sonra ödəmə seçimlərini gizlətmək üçün <ph name="BEGIN_LINK" />ödəni
 <translation id="7542982809658678684">Jatter ayarlarında brauzer tarixçənizə baxın və idarə edin</translation>
 <translation id="7575451422524230895">"Kukiləri idarə edin" düyməsi, aktivləşdirərək Jatter ayarlarında kuki tərcihlərini idarə edin</translation>
 <translation id="7595633333884121133">Regiondakı qanuna əsasən, Jatter defolt axtarış mexanizmi seçməyinizi istəyir. Bu axtarış mexanizmləri regionda populyardır və təsadüfi sıra ilə göstərilir.</translation>
+<translation id="7623604818692790082"><ph name="DEVICE_NAME" /> cihazındakı Jatter-a göndərildi</translation>
 <translation id="7645471248006441600">Jatter-a daxil olun</translation>
 <translation id="7658375320664722918">Jatter indicə daxil olmağa çalışdığınız veb-saytı işarələdi. 1 dəqiqəlik sorğuda iştirak edərək bu xəbərdarlıqları təkmilləşdirməyimizə kömək edin.</translation>
 <translation id="7665332644563982024">Təşkilat hesabına girişi itirə və ya kimlik oğurluğu ilə üzləşə bilərsiniz. Jatter parollarınızı indi dəyişməyi məsləhət görür.</translation>

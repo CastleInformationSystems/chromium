@@ -5036,6 +5036,7 @@ Manylion ychwanegol:
 <translation id="2018939556859611432"><ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />, Pwyswch Tab yna Enter i reoli eich gosodiadau Jatter</translation>
 <translation id="2026063491153255134">I ddefnyddio Rheolwr Cyfrineiriau gyda'ch system weithredu, ail-lansiwch Jatter a chaniatáu mynediad at reolwr cyfrineiriau eich cyfrifiadur. Bydd eich tabiau yn ailagor ar ôl ail-lansio.</translation>
 <translation id="2078154092915867360">Rheoli eich taliadau a gwybodaeth cerdyn credyd yn Gosodiadau Jatter</translation>
+<translation id="2117489521285649156">Wedi'i anfon i Jatter ar eich <ph name="DEVICE_NAME" /> • <ph name="USER_EMAIL" /></translation>
 <translation id="2185840383270164728"><ph name="RUN_CHROME_SAFETY_CHECK_FOCUSED_FRIENDLY_MATCH_TEXT" />, pwyswch Tab yna Enter i gynnal gwiriad diogelwch yng ngosodiadau Jatter</translation>
 <translation id="2186116098988095559">Botwm personoleiddio'ch ffontiau yn Jatter, gweithredwch i bersonoleiddio meintiau ffont a theipiau yn Jatter</translation>
 <translation id="2236175042699154144">Botwm gweld eich hanes Jatter, gweithredwch i weld a rheoli eich hanes pori yn y gosodiadau Jatter</translation>
@@ -5126,6 +5127,7 @@ Manylion ychwanegol:
 <translation id="5324697910020579054">Gallwch newid eich peiriant chwilio ar unrhyw adeg yng ngosodiadau Jatter. Os na welwch eich peiriant chwilio dewisol, gallwch berfformio chwiliad o'u gwefan. Fe welwch ef wedi'i restru fel peiriant chwilio yr ymwelwyd ag ef yn ddiweddar yng ngosodiadau Jatter, a gallwch ei wneud yn beiriant chwilio diofyn.</translation>
 <translation id="5437725215386863750">Tynnu o Jatter?</translation>
 <translation id="5475254805778369680">Botwm Diystyru Awgrym Jatter, pwyswch Enter i ddiystyru, <ph name="REMOVE_BUTTON_FOCUSED_FRIENDLY_MATCH_TEXT" /></translation>
+<translation id="5518434496422788544">Wedi'i anfon i Jatter ar eich <ph name="DEVICE_NAME" /> eisoes</translation>
 <translation id="5572890964456163962">Gallech golli mynediad at eich cyfrif <ph name="ORG_NAME" /> neu brofi dwyn hunaniaeth. Mae Jatter yn argymell newid eich cyfrinair ar unwaith.</translation>
 <translation id="5597112025867475886"><ph name="MANAGE_SYNC_FOCUSED_FRIENDLY_MATCH_TEXT" />, pwyswch Tab yna Enter i reoli pa wybodaeth rydych yn ei chysoni yng ngosodiadau Jatter</translation>
 <translation id="5644333148494481352">Logo Jatter</translation>
@@ -5191,6 +5193,7 @@ Manylion ychwanegol:
 <translation id="7542982809658678684">Gweld a rheoli eich hanes pori yng ngosodiadau Jatter</translation>
 <translation id="7575451422524230895">Botwm rheoli cwcis, gweithredwch i reoli eich dewisiadau cwcis yng ngosodiadau Jatter</translation>
 <translation id="7595633333884121133">Yn seiliedig ar gyfraith yn eich rhanbarth, mae Jatter yn gofyn i chi ddewis eich peiriant chwilio diofyn. Mae'r peiriannau chwilio hyn yn boblogaidd yn eich rhanbarth ac fe'u dangosir ar hap.</translation>
+<translation id="7623604818692790082">Wedi'i anfon i Jatter ar eich <ph name="DEVICE_NAME" /></translation>
 <translation id="7645471248006441600">Mewngofnodi i Jatter</translation>
 <translation id="7658375320664722918">Mae Jatter newydd fflagio gwefan roeddech yn ceisio ymweld â hi. Helpwch ni i wella'r rhybuddion hyn trwy gymryd arolwg 1 funud.</translation>
 <translation id="7665332644563982024">Mae'n bosib y byddwch yn colli mynediad at gyfrif eich sefydliad neu brofi dwyn hunaniaeth. Mae Jatter yn argymell newid eich cyfrinair ar unwaith.</translation>

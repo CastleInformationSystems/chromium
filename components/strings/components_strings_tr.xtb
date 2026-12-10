@@ -5038,6 +5038,7 @@ Ek ayrıntılar:
 <translation id="2018939556859611432"><ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />, Jatter ayarlarınızı yönetmek için Sekme'ye, ardından Enter'a basın</translation>
 <translation id="2026063491153255134">Şifre Yöneticisi'ni işletim sisteminizle kullanmak için Jatter'u yeniden başlatıp bilgisayarınızın şifre yöneticisine erişim izni verin. Jatter yeniden başlatıldıktan sonra sekmeleriniz tekrar açılır.</translation>
 <translation id="2078154092915867360">Jatter ayarlarından ödemelerinizi ve kredi kartı bilgilerini yönetin</translation>
+<translation id="2117489521285649156"><ph name="DEVICE_NAME" /> cihazınızdaki Jatter'a gönderildi • <ph name="USER_EMAIL" /></translation>
 <translation id="2185840383270164728"><ph name="RUN_CHROME_SAFETY_CHECK_FOCUSED_FRIENDLY_MATCH_TEXT" />, Jatter ayarlarında güvenlik kontrolü yürütmek için Sekme'ye, sonra Enter'a basın</translation>
 <translation id="2186116098988095559">Jatter'daki yazı tiplerini özelleştirin düğmesi, Jatter'daki yazı tipi boyutlarını ve yazı tiplerini özelleştirmek için etkinleştirin</translation>
 <translation id="2236175042699154144">Jatter geçmişinizi görüntüleyin düğmesi, Jatter ayarlarında tarama geçmişinizi görüp yönetmek için etkinleştirin</translation>
@@ -5128,6 +5129,7 @@ Ek ayrıntılar:
 <translation id="5324697910020579054">Arama motorunuzu istediğiniz zaman Jatter ayarlarından değiştirebilirsiniz. Tercih ettiğiniz arama motorunu göremiyorsanız doğrudan kendi sitesi üzerinden arama yapabilirsiniz. Bunu Jatter ayarlarındaki son ziyaret edilen arama motorları listesinde görebilir ve varsayılan yapabilirsiniz.</translation>
 <translation id="5437725215386863750">Jatter'dan kaldırılsın mı?</translation>
 <translation id="5475254805778369680">Jatter İpucunu Kapat düğmesi, kapatmak için Enter'a basın, <ph name="REMOVE_BUTTON_FOCUSED_FRIENDLY_MATCH_TEXT" /></translation>
+<translation id="5518434496422788544"><ph name="DEVICE_NAME" /> cihazınızdaki Jatter'a zaten gönderildi</translation>
 <translation id="5572890964456163962"><ph name="ORG_NAME" /> hesabınıza erişimi kaybedebilir veya kimlik hırsızlığına maruz kalabilirsiniz. Jatter, şifrenizi hemen değiştirmenizi önerir.</translation>
 <translation id="5597112025867475886"><ph name="MANAGE_SYNC_FOCUSED_FRIENDLY_MATCH_TEXT" />, Jatter ayarlarında hangi bilgileri senkronize ettiğinizi yönetmek için Sekme'ye, ardından Enter'a basın</translation>
 <translation id="5644333148494481352">Jatter logosu</translation>
@@ -5193,6 +5195,7 @@ Ek ayrıntılar:
 <translation id="7542982809658678684">Jatter ayarlarında tarama geçmişinizi görüntüleyin ve yönetin</translation>
 <translation id="7575451422524230895">Çerezleri yönet düğmesi, Jatter ayarlarında çerez tercihlerinizi yönetmek için etkinleştirin</translation>
 <translation id="7595633333884121133">Jatter, bölgenizdeki bir yasa uyarınca varsayılan arama motorunuzu seçmenizi ister. Bölgenizde popüler olan bu arama motorları rastgele sırayla gösterilmiştir.</translation>
+<translation id="7623604818692790082"><ph name="DEVICE_NAME" /> cihazınızdaki Jatter'a gönderildi</translation>
 <translation id="7645471248006441600">Jatter'da oturum açın</translation>
 <translation id="7658375320664722918">Jatter, ziyaret etmeye çalıştığınız bir web sitesini işaretledi. 1 dakikalık ankete katılarak bu uyarıları iyileştirmemize yardımcı olun.</translation>
 <translation id="7665332644563982024">Kuruluşunuzun hesabına erişimi kaybedebilir veya kimlik hırsızlığına maruz kalabilirsiniz. Jatter, şifrenizi hemen değiştirmenizi önerir.</translation>

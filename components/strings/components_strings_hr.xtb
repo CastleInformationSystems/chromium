@@ -5036,6 +5036,7 @@ i netočne vjerodajnice. To može značiti da se neki napadač pokušava predsta
 <translation id="2018939556859611432"><ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />, pritisnite Tab, a zatim Enter da biste upravljali svojim postavkama Chromea</translation>
 <translation id="2026063491153255134">Da biste upotrebljavali Upravitelj zaporki sa svojim operativnim sustavom, ponovo pokrenite Jatter i dopustite pristup upravitelju zaporki računala. Kartice će se ponovo otvoriti nakon ponovnog pokretanja.</translation>
 <translation id="2078154092915867360">Upravljanje podacima o plaćanjima i kreditnim karticama u postavkama Chromea</translation>
+<translation id="2117489521285649156">Poslano u Jatter na uređaju <ph name="DEVICE_NAME" /> • <ph name="USER_EMAIL" /></translation>
 <translation id="2185840383270164728"><ph name="RUN_CHROME_SAFETY_CHECK_FOCUSED_FRIENDLY_MATCH_TEXT" />, pritisnite Tab, a zatim Enter da biste pokrenuli sigurnosnu provjeru u postavkama Chromea</translation>
 <translation id="2186116098988095559">Gumb Prilagodi fontove u Chromeu, aktivirajte ga da biste u Chromeu prilagodili veličine i vrste fontova</translation>
 <translation id="2236175042699154144">Gumb Pregled povijesti na Chromeu, aktivirajte ga da biste vidjeli svoju povijest pregledavanja u postavkama Chromea i upravljali njome</translation>
@@ -5121,6 +5122,7 @@ i netočne vjerodajnice. To može značiti da se neki napadač pokušava predsta
 <translation id="5313402894838826692">Gumb Upravljaj sinkronizacijom, aktivirajte ga za upravljanje podacima koje želite sinkronizirati u postavkama Chromea</translation>
 <translation id="5324697910020579054">Tražilicu uvijek možete promijeniti u postavkama Jattera. Ako ne vidite željenu tražilicu, možete izvršiti pretraživanje s njezine web-lokacije. Ta će se tražilica prikazivati na popisu nedavno posjećenih tražilica u postavkama Jattera i možete je postaviti kao zadanu.</translation>
 <translation id="5475254805778369680">Gumb Odbaci savjet za Jatter, pritisnite Enter za odbacivanje, <ph name="REMOVE_BUTTON_FOCUSED_FRIENDLY_MATCH_TEXT" /></translation>
+<translation id="5518434496422788544">Već poslano u Jatter na uređaju <ph name="DEVICE_NAME" /></translation>
 <translation id="5572890964456163962">Mogli biste izgubiti pristup svojem <ph name="ORG_NAME" /> računu ili bi netko mogao ukrasti vaš identitet. Jatter preporučuje da odmah promijenite zaporku.</translation>
 <translation id="5597112025867475886"><ph name="MANAGE_SYNC_FOCUSED_FRIENDLY_MATCH_TEXT" />, pritisnite Tab, a zatim Enter da biste u postavkama Chromea upravljali time koji će se podaci sinkronizirati</translation>
 <translation id="5644333148494481352">Logotip Jatter</translation>
@@ -5180,6 +5182,7 @@ i netočne vjerodajnice. To može značiti da se neki napadač pokušava predsta
 <translation id="7542982809658678684">Pregledajte svoju povijest pretraživanja u postavkama Chromea i upravljajte njima</translation>
 <translation id="7575451422524230895">Gumb Upravljaj kolačićima, aktivirajte ga za upravljanje postavkama kolačića u postavkama Chromea</translation>
 <translation id="7595633333884121133">Na temelju zakona u vašoj regiji Jatter traži da odaberete zadanu tražilicu. Te su tražilice popularne u vašoj regiji i prikazuju se nasumičnim redoslijedom.</translation>
+<translation id="7623604818692790082">Poslano u Jatter na uređaju <ph name="DEVICE_NAME" /></translation>
 <translation id="7645471248006441600">Prijava u Jatter</translation>
 <translation id="7658375320664722918">Jatter je upravo označio web-lokaciju koju ste pokušali posjetiti. Pomozite nam da poboljšamo ta upozorenja ispunjavanjem jednominutne ankete.</translation>
 <translation id="7665332644563982024">Mogli biste izgubiti pristup računu svoje organizacije ili bi netko mogao ukrasti vaš identitet. Jatter preporučuje da odmah promijenite zaporku.</translation>

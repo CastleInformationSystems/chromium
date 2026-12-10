@@ -5037,6 +5037,7 @@ Weitere Details:
 <translation id="2018939556859611432"><ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" /> – drücke die Tabulatortaste und dann die Eingabetaste, um deine Jatter-Einstellungen zu verwalten</translation>
 <translation id="2026063491153255134">Wenn du den Passwortmanager mit deinem Betriebssystem verwenden möchtest, starte Jatter neu und erlaube den Zugriff auf den Passwortmanager deines Computers. Deine Tabs werden nach dem Neustart wieder geöffnet.</translation>
 <translation id="2078154092915867360">Zahlungsmethoden und Kreditkartendaten in den Jatter-Einstellungen verwalten</translation>
+<translation id="2117489521285649156">An Jatter auf deinem Gerät (<ph name="DEVICE_NAME" />) gesendet • <ph name="USER_EMAIL" /></translation>
 <translation id="2185840383270164728"><ph name="RUN_CHROME_SAFETY_CHECK_FOCUSED_FRIENDLY_MATCH_TEXT" /> – drücke die Tabulatortaste und dann die Eingabetaste, um den Sicherheitscheck in den Jatter-Einstellungen auszuführen</translation>
 <translation id="2186116098988095559">Button „Schriftarten anpassen“ – aktivieren, um Schriftgrößen und Schriftarten in Jatter anzupassen</translation>
 <translation id="2236175042699154144">Button „Jatter-Verlauf ansehen“ – aktivieren, um in den Jatter-Einstellungen deinen Browserverlauf aufzurufen und zu verwalten</translation>
@@ -5127,6 +5128,7 @@ Weitere Details:
 <translation id="5324697910020579054">Du kannst deine Suchmaschine jederzeit in den Einstellungen von Jatter ändern. Wenn deine bevorzugte Suchmaschine nicht angezeigt wird, kannst du eine Suche auf der entsprechenden Website durchführen. Dann wird diese Suchmaschine in den Jatter-Einstellungen als zuletzt verwendete Suchmaschine aufgeführt und du kannst sie als Standard festlegen.</translation>
 <translation id="5437725215386863750">Aus Jatter entfernen?</translation>
 <translation id="5475254805778369680">Button „Jatter-Tipp schließen“ – Drück die Eingabetaste zum Schließen, <ph name="REMOVE_BUTTON_FOCUSED_FRIENDLY_MATCH_TEXT" /></translation>
+<translation id="5518434496422788544">Bereits über dein Gerät (<ph name="DEVICE_NAME" />) an Jatter gesendet</translation>
 <translation id="5572890964456163962">Du könntest den Zugriff auf dein <ph name="ORG_NAME" />-Konto verlieren oder zum Opfer von Identitätsdiebstahl werden. Jatter empfiehlt dir, dein Passwort jetzt zu ändern.</translation>
 <translation id="5597112025867475886"><ph name="MANAGE_SYNC_FOCUSED_FRIENDLY_MATCH_TEXT" /> – drücke die Tabulatortaste und dann die Eingabetaste, um in den Jatter-Einstellungen zu verwalten, welche Informationen synchronisiert werden</translation>
 <translation id="5644333148494481352">Jatter-Logo</translation>
@@ -5192,6 +5194,7 @@ Weitere Details:
 <translation id="7542982809658678684">Browserverlauf in den Jatter-Einstellungen anzeigen und verwalten</translation>
 <translation id="7575451422524230895">Button „Cookies verwalten“ – aktivieren, um in den Jatter-Einstellungen deine Cookie-Einstellungen zu verwalten</translation>
 <translation id="7595633333884121133">Gemäß einem Gesetz in deiner Region wirst du von Jatter aufgefordert, deine Standardsuchmaschine festzulegen. Diese Suchmaschinen sind in deiner Region beliebt und werden in zufälliger Reihenfolge angezeigt.</translation>
+<translation id="7623604818692790082">An Jatter auf deinem Gerät (<ph name="DEVICE_NAME" />) gesendet</translation>
 <translation id="7645471248006441600">In Jatter anmelden</translation>
 <translation id="7658375320664722918">Jatter hat gerade eine Website gemeldet, die du aufrufen wolltest. Hilf uns, diese Warnungen zu verbessern, indem du dir 1 Minute Zeit für diese Umfrage nimmst.</translation>
 <translation id="7665332644563982024">Du könntest den Zugriff auf das Konto deines Unternehmens verlieren oder zum Opfer von Identitätsdiebstahl werden. Jatter empfiehlt dir, dein Passwort jetzt zu ändern.</translation>

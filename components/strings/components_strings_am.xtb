@@ -5036,6 +5036,7 @@
 <translation id="2018939556859611432"><ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />፣ የChrome ቅንብሮችን ለማቀናበር ትርን ከዚያ አስገባን ይጫኑ</translation>
 <translation id="2026063491153255134">ከስርዓተ ክወናዎ ጋር የይለፍ ቃል አስተዳዳሪን ለመጠቀም Jatterን ዳግም ያስጀምሩ እና የኮምፒውተርዎን ይለፍ ቃል አቀናባሪ የመግቢያ ፍቃድ ይስጡ። ዳግም ከጀመረ በኋላ ትሮችዎ እንደገና ይከፈታሉ።</translation>
 <translation id="2078154092915867360">በChrome ቅንብሮች ውስጥ የእርስዎን ክፍያዎች እና የክሬዲት ካርድ መረጃ ያስተዳድሩ</translation>
+<translation id="2117489521285649156">በእርስዎ <ph name="DEVICE_NAME" /> ላይ ወደ Jatter ተልኳል • <ph name="USER_EMAIL" /></translation>
 <translation id="2185840383270164728"><ph name="RUN_CHROME_SAFETY_CHECK_FOCUSED_FRIENDLY_MATCH_TEXT" />፣ በChrome ቅንብሮች ውስጥ የደህንነት ፍተሻን ለማሄድ ትርን ከዚያ አስገባን ይጫኑ</translation>
 <translation id="2186116098988095559">በChrome አዝራር ውስጥ ቅርጸ-ቁምፊዎችን ያብጁ፣ በChrome ውስጥ የቅርጸ-ቁምፊ መጠኖችን እና መልከ ቁምፊዎችን ለማበጀት ያግብሩ</translation>
 <translation id="2236175042699154144">የእርስዎን የChrome ታሪክ አዝራር ይመልከቱ፣ በChrome ቅንብሮች ውስጥ የአሰሳ ታሪክዎን ለማየት እና ለማቀናበር ያግብሩ</translation>
@@ -5120,6 +5121,7 @@
 <translation id="5313402894838826692">የአስምር አዝራርን ያስተዳድሩ፣ በChrome ቅንብሮች ውስጥ ምን መረጃ እንደሚያሰምሩ ለማስተዳደር ያግብሩ</translation>
 <translation id="5324697910020579054">የእርስዎን የፍለጋ ፕሮግራም በማንኛውም ጊዜ በJatter ቅንብሮች ውስጥ መለወጥ ይችላሉ። የእርስዎን ተመራጭ የፍለጋ ፕሮግራም ካላዩ ከጣቢያቸው ላይ ፍለጋ ማከናወን ይችላሉ። በቅርቡ የተጎበኘ የፍለጋ ፕሮግራም ተብሎ በJatter ቅንብሮች ውስጥ ተዘርዝሮ ያዩታል እና ነባሪዎ ማድረግ ይችላሉ።</translation>
 <translation id="5475254805778369680">የChrome ጠቃሚ ምክር አዝራርን ያሰናብቱ፣ ለማሰናበት Enter ይጫኑ፣ <ph name="REMOVE_BUTTON_FOCUSED_FRIENDLY_MATCH_TEXT" /></translation>
+<translation id="5518434496422788544">አስቀድሞ በእርስዎ <ph name="DEVICE_NAME" /> ላይ ወደ Jatter ተልኳል</translation>
 <translation id="5572890964456163962">የ<ph name="ORG_NAME" /> መለያዎን መዳረሻ ሊያጡ ወይም የማንነት ስርቆት ሊያጋጥመዎት ይችላሉ። Jatter የይለፍ ቃልዎን አሁን እንዲቀይሩ ይመክራል።</translation>
 <translation id="5597112025867475886"><ph name="MANAGE_SYNC_FOCUSED_FRIENDLY_MATCH_TEXT" />፣ በChrome ቅንብሮች ውስጥ ምን መረጃ እንደሚያሰምሩ ለማቀናበር ትርን ከዚያ አስገባን ይጫኑ</translation>
 <translation id="5644333148494481352">የChrome ዓርማ</translation>
@@ -5180,6 +5182,7 @@
 <translation id="7542982809658678684">በChrome ቅንብሮች ውስጥ የአሰሳ ታሪክዎን ይመልከቱ እና ያቀናብሩ</translation>
 <translation id="7575451422524230895">የኩኪዎች አዝራርን ያስተዳድሩ፣ በChrome ቅንብሮች ውስጥ ኩኪዎችዎን ለማስተዳደር ያግብሩ</translation>
 <translation id="7595633333884121133">በክልልዎ ውስጥ ባለ ሕግ ላይ በመመሥረት Jatter የእርስዎን ነባሪ የፍለጋ ፕሮግራም እንዲመርጡ ይጠይቀዎታል። እነዚህ የፍለጋ ፕሮግራሞች በክልልዎ ውስጥ ታዋቂ ናቸው፣ እና የዘፈቀደ በሆነ ቅደም ተከተል ይታያሉ።</translation>
+<translation id="7623604818692790082">በእርስዎ <ph name="DEVICE_NAME" /> ላይ ወደ Jatter ተልኳል</translation>
 <translation id="7645471248006441600">Jatter ውስጥ ይግቡ</translation>
 <translation id="7658375320664722918">Jatter እርስዎ ለመጎብኘት እየሞከሩ የነበረውን ድር ጣቢያ ጠቁሟል። የ1 ደቂቃ የዳሰሳ ጥናት በመውሰድ እነዚህን ማስጠንቀቂያዎች እንድናሻሽል ያግዙን።</translation>
 <translation id="7665332644563982024">የድርጅት መለያዎን መዳረሻ ሊያጡ ወይም የማንነት ስርቆት ሊያጋጥመዎት ይችላሉ። Jatter የይለፍ ቃልዎን አሁን እንዲቀይሩ ይመክራል።</translation>

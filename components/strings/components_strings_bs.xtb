@@ -5036,6 +5036,7 @@ Dodatni detalji:
 <translation id="2018939556859611432"><ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />, pritisnite Tab, a zatim Enter da upravljate postavkama Chromea</translation>
 <translation id="2026063491153255134">Da koristite Upravitelj lozinki sa svojim operativnim sistemom, ponovo pokrenite Jatter i dozvolite pristup upravitelju lozinki računara. Kartice će se ponovo otvoriti nakon ponovnog pokretanja.</translation>
 <translation id="2078154092915867360">Upravljajte plaćanjima i informacijama o kreditnim karticama u postavkama Chromea</translation>
+<translation id="2117489521285649156">Poslano je u Jatter na uređaju <ph name="DEVICE_NAME" /> • <ph name="USER_EMAIL" /></translation>
 <translation id="2185840383270164728"><ph name="RUN_CHROME_SAFETY_CHECK_FOCUSED_FRIENDLY_MATCH_TEXT" />, pritisnite Tab, a zatim Enter da pokrenete sigurnosnu provjeru u postavkama Chromea</translation>
 <translation id="2186116098988095559">Dugme Prilagodi fontove u Chromeu, aktivirajte da prilagodite veličine i stilove fonta u Chromeu</translation>
 <translation id="2236175042699154144">Dugme Upravljaj historijom Chromea, aktivirajte da pregledate historiju pregledanja i upravljate njome u postavkama Chromea</translation>
@@ -5121,6 +5122,7 @@ Dodatni detalji:
 <translation id="5313402894838826692">Dugme Upravljaj sinhronizacijom, aktivirajte da upravljate time koje će se informacije sinhronizirati u postavkama Chromea</translation>
 <translation id="5324697910020579054">Možete promijeniti pretraživač bilo kada u postavkama Jattera. Ako ne vidite željeni pretraživač, možete izvršiti pretraživanje s njegove web lokacije. Prikazat će se na listi nedavno posjećenih pretraživača u postavkama Jattera i možete ga postaviti kao zadanog.</translation>
 <translation id="5475254805778369680">Dugme za odbacivanje savjeta Chromea; odbacivanje pritiskanjem Entera; <ph name="REMOVE_BUTTON_FOCUSED_FRIENDLY_MATCH_TEXT" /></translation>
+<translation id="5518434496422788544">Već je poslano u Jatter na uređaju <ph name="DEVICE_NAME" /></translation>
 <translation id="5572890964456163962">Možete izgubiti pristup svom <ph name="ORG_NAME" /> računu ili doživjeti krađu identiteta. Jatter preporučuje da odmah promijenite lozinku.</translation>
 <translation id="5597112025867475886"><ph name="MANAGE_SYNC_FOCUSED_FRIENDLY_MATCH_TEXT" />, pritisnite Tab, a zatim Enter da upravljate time koje ćete informacije sinhronizirati u postavkama Chromea</translation>
 <translation id="5644333148494481352">Chromeov logotip</translation>
@@ -5181,6 +5183,7 @@ Dodatni detalji:
 <translation id="7542982809658678684">Pregledajte historiju pregledanja i upravljajte njome u postavkama Chromea</translation>
 <translation id="7575451422524230895">Dugme Upravljaj kolačićima, aktivirajte da upravljate postavkama za kolačiće u postavkama Chromea</translation>
 <translation id="7595633333884121133">Na osnovu zakona u vašoj regiji Jatter traži da odaberete zadani pretraživač. Ovi pretraživači su popularni u vašoj regiji i prikazuju se nasumičnim redoslijedom.</translation>
+<translation id="7623604818692790082">Poslano je u Jatter na uređaju <ph name="DEVICE_NAME" />.</translation>
 <translation id="7645471248006441600">Prijavite se u Jatter</translation>
 <translation id="7658375320664722918">Jatter je upravo prijavio web lokaciju koju ste pokušavali posjetiti. Pomozite nam da poboljšamo ova upozorenja popunjavanjem 1-minutne ankete.</translation>
 <translation id="7665332644563982024">Možete izgubiti pristup računu svoje organizacije ili doživjeti krađu identiteta. Jatter preporučuje da odmah promijenite lozinku.</translation>

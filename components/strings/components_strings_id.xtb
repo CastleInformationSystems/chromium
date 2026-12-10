@@ -5034,6 +5034,7 @@ Untuk menyembunyikan opsi bayar nanti, buka <ph name="BEGIN_LINK" />setelan pemb
 <translation id="2018939556859611432"><ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />, Tekan Tab lalu Enter untuk mengelola setelan Jatter Anda</translation>
 <translation id="2026063491153255134">Untuk menggunakan Pengelola Sandi dengan sistem operasi Anda, luncurkan kembali Jatter dan izinkan akses ke pengelola sandi komputer. Tab Anda akan dibuka lagi setelah peluncuran kembali.</translation>
 <translation id="2078154092915867360">Kelola informasi pembayaran dan kartu kredit Anda di setelan Jatter</translation>
+<translation id="2117489521285649156">Dikirim ke Jatter di <ph name="DEVICE_NAME" /> Anda • <ph name="USER_EMAIL" /></translation>
 <translation id="2185840383270164728"><ph name="RUN_CHROME_SAFETY_CHECK_FOCUSED_FRIENDLY_MATCH_TEXT" />, tekan Tab lalu Enter untuk menjalankan pemeriksaan keamanan di setelan Jatter</translation>
 <translation id="2186116098988095559">Tombol Sesuaikan font di Jatter, aktifkan untuk menyesuaikan ukuran font dan rupa huruf di Jatter</translation>
 <translation id="2236175042699154144">Tombol Lihat histori Jatter Anda, aktifkan untuk melihat dan mengelola histori penjelajahan Anda di setelan Jatter</translation>
@@ -5124,6 +5125,7 @@ Untuk menyembunyikan opsi bayar nanti, buka <ph name="BEGIN_LINK" />setelan pemb
 <translation id="5324697910020579054">Anda dapat mengubah mesin telusur kapan saja di setelan Jatter. Jika mesin telusur pilihan Anda tidak ada, Anda dapat melakukan penelusuran langsung dari situs mesin telusur tersebut. Anda akan melihatnya tercantum sebagai mesin telusur yang baru-baru ini dibuka di setelan Jatter, dan Anda dapat menjadikannya sebagai default.</translation>
 <translation id="5437725215386863750">Hapus dari Jatter?</translation>
 <translation id="5475254805778369680">Tombol Tutup Tips Jatter, tekan Enter untuk menutup, <ph name="REMOVE_BUTTON_FOCUSED_FRIENDLY_MATCH_TEXT" /></translation>
+<translation id="5518434496422788544">Sudah dikirim ke Jatter di <ph name="DEVICE_NAME" /> Anda</translation>
 <translation id="5572890964456163962">Anda dapat kehilangan akses ke akun <ph name="ORG_NAME" /> atau mengalami pencurian identitas. Jatter menyarankan Anda untuk mengubah sandi sekarang.</translation>
 <translation id="5597112025867475886"><ph name="MANAGE_SYNC_FOCUSED_FRIENDLY_MATCH_TEXT" />, tekan Tab lalu Enter untuk mengelola info apa saja yang Anda sinkronkan di setelan Jatter</translation>
 <translation id="5644333148494481352">Logo Jatter</translation>
@@ -5189,6 +5191,7 @@ Untuk menyembunyikan opsi bayar nanti, buka <ph name="BEGIN_LINK" />setelan pemb
 <translation id="7542982809658678684">Lihat dan kelola histori penjelajahan Anda di setelan Jatter</translation>
 <translation id="7575451422524230895">Tombol Kelola cookie, aktifkan untuk mengelola preferensi cookie Anda di setelan Jatter</translation>
 <translation id="7595633333884121133">Berdasarkan hukum di wilayah Anda, Jatter meminta Anda memilih mesin telusur default. Mesin telusur ini populer di wilayah Anda dan ditampilkan dalam urutan acak.</translation>
+<translation id="7623604818692790082">Dikirim ke Jatter di <ph name="DEVICE_NAME" /> Anda</translation>
 <translation id="7645471248006441600">Login ke Jatter</translation>
 <translation id="7658375320664722918">Jatter baru saja menandai situs yang Anda coba buka. Bantu kami meningkatkan kualitas peringatan ini dengan mengikuti survei 1 menit.</translation>
 <translation id="7665332644563982024">Anda dapat kehilangan akses ke akun organisasi atau mengalami pencurian identitas. Jatter menyarankan Anda untuk mengubah sandi sekarang.</translation>

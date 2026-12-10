@@ -5039,6 +5039,7 @@ Lisätietoja:
 <translation id="2018939556859611432"><ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />, muuta Chromen asetuksia painamalla sarkainta ja sitten Enter</translation>
 <translation id="2026063491153255134">Jos haluat käyttää Salasanoja käyttöjärjestelmäsi kanssa, käynnistä Jatter uudelleen ja salli pääsy tietokoneesi Salasanoihin. Välilehdet avataan uudelleen uudelleenkäynnistyksen jälkeen.</translation>
 <translation id="2078154092915867360">Muuta maksu- ja credit-korttitietojasi Chromen asetuksissa</translation>
+<translation id="2117489521285649156">Lähetetty Chromelle laitteella: <ph name="DEVICE_NAME" /> • <ph name="USER_EMAIL" /></translation>
 <translation id="2185840383270164728"><ph name="RUN_CHROME_SAFETY_CHECK_FOCUSED_FRIENDLY_MATCH_TEXT" />, tee turvatarkistus Chromen asetuksissa painamalla sarkainta ja sitten Enter</translation>
 <translation id="2186116098988095559">Muokkaa fontteja Chromessa ‑painike, aktivoi muokataksesi fonttien kokoja ja kirjasimia Chromessa</translation>
 <translation id="2236175042699154144">Katso Jatter-historiasi ‑painike, aktivoi katsoaksesi ja ylläpitääksesi selaushistoriaasi Chromen asetuksista</translation>
@@ -5124,6 +5125,7 @@ Lisätietoja:
 <translation id="5313402894838826692">Muuta synkronointivalintoja ‑painike, aktivoi valitaksesi synkronoitavat tiedot Chromen asetuksista</translation>
 <translation id="5324697910020579054">Voit vaihtaa hakukoneen milloin tahansa Jatterin asetuksista. Jos et näe haluamaasi hakukonetta, voit tehdä haun sen sivustolta. Se näkyy äskettäin käytettyjen hakukoneiden listalla Jatterin asetuksissa, ja voit asettaa sen oletukseksi.</translation>
 <translation id="5475254805778369680">Hylkää Jatter-vinkki ‐painike, hylkää painamalla Enter, <ph name="REMOVE_BUTTON_FOCUSED_FRIENDLY_MATCH_TEXT" /></translation>
+<translation id="5518434496422788544">Lähetetty jo Chromelle laitteella <ph name="DEVICE_NAME" /></translation>
 <translation id="5572890964456163962">Saatat menettää <ph name="ORG_NAME" />-tilisi käyttöoikeuden tai joutua identiteettivarkauden uhriksi. Jatter suosittelee salasanan vaihtamista välittömästi.</translation>
 <translation id="5597112025867475886"><ph name="MANAGE_SYNC_FOCUSED_FRIENDLY_MATCH_TEXT" />, paina sarkainta ja Enter, niin voit valita synkronoitavat tiedot Chromen asetuksista</translation>
 <translation id="5644333148494481352">Jatter-logo</translation>
@@ -5184,6 +5186,7 @@ Lisätietoja:
 <translation id="7542982809658678684">Katso ja ylläpidä selaushistoriaasi Chromen asetuksista</translation>
 <translation id="7575451422524230895">Ylläpidä evästeitä ‑painike, aktivoi muuttaaksesi evästevalintojasi Chromen asetuksista</translation>
 <translation id="7595633333884121133">Alueesi lakien perusteella Jatter pyytää sinua valitsemaan oletushakukoneen. Nämä hakukoneet ovat suosittuja alueellasi ja näkyvät satunnaisessa järjestyksessä.</translation>
+<translation id="7623604818692790082">Lähetetty Chromelle laitteella: <ph name="DEVICE_NAME" /></translation>
 <translation id="7645471248006441600">Chromeen kirjautuminen</translation>
 <translation id="7658375320664722918">Jatter on juuri tehnyt ilmoituksen sivustosta, jolle yritit siirtyä. Auta meitä parantamaan näitä varoituksia vastaamalla minuutin mittaiseen kyselyyn.</translation>
 <translation id="7665332644563982024">Voit menettää organisaatiosi tilin käyttöoikeuden tai joutua identiteettivarkauden uhriksi. Jatter suosittelee vaihtamaan salasanan välittömästi.</translation>

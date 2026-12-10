@@ -5038,6 +5038,7 @@ Dodatni detalji:
 <translation id="2018939556859611432"><ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />, pritisnite Tab, pa Enter da biste upravljali podešavanjima Jatter-a</translation>
 <translation id="2026063491153255134">Da biste koristili Menadžer lozinki sa operativnim sistemom, ponovo pokrenite Jatter i omogućite pristup menadžeru lozinki na računaru. Kartice će se ponovo otvoriti posle ponovnog pokretanja.</translation>
 <translation id="2078154092915867360">Upravljajte plaćanjima i informacijama o kreditnim karticama u podešavanjima Jatter-a</translation>
+<translation id="2117489521285649156">Poslato u Jatter na <ph name="DEVICE_NAME" /> • <ph name="USER_EMAIL" /></translation>
 <translation id="2185840383270164728"><ph name="RUN_CHROME_SAFETY_CHECK_FOCUSED_FRIENDLY_MATCH_TEXT" />, pritisnite Tab, pa Enter da biste pokrenuli proveru bezbednosti u Jatter podešavanjima</translation>
 <translation id="2186116098988095559">Dugme Prilagodi fontove u Jatter-u, aktivirajte ga da biste prilagodili veličine i izgled fontova u Jatter-u</translation>
 <translation id="2236175042699154144">Dugme Prikaži istoriju Jatter-a, aktivirajte ga da biste pregledali istoriju pregledanja i upravljali njom u podešavanjima Jatter-a</translation>
@@ -5128,6 +5129,7 @@ Dodatni detalji:
 <translation id="5324697910020579054">Možete da promenite pretraživač u svakom trenutku u podešavanjima Jatter-a. Ako ne vidite željeni pretraživač, možete da obavite pretragu sa njegovog sajta. U podešavanjima Jatter-a biće naveden kao nedavno posećen pretraživač i moći ćete da ga podesite kao podrazumevani.</translation>
 <translation id="5437725215386863750">Želite da uklonite iz Jatter-a?</translation>
 <translation id="5475254805778369680">Dugme Odbaci savet za Jatter, pritisnite Enter da biste odbacili, <ph name="REMOVE_BUTTON_FOCUSED_FRIENDLY_MATCH_TEXT" /></translation>
+<translation id="5518434496422788544">Već je poslato u Jatter na uređaju <ph name="DEVICE_NAME" /></translation>
 <translation id="5572890964456163962">Možete da izgubite pristup nalogu za <ph name="ORG_NAME" /> ili bi moglo da dođe do krađe identiteta. Jatter vam preporučuje da odmah promenite lozinku.</translation>
 <translation id="5597112025867475886"><ph name="MANAGE_SYNC_FOCUSED_FRIENDLY_MATCH_TEXT" />, pritisnite Tab, pa Enter da biste upravljali time koje informacije sinhronizujete u podešavanjima Jatter-a</translation>
 <translation id="5644333148494481352">Jatter logotip</translation>
@@ -5193,6 +5195,7 @@ Dodatni detalji:
 <translation id="7542982809658678684">Pregledajte istoriju pregledanja i upravljajte njom u podešavanjima Jatter-a</translation>
 <translation id="7575451422524230895">Dugme Upravljaj kolačićima, aktivirajte ga da biste upravljali podešavanjima kolačića u podešavanjima Jatter-a</translation>
 <translation id="7595633333884121133">Na osnovu zakona u vašem regionu Jatter traži da odaberete podrazumevani pretraživač. Ovi pretraživači su popularni u vašem regionu i prikazuju se nasumičnim redosledom.</translation>
+<translation id="7623604818692790082">Poslato u Jatter na uređaju <ph name="DEVICE_NAME" /></translation>
 <translation id="7645471248006441600">Prijavite se u Jatter</translation>
 <translation id="7658375320664722918">Jatter je upravo označio veb-sajt koji ste pokušali da posetite. Pomozite nam da poboljšamo ova upozorenja tako što ćete popuniti jednominutnu anketu.</translation>
 <translation id="7665332644563982024">Mogli biste da izgubite pristup nalogu za organizaciju ili bi moglo da dođe do krađe identiteta. Jatter vam preporučuje da odmah promenite lozinku.</translation>

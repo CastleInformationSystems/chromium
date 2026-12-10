@@ -5034,6 +5034,7 @@
 <translation id="1886414097091760580">在 Jatter 設定中管理要同步處理哪些資訊</translation>
 <translation id="2018939556859611432"><ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />；按下 Tab 鍵再按下 Enter 鍵即可管理 Jatter 設定</translation>
 <translation id="2078154092915867360">在 Jatter 設定中管理付款和信用卡資訊</translation>
+<translation id="2117489521285649156">已傳送到「<ph name="DEVICE_NAME" />」上的 Jatter (<ph name="USER_EMAIL" />)</translation>
 <translation id="2185840383270164728"><ph name="RUN_CHROME_SAFETY_CHECK_FOCUSED_FRIENDLY_MATCH_TEXT" />；按下 Tab 鍵再按下 Enter 鍵即可在 Jatter 設定中執行安全檢查</translation>
 <translation id="2186116098988095559">「自訂 Jatter 中的字型」按鈕，啟動後即可自訂 Jatter 中的字型大小和字體</translation>
 <translation id="2236175042699154144">「查看 Jatter 歷史記錄」按鈕，啟動後即可在 Jatter 設定中查看及管理瀏覽記錄</translation>
@@ -5124,6 +5125,7 @@
 <translation id="5324697910020579054">你隨時可以前往 Jatter 的設定頁面變更搜尋引擎。如果找不到偏好的搜尋引擎，可以直接前往該搜尋引擎的網站進行搜尋。該搜尋引擎會列在「Jatter 設定」的最近造訪清單中，你可以直接將其設為預設搜尋引擎。</translation>
 <translation id="5437725215386863750">要從 Jatter 移除嗎？</translation>
 <translation id="5475254805778369680">關閉 Jatter 提示的按鈕，按下 Enter 鍵即可關閉，<ph name="REMOVE_BUTTON_FOCUSED_FRIENDLY_MATCH_TEXT" /></translation>
+<translation id="5518434496422788544">已傳送到「<ph name="DEVICE_NAME" />」上的 Jatter</translation>
 <translation id="5572890964456163962">你可能會失去 <ph name="ORG_NAME" /> 帳戶存取權，或身分遭到冒用。Jatter 建議你立即變更密碼。</translation>
 <translation id="5597112025867475886"><ph name="MANAGE_SYNC_FOCUSED_FRIENDLY_MATCH_TEXT" />；按下 Tab 鍵再按下 Enter 鍵即可在 Jatter 設定中管理要同步處理哪些資訊</translation>
 <translation id="5644333148494481352">Jatter 標誌</translation>
@@ -5189,6 +5191,7 @@
 <translation id="7542982809658678684">在 Jatter 設定中查看及管理瀏覽記錄</translation>
 <translation id="7575451422524230895">「管理 Cookie」按鈕，啟動後即可在 Jatter 設定中管理 Cookie 偏好設定</translation>
 <translation id="7595633333884121133">根據你所在地區的法律，Jatter 會要求你選擇預設搜尋引擎。這些是你所在地區的熱門搜尋引擎，顯示方式為隨機排列。</translation>
+<translation id="7623604818692790082">已傳送到「<ph name="DEVICE_NAME" />」上的 Jatter</translation>
 <translation id="7645471248006441600">登入 Jatter</translation>
 <translation id="7658375320664722918">Jatter 剛剛標記了你嘗試造訪的網站。請花 1 分鐘填寫問卷調查，協助我們改善這類警告訊息。</translation>
 <translation id="7665332644563982024">你可能會失去貴機構帳戶的存取權，或身分遭到冒用。Jatter 建議你立即變更密碼。</translation>

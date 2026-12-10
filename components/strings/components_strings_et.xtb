@@ -5038,6 +5038,7 @@ Lisateave:
 <translation id="2018939556859611432"><ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />, oma Jatter'i seadete haldamiseks vajutage tabulaatorit ja seejärel sisestusklahvi.</translation>
 <translation id="2026063491153255134">Paroolihalduri kasutamiseks oma operatsioonisüsteemiga käivitage Jatter uuesti ja lubage juurdepääs oma arvuti paroolihaldurile. Pärast uuesti käivitamist avanevad teie vahelehed taas.</translation>
 <translation id="2078154092915867360">Hallake oma maksete ja krediitkaardi teavet Jatter'i seadetes</translation>
+<translation id="2117489521285649156">Saadetud teie seadme <ph name="DEVICE_NAME" /> Jatter'i • <ph name="USER_EMAIL" /></translation>
 <translation id="2185840383270164728"><ph name="RUN_CHROME_SAFETY_CHECK_FOCUSED_FRIENDLY_MATCH_TEXT" />, vajutage tabulaatorit ja siis sisestusklahvi, et Jatter'i seadetes ohutuskontroll käitada</translation>
 <translation id="2186116098988095559">Nupp Jatter'is fontide kohandamine, aktiveerige nupp Jatter'is fondi suuruste ja kirjatüüpide kohandamiseks</translation>
 <translation id="2236175042699154144">Nupp Jatter'i ajaloo vaatamine, aktiveerige nupp, et Jatter'i seadetes oma sirvimisajalugu vaadata ja hallata</translation>
@@ -5128,6 +5129,7 @@ Lisateave:
 <translation id="5324697910020579054">Saate oma otsingumootorit Jatteri seadetes alati muuta. Kui teie eelistatud otsingumootorit ei kuvata, võite selle saidil otsingu teha. Näete seda Jatteri seadetes hiljuti külastatud otsingumootorite loendis ja saate selle oma vaikeotsingumootoriks määrata.</translation>
 <translation id="5437725215386863750">Kas eemaldada Jatter'ist?</translation>
 <translation id="5475254805778369680">Jatter'i nõuandest loobumise nupp, loobumiseks vajutage sisestusklahvi, <ph name="REMOVE_BUTTON_FOCUSED_FRIENDLY_MATCH_TEXT" /></translation>
+<translation id="5518434496422788544">Juba saadetud teie seadme <ph name="DEVICE_NAME" /> Jatter'i.</translation>
 <translation id="5572890964456163962">Võite kaotada juurdepääsu oma teenuse <ph name="ORG_NAME" /> kontole või teie identiteet võidakse varastada. Jatter soovitab teil kohe oma parooli muuta.</translation>
 <translation id="5597112025867475886"><ph name="MANAGE_SYNC_FOCUSED_FRIENDLY_MATCH_TEXT" />, vajutage Jatter'i seadetes sünkroonitava teabe haldamiseks tabulaatorit ja seejärel sisestusklahvi</translation>
 <translation id="5644333148494481352">Jatter'i logo</translation>
@@ -5193,6 +5195,7 @@ Lisateave:
 <translation id="7542982809658678684">Vaadake ja hallake Jatter'i seadetes oma sirvimisajalugu</translation>
 <translation id="7575451422524230895">Nupp Küpsiste haldamine, aktiveerige nupp, et hallata Jatter'i seadetes oma küpsisefailide eelistusi</translation>
 <translation id="7595633333884121133">Teie piirkonna seaduste põhjal palub Jatter teil valida oma vaikeotsingumootori. Need otsingumootorid on teie piirkonnas populaarsed ja need kuvatakse juhuslikus järjestuses.</translation>
+<translation id="7623604818692790082">Saadetud teie seadme <ph name="DEVICE_NAME" /> Jatter’i.</translation>
 <translation id="7645471248006441600">Jatter'i sisselogimine</translation>
 <translation id="7658375320664722918">Jatter märkis äsja veebisaidi, mida proovisite külastada. Aidake meil neid hoiatusi täiustada, vastates 1-minutilisele küsitlusele.</translation>
 <translation id="7665332644563982024">Võite kaotada juurdepääsu oma organisatsiooni kontole või teie identiteet võidakse varastada. Jatter soovitab teil kohe oma parooli muuta.</translation>

@@ -5038,6 +5038,7 @@ Detalhes adicionais:
 <translation id="2018939556859611432"><ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />, Prima Tab e, em seguida, Enter para gerir as definições do Jatter</translation>
 <translation id="2026063491153255134">Para usar o Gestor de Palavras-passe com o seu sistema operativo, reinicie o Jatter e permita o acesso ao gestor de palavras-passe do computador. Os separadores reabrem depois de serem reiniciados.</translation>
 <translation id="2078154092915867360">Faça a gestão das informações de cartões de crédito e pagamentos nas definições do Jatter.</translation>
+<translation id="2117489521285649156">Enviado para o Jatter no <ph name="DEVICE_NAME" /> • <ph name="USER_EMAIL" /></translation>
 <translation id="2185840383270164728"><ph name="RUN_CHROME_SAFETY_CHECK_FOCUSED_FRIENDLY_MATCH_TEXT" />, prima Tab e, em seguida, Enter para executar a verificação de segurança nas definições do Jatter</translation>
 <translation id="2186116098988095559">Botão Personalizar tipos de letra no Jatter; ative para personalizar os tipos de letra e os respetivos tamanhos no Jatter</translation>
 <translation id="2236175042699154144">Botão Ver o Histórico do Jatter; ative para ver e gerir o histórico de navegação nas definições do Jatter</translation>
@@ -5128,6 +5129,7 @@ Detalhes adicionais:
 <translation id="5324697910020579054">Pode alterar o seu motor de pesquisa em qualquer altura nas definições do Jatter. Se não vir o seu motor de pesquisa preferido, pode fazer uma pesquisa a partir do respetivo site. Vai ser apresentado como um motor de pesquisa visitado recentemente nas definições do Jatter e pode torná-lo o seu motor de pesquisa predefinido.</translation>
 <translation id="5437725215386863750">Remover do Jatter?</translation>
 <translation id="5475254805778369680">Botão Ignorar sugestão do Jatter, prima Enter para ignorar, <ph name="REMOVE_BUTTON_FOCUSED_FRIENDLY_MATCH_TEXT" /></translation>
+<translation id="5518434496422788544">Já enviado para o Jatter no <ph name="DEVICE_NAME" /></translation>
 <translation id="5572890964456163962">Pode perder o acesso à sua conta do serviço <ph name="ORG_NAME" /> ou ser vítima de roubo de identidade. O Jatter recomenda a alteração da palavra-passe agora.</translation>
 <translation id="5597112025867475886"><ph name="MANAGE_SYNC_FOCUSED_FRIENDLY_MATCH_TEXT" />, prima Tab e, em seguida, Enter para gerir as informações que sincroniza nas Definições do Jatter.</translation>
 <translation id="5644333148494481352">Logótipo do Jatter</translation>
@@ -5193,6 +5195,7 @@ Detalhes adicionais:
 <translation id="7542982809658678684">Veja e faça a gestão do histórico de navegação nas definições do Jatter</translation>
 <translation id="7575451422524230895">Botão Gerir cookies; ative para gerir as suas preferências de cookies nas definições do Jatter</translation>
 <translation id="7595633333884121133">Com base numa lei na sua região, o Jatter pede-lhe para escolher o seu motor de pesquisa predefinido. Estes motores de pesquisa são populares na sua região e são apresentados por ordem aleatória.</translation>
+<translation id="7623604818692790082">Enviado para o Jatter no <ph name="DEVICE_NAME" /></translation>
 <translation id="7645471248006441600">Inicie sessão no Jatter</translation>
 <translation id="7658375320664722918">O Jatter acabou de sinalizar um Website que estava a tentar visitar. Responda a um inquérito de 1 minuto e ajude-nos a melhorar estes avisos.</translation>
 <translation id="7665332644563982024">Pode perder o acesso à conta da sua entidade ou ser vítima de roubo de identidade. O Jatter recomenda a alteração da palavra-passe agora.</translation>

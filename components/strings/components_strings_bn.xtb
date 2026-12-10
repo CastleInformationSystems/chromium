@@ -5038,6 +5038,7 @@
 <translation id="2018939556859611432"><ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />, আপনার Jatter সেটিংস ম্যানেজ করতে Tab প্রেস করে Enter প্রেস করুন</translation>
 <translation id="2026063491153255134">আপনার অপারেটিং সিস্টেমের সাথে Password Manager ব্যবহার করতে, Jatter আবার চালু করুন এবং নিজের কম্পিউটারের Password Manager অ্যাক্সেস করার অনুমতি দিন। আবার চালু করার পরে আপনার ট্যাব আবার খোলা হবে।</translation>
 <translation id="2078154092915867360">Jatter সেটিংস থেকে আপনার পেমেন্ট ও ক্রেডিট কার্ডের তথ্য ম্যানেজ করুন</translation>
+<translation id="2117489521285649156">আপনার <ph name="DEVICE_NAME" />-এর Jatter-এ পাঠানো হয়েছে • <ph name="USER_EMAIL" /></translation>
 <translation id="2185840383270164728"><ph name="RUN_CHROME_SAFETY_CHECK_FOCUSED_FRIENDLY_MATCH_TEXT" />, Jatter সেটিংসে 'নিরাপত্তা সংক্রান্ত পরীক্ষা' চালাতে প্রথমে Tab আর তারপরে Enter কী প্রেস করুন</translation>
 <translation id="2186116098988095559">'Jatter-এ ফন্ট কাস্টমাইজ করুন' বোতাম, Jatter-এ ফন্ট সাইজ ও টাইপফেস কাস্টমাইজ করতে এটি চালু করুন</translation>
 <translation id="2236175042699154144">'আপনার Jatter ইতিহাস দেখুন' বোতাম, Jatter সেটিংসে আপনার ব্রাউজিং ইতিহাস দেখতে ও ম্যানেজ করতে এটি চালু করুন</translation>
@@ -5128,6 +5129,7 @@
 <translation id="5324697910020579054">আপনি Jatter-এর সেটিংস থেকে যেকোনও সময় সার্চ ইঞ্জিন পরিবর্তন করতে পারবেন। আপনার পছন্দের সার্চ ইঞ্জিন দেখতে না পেলে, আপনি তাদের সাইট থেকে সার্চ করতে পারবেন। আপনি Jatter সেটিংসের তালিকায় এটি সম্প্রতি ভিজিট করা সার্চ ইঞ্জিন হিসেবে দেখতে পাবেন এবং আপনি এটিকে ডিফল্ট সার্চ ইঞ্জিন হিসেবে সেট করতে পারবেন।</translation>
 <translation id="5437725215386863750">Jatter থেকে সরিয়ে দিতে চান?</translation>
 <translation id="5475254805778369680">Jatter সম্পর্কিত পরামর্শ বাতিল করার বোতাম, <ph name="REMOVE_BUTTON_FOCUSED_FRIENDLY_MATCH_TEXT" /> বাতিল করতে Enter প্রেস করুন</translation>
+<translation id="5518434496422788544">আপনার <ph name="DEVICE_NAME" />-এ থাকা Jatter-এ আগেই পাঠানো হয়েছে</translation>
 <translation id="5572890964456163962">আপনি নিজের <ph name="ORG_NAME" /> অ্যাকাউন্টের অ্যাক্সেস হারাতে পারেন অথবা আপনার পরিচয় চুরি হয়ে যেতে পারে। Jatter এখনই আপনার পাসওয়ার্ড পরিবর্তন করার আর্জি জানাচ্ছে।</translation>
 <translation id="5597112025867475886"><ph name="MANAGE_SYNC_FOCUSED_FRIENDLY_MATCH_TEXT" />, Jatter সেটিংসে কী ধরনের তথ্য আপনি সিঙ্ক করবেন, তা ম্যানেজ করতে প্রথমে Tab, তারপরে Enter প্রেস করুন</translation>
 <translation id="5644333148494481352">Jatter লোগো</translation>
@@ -5193,6 +5195,7 @@
 <translation id="7542982809658678684">Jatter সেটিংস থেকে আপনার ব্রাউজিংয়ের ইতিহাস দেখুন এবং ম্যানেজ করুন</translation>
 <translation id="7575451422524230895">'কুকি ম্যানেজ করুন' বোতাম, Jatter সেটিংসে আপনার কুকি সংক্রান্ত পছন্দ ম্যানেজ করতে এটি চালু করুন</translation>
 <translation id="7595633333884121133">আপনার অঞ্চলের আইনের ভিত্তিতে, Jatter আপনাকে ডিফল্ট সার্চ ইঞ্জিন বেছে নিতে বলবে। এইসব সার্চ ইঞ্জিন আপনার অঞ্চলে জনপ্রিয় এবং র‍্যান্ডম অর্ডারে দেখানো হয়।</translation>
+<translation id="7623604818692790082">আপনার <ph name="DEVICE_NAME" />-এর Jatter-এ পাঠানো হয়েছে</translation>
 <translation id="7645471248006441600">Jatter-এ সাইন-ইন করুন</translation>
 <translation id="7658375320664722918">আপনি যে ওয়েবসাইটটি দেখার চেষ্টা করছিলেন, Jatter সেটি ফ্ল্যাগ করেছে। ১ মিনিটের সমীক্ষায় অংশ নিয়ে এইসব সতর্কতা উন্নত করতে আমাদের সাহায্য করুন।</translation>
 <translation id="7665332644563982024">আপনি নিজের প্রতিষ্ঠানের অ্যাকাউন্টের অ্যাক্সেস হারাতে পারেন অথবা আপনার পরিচয় চুরি হয়ে যেতে পারে। Jatter এখনই আপনার পাসওয়ার্ড পরিবর্তন করার আর্জি জানাচ্ছে।</translation>

@@ -5033,6 +5033,7 @@
 <translation id="2018939556859611432"><ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />，依次按 Tab 键和 Enter 键即可管理您的 Jatter 设置</translation>
 <translation id="2026063491153255134">若要在您的操作系统中使用密码管理工具，请重新启动 Jatter 并允许使用计算机的密码管理工具。待 Jatter 重新启动后，您的标签页会自动重新打开。</translation>
 <translation id="2078154092915867360">在 Jatter 设置中管理您的付款和信用卡信息</translation>
+<translation id="2117489521285649156">已发送到<ph name="DEVICE_NAME" />上的 Jatter • <ph name="USER_EMAIL" /></translation>
 <translation id="2185840383270164728"><ph name="RUN_CHROME_SAFETY_CHECK_FOCUSED_FRIENDLY_MATCH_TEXT" />，依次按 Tab 键和 Enter 键即可从 Jatter 设置中运行安全检查</translation>
 <translation id="2186116098988095559">“自定义 Jatter 中的字体”按钮，激活它即可自定义 Jatter 中的字号和字型</translation>
 <translation id="2236175042699154144">“查看您的 Jatter 历史记录”按钮，激活它即可在 Jatter 设置中查看和管理您的浏览记录</translation>
@@ -5123,6 +5124,7 @@
 <translation id="5324697910020579054">您可以随时在 Jatter 的设置中更改搜索引擎。如果您没有看到自己偏好的搜索引擎，可以前往其网站进行搜索。您会在 Jatter 设置中看到它被列为近期访问过的搜索引擎，并且可以将其设为默认搜索引擎。</translation>
 <translation id="5437725215386863750">要从 Jatter 中移除吗？</translation>
 <translation id="5475254805778369680">关闭 Jatter 提示按钮，按 Enter 键即可关闭提示，<ph name="REMOVE_BUTTON_FOCUSED_FRIENDLY_MATCH_TEXT" /></translation>
+<translation id="5518434496422788544">已发送到 <ph name="DEVICE_NAME" /> 上的 Jatter</translation>
 <translation id="5572890964456163962">您可能会无法再访问自己的 <ph name="ORG_NAME" /> 账号，或者身份信息遭到盗用。Jatter 建议您立即更改密码。</translation>
 <translation id="5597112025867475886"><ph name="MANAGE_SYNC_FOCUSED_FRIENDLY_MATCH_TEXT" />，依次按 Tab 键和 Enter 键即可在 Jatter 设置中管理您要同步的信息</translation>
 <translation id="5644333148494481352">Jatter 徽标</translation>
@@ -5188,6 +5190,7 @@
 <translation id="7542982809658678684">在 Jatter 设置中查看和管理您的浏览记录</translation>
 <translation id="7575451422524230895">“管理 Cookie”按钮，激活它即可在 Jatter 设置中管理您的 Cookie 偏好设置</translation>
 <translation id="7595633333884121133">根据您所在地区的法律，Jatter 要求您选择默认搜索引擎。这些搜索引擎在您所在的地区非常热门，是按随机顺序显示的。</translation>
+<translation id="7623604818692790082">已发送到<ph name="DEVICE_NAME" />上的 Jatter。</translation>
 <translation id="7645471248006441600">登录 Jatter</translation>
 <translation id="7658375320664722918">Jatter 刚刚标记了您尝试访问的一个网站。请花 1 分钟时间填写调查问卷，帮助我们改进这些警告。</translation>
 <translation id="7665332644563982024">您可能会无法再访问所属组织的账号，或被他人盗用身份信息。Jatter 建议您立即更改密码。</translation>

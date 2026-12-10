@@ -5037,6 +5037,7 @@ Bykomende besonderhede:
 <translation id="2018939556859611432"><ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />, druk Tab en dan Enter om jou Jatter-instellings te bestuur</translation>
 <translation id="2026063491153255134">Herbegin Jatter en laat jou rekenaar se wagwoordbestuurder toe om Wagwoordbestuurder met jou bedryfstelsel te gebruik. Jou oortjies sal weer oopmaak nadat jy herbegin het.</translation>
 <translation id="2078154092915867360">Bestuur jou betalings en kredietkaartinligting in Jatter-instellings</translation>
+<translation id="2117489521285649156">Gestuur na Jatter op jou <ph name="DEVICE_NAME" /> • <ph name="USER_EMAIL" /></translation>
 <translation id="2185840383270164728"><ph name="RUN_CHROME_SAFETY_CHECK_FOCUSED_FRIENDLY_MATCH_TEXT" />; druk Tab en dan Enter om veiligheidskontrole in Jatter-instellings te doen</translation>
 <translation id="2186116098988095559">Knoppie om lettertipes in Jatter te pasmaak; aktiveer om lettertipegroottes en lettersoorte in Jatter te pasmaak</translation>
 <translation id="2236175042699154144">Knoppie om jou Jatter-geskiedenis te bekyk; aktiveer om jou blaaigeskiedenis in Jatter-instellings te bekyk en te bestuur</translation>
@@ -5127,6 +5128,7 @@ Bykomende besonderhede:
 <translation id="5324697910020579054">Jy kan enige tyd jou soekenjin in Jatter se instellings verander. As jy nie jou voorkeursoekenjin sien nie, kan jy ’n soektog vanaf hul werf uitvoer. Jy sal in Jatter-instellings sien dat dit gelys is as ’n soekenjin wat onlangs besoek is, en jy kan dit jou verstek maak.</translation>
 <translation id="5437725215386863750">Verwyder uit Jatter?</translation>
 <translation id="5475254805778369680">Maak Jatter-wenkknoppie toe, druk Enter om toe te maak, <ph name="REMOVE_BUTTON_FOCUSED_FRIENDLY_MATCH_TEXT" /></translation>
+<translation id="5518434496422788544">Reeds na Jatter op jou <ph name="DEVICE_NAME" /> gestuur</translation>
 <translation id="5572890964456163962">Jy kan toegang tot jou <ph name="ORG_NAME" />-rekening verloor of identiteitdiefstal ervaar. Jatter beveel aan dat jy jou wagwoord nou verander.</translation>
 <translation id="5597112025867475886"><ph name="MANAGE_SYNC_FOCUSED_FRIENDLY_MATCH_TEXT" />, druk Tab en dan Enter om te bestuur watter inligting jy in Jatter-instellings sinkroniseer</translation>
 <translation id="5644333148494481352">Jatter-logo</translation>
@@ -5192,6 +5194,7 @@ Bykomende besonderhede:
 <translation id="7542982809658678684">Bekyk en bestuur jou blaaigeskiedenis in Jatter-instellings</translation>
 <translation id="7575451422524230895">Knoppie om webkoekies te bestuur; aktiveer om jou webkoekievoorkeure in Jatter-instellings te bestuur</translation>
 <translation id="7595633333884121133">Op grond van ’n wet in jou streek, vra Jatter jou om jou versteksoekenjin te kies. Hierdie soekenjins is gewild in jou streek en word in lukrake volgorde gewys.</translation>
+<translation id="7623604818692790082">Gestuur na Jatter op jou <ph name="DEVICE_NAME" /></translation>
 <translation id="7645471248006441600">Meld aan by Jatter</translation>
 <translation id="7658375320664722918">Jatter het sopas ’n webwerf wat jy probeer besoek het, gevlag. Help ons om hierdie waarskuwings te verbeter deur ’n opname van 1 minuut te voltooi.</translation>
 <translation id="7665332644563982024">Jy kan toegang tot jou organisasie se rekening verloor of identiteitdiefstal ervaar. Jatter beveel aan dat jy jou wagwoord nou verander.</translation>

@@ -5036,6 +5036,7 @@ További részletek:
 <translation id="2018939556859611432"><ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />. Nyomja le a Tab, majd az Enter gombot a Jatter-beállítások kezeléséhez.</translation>
 <translation id="2026063491153255134">Ha az operációs rendszerrel szeretné használni a Jelszókezelőt, indítsa újra a Jatterot, és engedélyezze a számítógép jelszókezelőjéhez való hozzáférést. Megnyitott lapjai az újraindítás után újra meg fognak nyílni.</translation>
 <translation id="2078154092915867360">A fizetéssel és a hitelkártyával kapcsolatos adatait a Jatter-beállítások között kezelheti</translation>
+<translation id="2117489521285649156">Elküldve a Jatter-ba a(z) <ph name="DEVICE_NAME" /> eszközön • <ph name="USER_EMAIL" /></translation>
 <translation id="2185840383270164728"><ph name="RUN_CHROME_SAFETY_CHECK_FOCUSED_FRIENDLY_MATCH_TEXT" />. Nyomja le a Tab, majd az Enter billentyűt a biztonsági ellenőrzés futtatásához a Jatter beállításaiban.</translation>
 <translation id="2186116098988095559">Betűtípusok személyre szabása a Jatter-ban gomb. A gombot megnyomva személyre szabhatja a Jatter-ban megjelenő betűméreteket és betűképeket.</translation>
 <translation id="2236175042699154144">Jatter-előzmények megtekintése gomb. A gombot megnyomva megtekintheti és kezelheti a böngészési előzményeket a Jatter beállításaiban.</translation>
@@ -5126,6 +5127,7 @@ További részletek:
 <translation id="5324697910020579054">Keresőmotorját bármikor módosíthatja a Jatter beállításai között Ha nem látja az Ön által preferált keresőmotort, akkor végezhet egy keresést az adott szolgáltató webhelyén. A Jatter beállításaiban, a nemrég felkeresett keresőmotorok között fogja látni, és beállíthatja alapértelmezettként.</translation>
 <translation id="5437725215386863750">Eltávolítja a Jatter-ból?</translation>
 <translation id="5475254805778369680">Jatter-tipp elvetése gomb. Az elvetéshez nyomja le az Enter billentyűt, <ph name="REMOVE_BUTTON_FOCUSED_FRIENDLY_MATCH_TEXT" /></translation>
+<translation id="5518434496422788544">Már elküldve a Jatter-ba a(z) <ph name="DEVICE_NAME" /> eszközön</translation>
 <translation id="5572890964456163962">Elveszítheti a hozzáférést <ph name="ORG_NAME" />-fiókjához, vagy visszaélhetnek személyes adataival. A Jatter azt javasolja, hogy azonnal módosítsa jelszavát.</translation>
 <translation id="5597112025867475886"><ph name="MANAGE_SYNC_FOCUSED_FRIENDLY_MATCH_TEXT" />. Nyomja le a Tab, majd az Enter billentyűt az adatok szinkronizálásának Jatter-beállítások közötti kezeléséhez.</translation>
 <translation id="5644333148494481352">Jatter embléma</translation>
@@ -5191,6 +5193,7 @@ További részletek:
 <translation id="7542982809658678684">Megtekintheti és kezelheti böngészési előzményeit a Jatter beállításaiban.</translation>
 <translation id="7575451422524230895">Cookie-k kezelése gomb. A gombot megnyomva kezelheti a cookie-beállításokat a Jatter-beállítások között.</translation>
 <translation id="7595633333884121133">A Jatter a régiójában hatályos jogszabályok alapján arra kéri Önt, hogy válassza ki az alapértelmezett keresőmotort. Ezek a keresőmotorok népszerűek az Ön régiójában, és véletlenszerű sorrendben jelennek meg.</translation>
+<translation id="7623604818692790082">Elküldve a Jatter-ba a(z) <ph name="DEVICE_NAME" /> eszközön</translation>
 <translation id="7645471248006441600">Bejelentkezés a Jatter-ba</translation>
 <translation id="7658375320664722918">A Jatter megjelölt egy webhelyet, amelyet Ön fel szeretett volna keresni. Segítsen nekünk a figyelmeztetések továbbfejlesztésében: ehhez töltse ki ezt az egy perces felmérést.</translation>
 <translation id="7665332644563982024">Elveszítheti a hozzáférést szervezete fiókjához, vagy visszaélhetnek személyes adataival. A Jatter azt javasolja, hogy azonnal módosítsa jelszavát.</translation>

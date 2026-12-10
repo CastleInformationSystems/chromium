@@ -5039,6 +5039,7 @@ Detalii suplimentare:
 <translation id="2018939556859611432"><ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />, Apasă pe Tab, apoi pe Enter pentru a gestiona setările Jatter</translation>
 <translation id="2026063491153255134">Pentru a folosi Managerul de parole cu sistemul tău de operare, relansează Jatter și permite accesul la managerul de parole de pe computer. Filele se vor redeschide după relansare.</translation>
 <translation id="2078154092915867360">Gestionează informațiile despre plăți și carduri de credit din setările Jatter</translation>
+<translation id="2117489521285649156">Trimis la Jatter pe <ph name="DEVICE_NAME" /> • <ph name="USER_EMAIL" /></translation>
 <translation id="2185840383270164728"><ph name="RUN_CHROME_SAFETY_CHECK_FOCUSED_FRIENDLY_MATCH_TEXT" />, apasă pe Tab, apoi pe Enter pentru a rula verificarea de siguranță în setările Jatter</translation>
 <translation id="2186116098988095559">Butonul Personalizează fonturile în Jatter, activează pentru a personaliza dimensiunea și tipul fontului în Jatter</translation>
 <translation id="2236175042699154144">Vezi butonul pentru istoricul Jatter, Enter pentru a vedea și a gestiona istoricul de navigare în setările Jatter</translation>
@@ -5129,6 +5130,7 @@ Detalii suplimentare:
 <translation id="5324697910020579054">Poți să schimbi oricând motorul de căutare din setările Jatter. Dacă nu vezi motorul de căutare dorit, poți să faci o căutare de pe site-ul respectiv. Va fi afișat ca motor de căutare accesat recent în setările Jatter și îl poți seta ca prestabilit.</translation>
 <translation id="5437725215386863750">Elimini din Jatter?</translation>
 <translation id="5475254805778369680">Butonul Închide sfatul Jatter, apasă pe Enter pentru a închide, <ph name="REMOVE_BUTTON_FOCUSED_FRIENDLY_MATCH_TEXT" /></translation>
+<translation id="5518434496422788544">S-a trimis deja la Jatter pe <ph name="DEVICE_NAME" /></translation>
 <translation id="5572890964456163962">Este posibil să pierzi accesul la contul <ph name="ORG_NAME" /> sau să fii victima unui furt de identitate. Jatter îți recomandă să îți schimbi acum parola.</translation>
 <translation id="5597112025867475886"><ph name="MANAGE_SYNC_FOCUSED_FRIENDLY_MATCH_TEXT" />, apasă pe Tab, apoi pe Enter pentru a gestiona informațiile de sincronizat din setările Jatter</translation>
 <translation id="5644333148494481352">Sigla Jatter</translation>
@@ -5194,6 +5196,7 @@ Detalii suplimentare:
 <translation id="7542982809658678684">Vezi și gestionează istoricul de navigare în setările Jatter</translation>
 <translation id="7575451422524230895">Butonul Gestionează cookie-urile, activează pentru a gestiona preferințele pentru cookie-uri în setările Jatter</translation>
 <translation id="7595633333884121133">În baza unei legi din regiunea ta, Jatter îți solicită să alegi motorul de căutare prestabilit. Aceste motoare de căutare sunt populare în regiunea ta și se afișează în ordine aleatorie.</translation>
+<translation id="7623604818692790082">Trimis la Jatter pe <ph name="DEVICE_NAME" /></translation>
 <translation id="7645471248006441600">Conectează-te la Jatter</translation>
 <translation id="7658375320664722918">Jatter tocmai a semnalat un site pe care încercai să-l accesezi. Ajută-ne să îmbunătățim aceste avertismente, răspunzând la un sondaj de un minut.</translation>
 <translation id="7665332644563982024">Este posibil să pierzi accesul la contul organizației sau să fii victima unui furt de identitate. Jatter îți recomandă să îți schimbi acum parola.</translation>

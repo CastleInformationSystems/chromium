@@ -5030,6 +5030,7 @@ Xehetasun gehiago:
 <translation id="2018939556859611432"><ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />: sakatu tabuladorea eta, ondoren, sakatu "Sartu" Jatter-ren ezarpenak kudeatzeko</translation>
 <translation id="2026063491153255134">Pasahitz-kudeatzailea zure sistema eragilearekin erabiltzeko, exekutatu berriro Jatter eta eman ordenagailuaren pasahitz-kudeatzailea erabiltzeko baimena. Berriro exekutatu ondoren, berriro irekiko dira fitxak.</translation>
 <translation id="2078154092915867360">Kudeatu ordainketak eta kreditu-txartelari buruzko informazioa Jatter-ren ezarpenetan</translation>
+<translation id="2117489521285649156">Bidali da <ph name="DEVICE_NAME" /> gailuko Jatter-ra • <ph name="USER_EMAIL" /></translation>
 <translation id="2185840383270164728"><ph name="RUN_CHROME_SAFETY_CHECK_FOCUSED_FRIENDLY_MATCH_TEXT" />: sakatu tabuladorea eta, ondoren, sakatu "Sartu" tekla Jatter-ren ezarpenetan segurtasun-egiaztapena egiteko</translation>
 <translation id="2186116098988095559">Jatter-n letrak pertsonalizatzeko botoia: aktiba ezazu letren tamaina eta tipoa pertsonalizatzeko Jatter-n</translation>
 <translation id="2236175042699154144">Jatter-ko historia ikusteko botoia: aktiba ezazu arakatze-historia Jatter-ren ezarpenetan ikusteko eta kudeatzeko</translation>
@@ -5120,6 +5121,7 @@ Xehetasun gehiago:
 <translation id="5324697910020579054">Bilatzailea aldatzeko, joan Jatter-en ezarpenetara. Bilatzaile hobetsia ikusten ez baduzu, haren webgunetik egin dezakezu bilaketa. Azkenaldian bisitatutako bilatzaile gisa ikusiko duzu Jatter-en ezarpenetan, eta lehenetsi gisa ezar dezakezu.</translation>
 <translation id="5437725215386863750">Jatter-tik kendu nahi duzu?</translation>
 <translation id="5475254805778369680">Jatter-ren aholkua baztertzeko botoia. Baztertzeko, sakatu Sartu. <ph name="REMOVE_BUTTON_FOCUSED_FRIENDLY_MATCH_TEXT" /></translation>
+<translation id="5518434496422788544">Jada bidali da <ph name="DEVICE_NAME" /> gailuko Jatter-ra</translation>
 <translation id="5572890964456163962"><ph name="ORG_NAME" /> konturako sarbidea gal zenezake, edo kontua lapur liezazukete. Pasahitza aldatzea gomendatzen dizu Jatter-ek.</translation>
 <translation id="5597112025867475886"><ph name="MANAGE_SYNC_FOCUSED_FRIENDLY_MATCH_TEXT" />, sakatu tabuladorea eta, ondoren, sakatu Sartu Jatter-ren ezarpenetara joan, eta sinkronizatzen den informazioa kudeatzeko</translation>
 <translation id="5644333148494481352">Jatter logotipoa</translation>
@@ -5184,6 +5186,7 @@ Xehetasun gehiago:
 <translation id="7542982809658678684">Ikusi eta kudeatu arakatze-historia Jatter-ren ezarpenetan</translation>
 <translation id="7575451422524230895">Cookieak kudeatzeko botoia: aktiba ezazu Jatter-ren ezarpenetara joan, eta cookieen hobespenak kudeatzeko</translation>
 <translation id="7595633333884121133">Zure lurraldeko lege bat dela eta, Jatter-ek bilatzaile lehenetsia aukeratzeko eskatzen dizu. Bilatzaile hauek asko erabiltzen dira zure lurraldean, eta ausaz zerrendatzen dira.</translation>
+<translation id="7623604818692790082">Bidali da <ph name="DEVICE_NAME" /> gailuko Jatter-ra</translation>
 <translation id="7645471248006441600">Hasi saioa Jatter-n</translation>
 <translation id="7658375320664722918">Jatter-k bisitatu nahi zenuen webgune bat markatu du. Lagun iezaguzu abisu hauek hobetzen minutu bateko inkesta bati erantzunez.</translation>
 <translation id="7665332644563982024">Erakundearen konturako sarbidea gal zenezake, edo identitatea lapur liezazukete. Pasahitza aldatzea gomendatzen dizu Jatter-ek.</translation>

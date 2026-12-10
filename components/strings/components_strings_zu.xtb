@@ -5030,6 +5030,7 @@ Imininingwane engeziwe:
 <translation id="2018939556859611432"><ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />, Cindezela u-Tab no-Enter ukuze uphathe amasethingi wakho we-Jatter</translation>
 <translation id="2026063491153255134">Ukuze usebenzise Isiphathi Sephasiwedi ngesistimu yakho yokusebenza, qalisa kabusha i-Jatter futhi uvumele ukufinyelela kusiphathi sephasiwedi yekhompyutha yakho. Amathebhu akho azovuleka kabusha ngemva kokuqalisa kabusha.</translation>
 <translation id="2078154092915867360">Phatha izinkokhelo zakho nolwazi lwekhadi lesikweletu kumasethingi we-Jatter</translation>
+<translation id="2117489521285649156">Ithunyelwe kuChrome ku-<ph name="DEVICE_NAME" /> yakho • <ph name="USER_EMAIL" /></translation>
 <translation id="2185840383270164728"><ph name="RUN_CHROME_SAFETY_CHECK_FOCUSED_FRIENDLY_MATCH_TEXT" />, cindezela ku-Tab bese u-Enter ukuqalisa Ukuhlola ukuphepha kumasethingi we-Jatter</translation>
 <translation id="2186116098988095559">Yenza amafonti abe ngawakho kwinkinobho ye-Jatter, yenza kusebenze ukwenza osayizi befonti ngendlela oyifisayo ne-typefaces ku-Jatter</translation>
 <translation id="2236175042699154144">Buka inkinobho Yomlando wakho we-Jatter, yenza kusebenze ukuze ubuke futhi uphathe umlando wakho wokubhrawuza kumasethingi we-Jatter</translation>
@@ -5111,6 +5112,7 @@ Imininingwane engeziwe:
 <translation id="5313402894838826692">Phatha inkinobho yokuvumelanisa, yenza kusebenze ukuze uphathe ukuthi yiluphi ulwazi oluvumelanisa kumasethingi we-Jatter</translation>
 <translation id="5324697910020579054">Ungashintsha injini yakho yokusesha nganoma isiphi isikhathi kumasethingi eJatter. Uma ungayiboni injini yakho yokusesha oyithandayo, ungenza usesho esayithini yabo. Uzoyibona ifakwe ohlwini njengenjini yokusesha esanda kuvakashelwa kumasethingi eJatter, futhi ungayenza ibe okuzenzakalelayo kwakho.</translation>
 <translation id="5475254805778369680">Inkinobho yokuthi Chitha Ithiphu yeChrome, cindezela u-Enter ukuze uyichithe, <ph name="REMOVE_BUTTON_FOCUSED_FRIENDLY_MATCH_TEXT" /></translation>
+<translation id="5518434496422788544">Ithunyelwe kakade kuChrome ku-<ph name="DEVICE_NAME" /> yakho</translation>
 <translation id="5572890964456163962">Ungalahlekelwa wukufinyelela ku-akhawunti yakho ye-<ph name="ORG_NAME" /> noma uhlangabezane nobugebengu. I-Jatter incoma ukushintsha iphasiwedi yakho manje.</translation>
 <translation id="5597112025867475886"><ph name="MANAGE_SYNC_FOCUSED_FRIENDLY_MATCH_TEXT" />, cindezela u-Tab bese no-Enter ukuze uphathe ukuthi yiluphi ulwazi olivumelanisa kumasethingi we-Jatter</translation>
 <translation id="5644333148494481352">Ilogo ye-Jatter</translation>
@@ -5167,6 +5169,7 @@ Imininingwane engeziwe:
 <translation id="7542982809658678684">Buka futhi phatha umlando wakho wokuphequlula kumasethingi we-Jatter</translation>
 <translation id="7575451422524230895">Phatha inkinobho yamakhukhi, yenza kusebenze ukuze uphathe okuncanyelwayo kwamakhukhi wakho kumasethingi we-Jatter</translation>
 <translation id="7595633333884121133">Ngokomthetho osesifundeni sakho, i-Jatter ikucela ukuthi ukhethe injini yokusesha okuzenzakalelayo yakho. Lezi zinjini zokusesha zijwayelekile esifundeni sakho futhi zivezwa ngokungahleliwe.</translation>
+<translation id="7623604818692790082">Ithunyelwe kuChrome ku-<ph name="DEVICE_NAME" /> yakho</translation>
 <translation id="7645471248006441600">Ngena ngemvume kuChrome</translation>
 <translation id="7658375320664722918">IChrome imake iwebhusayithi obuzama ukuyivakashela. Sisize sithuthukise lezi zexwayiso ngokuthatha inhlolovo yomzuzu o-1.</translation>
 <translation id="7665332644563982024">Ungalahlekelwa ukufinyelela ku-akhawunti yenhlangano yakho noma uzwe ukuntshontshwa kobunikazi. I-Jatter iphakamisa ukushintsha iphasiwedi yakho manje.</translation>

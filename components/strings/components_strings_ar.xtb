@@ -5041,6 +5041,7 @@
 <translation id="2018939556859611432">‏<ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />، اضغط على مفتاح Tab ثم مفتاح Enter لإدارة إعدادات Jatter.</translation>
 <translation id="2026063491153255134">‏لاستخدام "مدير كلمات المرور" مع نظام التشغيل، يُرجى إعادة تشغيل Jatter والسماح بالوصول إلى مدير كلمات المرور على جهاز الكمبيوتر. ستتم إعادة فتح علامات التبويب بعد إعادة التشغيل.</translation>
 <translation id="2078154092915867360">‏إدارة معلومات الدفعات وبطاقة الائتمان في إعدادات متصفِّح Jatter</translation>
+<translation id="2117489521285649156">‏تم إرسال علامة التبويب إلى Jatter على جهاز "<ph name="DEVICE_NAME" />" • <ph name="USER_EMAIL" /></translation>
 <translation id="2185840383270164728">‏<ph name="RUN_CHROME_SAFETY_CHECK_FOCUSED_FRIENDLY_MATCH_TEXT" />، اضغط على مفتاح Tab ثم مفتاح Enter لتفعيل ميزة "التحقّق من الأمان" في إعدادات Jatter</translation>
 <translation id="2186116098988095559">‏زر تخصيص الخطوط في Jatter: انقر على هذا الزر لتخصيص أحجام الخطوط وأنماطها في Jatter.</translation>
 <translation id="2236175042699154144">‏زر عرض سجلّ Jatter: انقر على هذا الزر لعرض سجلّ التصفّح وإدارته في إعدادات Jatter.</translation>
@@ -5131,6 +5132,7 @@
 <translation id="5324697910020579054">‏يمكنك متى شئت تغيير محرك البحث من خلال إعدادات Jatter. إذا لم يظهر لك محرك البحث المفضّل لديك، فبإمكانك إجراء بحث من موقعه الإلكتروني. وسيظهر محرك البحث هذا في قائمة محركات البحث التي تمت زيارتها مؤخرًا في إعدادات Jatter، ويمكنك ضبطه كمحرك البحث التلقائي.</translation>
 <translation id="5437725215386863750">‏إزالة الاقتراح من Jatter؟</translation>
 <translation id="5475254805778369680">‏زر إغلاق نصيحة Jatter، اضغط على مفتاح Enter للإغلاق، <ph name="REMOVE_BUTTON_FOCUSED_FRIENDLY_MATCH_TEXT" /></translation>
+<translation id="5518434496422788544">‏تم إرسال علامة التبويب إلى Jatter على "<ph name="DEVICE_NAME" />"</translation>
 <translation id="5572890964456163962">‏قد تفقد إمكانية الوصول إلى حسابك على <ph name="ORG_NAME" /> أو تتعرض لسرقة هويتك. لذا يوصي Jatter بتغيير كلمة مرورك الآن.</translation>
 <translation id="5597112025867475886">‏<ph name="MANAGE_SYNC_FOCUSED_FRIENDLY_MATCH_TEXT" />، اضغط على مفتاح التبويب (Tab) ثم مفتاح Enter لإدارة نوع المعلومات التي تريد مزامنتها من خلال إعدادات متصفّح Jatter.</translation>
 <translation id="5644333148494481352">‏شعار Jatter</translation>
@@ -5196,6 +5198,7 @@
 <translation id="7542982809658678684">‏عرض سجلّ التصفُّح وإدارته في إعدادات Jatter</translation>
 <translation id="7575451422524230895">‏زر إدارة ملفات تعريف الارتباط: انقر على هذا الزر لإدارة إعداداتك المفضّلة المتعلقة بملفات تعريف الارتباط في إعدادات Jatter.</translation>
 <translation id="7595633333884121133">‏بموجب القانون الساري في منطقتك، يطلب منك Jatter اختيار محرك البحث التلقائي. إنّ محركات البحث هذه رائجة في منطقتك ويتم عرضها بترتيب عشوائي.</translation>
+<translation id="7623604818692790082">‏تم إرسال علامة التبويب إلى Jatter على جهاز "<ph name="DEVICE_NAME" />"</translation>
 <translation id="7645471248006441600">‏سجِّل الدخول إلى Jatter</translation>
 <translation id="7658375320664722918">‏أبلَغ Jatter للتو عن موقع إلكتروني حاولت زيارته. يُرجى مساعدتنا في تحسين هذه التحذيرات من خلال المشاركة في استطلاع يستغرق دقيقة واحدة.</translation>
 <translation id="7665332644563982024">‏هناك خطر فقدان الوصول إلى حساب مؤسستك أو التعرّض لسرقة الهوية. يوصي Jatter بتغيير كلمة المرور الآن.</translation>

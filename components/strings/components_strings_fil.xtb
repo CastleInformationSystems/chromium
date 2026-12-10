@@ -5038,6 +5038,7 @@ Mga karagdagang detalye:
 <translation id="2018939556859611432"><ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />, Pindutin ang Tab at pagkatapos ay ang Enter para pamahalaan ang iyong mga setting ng Jatter</translation>
 <translation id="2026063491153255134">Para gamitin ang Password Manager sa iyong operating system, ilunsad ulit ang Jatter at payagan ang pag-access sa password manager ng iyong computer. Bubukas ulit ang iyong mga tab pagkatapos malunsad ulit.</translation>
 <translation id="2078154092915867360">Pamahalaan ang iyong mga pagbabayad at impormasyon ng credit card sa mga setting ng Jatter</translation>
+<translation id="2117489521285649156">Ipinadala sa Jatter sa iyong <ph name="DEVICE_NAME" /> • <ph name="USER_EMAIL" /></translation>
 <translation id="2185840383270164728"><ph name="RUN_CHROME_SAFETY_CHECK_FOCUSED_FRIENDLY_MATCH_TEXT" />, pindutin ang Tab at pagkatapos ay ang Enter para magpatakbo ng pag-check sa kaligtasan sa mga setting ng Jatter</translation>
 <translation id="2186116098988095559">Button na I-customize ang mga font sa Jatter, i-activate para ma-customize ang mga laki ng font at typeface sa Jatter</translation>
 <translation id="2236175042699154144">Button na Tingnan ang iyong history sa Jatter, i-activate para matingnan at mapamahalaan ang history ng pag-browse mo sa mga setting ng Jatter</translation>
@@ -5128,6 +5129,7 @@ Mga karagdagang detalye:
 <translation id="5324697910020579054">Puwede mong palitan ang iyong search engine anumang oras sa mga setting ng Jatter. Kung hindi mo nakikita ang gusto mong search engine, puwede kang maghanap mula sa site nito. Makikita mo itong nakalista bilang kamakailang binisitang search engine sa mga setting ng Jatter, at puwede mo itong gawing iyong default.</translation>
 <translation id="5437725215386863750">Alisin sa Jatter?</translation>
 <translation id="5475254805778369680">Button na I-dismiss ang Tip sa Jatter, pindutin ang Enter para i-dismiss ang <ph name="REMOVE_BUTTON_FOCUSED_FRIENDLY_MATCH_TEXT" /></translation>
+<translation id="5518434496422788544">Naipadala na sa Jatter sa iyong <ph name="DEVICE_NAME" /></translation>
 <translation id="5572890964456163962">Maaari kang mawalan ng access sa iyong account sa <ph name="ORG_NAME" /> o manakawan ng pagkakakilanlan. Inirerekomenda ng Jatter na palitan ang iyong password ngayon.</translation>
 <translation id="5597112025867475886"><ph name="MANAGE_SYNC_FOCUSED_FRIENDLY_MATCH_TEXT" />, pindutin ang Tab pagkatapos ay ang Enter para pamahalaan kung anong impormasyon ang isi-sync mo sa mga setting ng Jatter</translation>
 <translation id="5644333148494481352">Logo ng Jatter</translation>
@@ -5193,6 +5195,7 @@ Mga karagdagang detalye:
 <translation id="7542982809658678684">Tingnan at pamahalaan ang iyong history ng pag-browse sa mga setting ng Jatter</translation>
 <translation id="7575451422524230895">Button na Pamahalaan ang cookies, i-activate para mapamahalaan ang iyong mga preference sa cookie sa mga setting ng Jatter</translation>
 <translation id="7595633333884121133">Batay sa isang batas sa rehiyon mo, hinihiling sa iyo ng Jatter na piliin ang default mong search engine. Sikat ang mga search engine na ito sa iyong rehiyon at ipapakita ang mga ito sa random na pagkakasunod-sunod.</translation>
+<translation id="7623604818692790082">Ipinadala sa Jatter sa iyong <ph name="DEVICE_NAME" /></translation>
 <translation id="7645471248006441600">Mag-sign in sa Jatter</translation>
 <translation id="7658375320664722918">Na-flag lang ng Jatter ang isang website na sinusubukan mong bisitahin. Tulungan kaming pahusayin ang mga babalang ito sa pamamagitan ng pagsagot sa 1 minutong survey.</translation>
 <translation id="7665332644563982024">Maaari kang mawalan ng access sa account ng iyong organisasyon o manakawan ng pagkakakilanlan. Inirerekomenda ng Jatter na palitan ang iyong password ngayon.</translation>

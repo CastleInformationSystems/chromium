@@ -87,6 +87,8 @@ import java.util.List;
 import java.util.function.Supplier;
 
 /** Tests for SendTabToSelfAndroidBridge */
+// Jatter: send_tab_to_self_strings.grdp names Jatter (strings decision D8),
+// so the toasts read "Sent to Jatter on your …".
 @RunWith(BaseRobolectricTestRunner.class)
 @Config(shadows = {ShadowToast.class})
 public class SendTabToSelfAndroidBridgeTest {
@@ -334,7 +336,7 @@ public class SendTabToSelfAndroidBridgeTest {
         ArgumentCaptor<Snackbar> snackbarCaptor = ArgumentCaptor.forClass(Snackbar.class);
         verify(mSnackbarManager).showSnackbar(snackbarCaptor.capture());
         Assert.assertEquals(
-                "Sent to Chrome on your Pixel 10 • test@gmail.com",
+                "Sent to Jatter on your Pixel 10 • test@gmail.com",
                 snackbarCaptor.getValue().getTextForTesting().toString());
     }
 
@@ -372,7 +374,7 @@ public class SendTabToSelfAndroidBridgeTest {
         ArgumentCaptor<Snackbar> snackbarCaptor = ArgumentCaptor.forClass(Snackbar.class);
         verify(mSnackbarManager).showSnackbar(snackbarCaptor.capture());
         Assert.assertEquals(
-                "Sent to Chrome on your Pixel 10",
+                "Sent to Jatter on your Pixel 10",
                 snackbarCaptor.getValue().getTextForTesting().toString());
     }
 
@@ -412,7 +414,7 @@ public class SendTabToSelfAndroidBridgeTest {
         ArgumentCaptor<Snackbar> snackbarCaptor = ArgumentCaptor.forClass(Snackbar.class);
         verify(mSnackbarManager).showSnackbar(snackbarCaptor.capture());
         Assert.assertEquals(
-                "Sent to Chrome on your Pixel 10",
+                "Sent to Jatter on your Pixel 10",
                 snackbarCaptor.getValue().getTextForTesting().toString());
     }
 
@@ -448,7 +450,7 @@ public class SendTabToSelfAndroidBridgeTest {
         ArgumentCaptor<Snackbar> snackbarCaptor = ArgumentCaptor.forClass(Snackbar.class);
         verify(mSnackbarManager).showSnackbar(snackbarCaptor.capture());
         Assert.assertEquals(
-                "Already sent to Chrome on your Pixel 10",
+                "Already sent to Jatter on your Pixel 10",
                 snackbarCaptor.getValue().getTextForTesting().toString());
     }
 
@@ -493,7 +495,7 @@ public class SendTabToSelfAndroidBridgeTest {
         ArgumentCaptor<Snackbar> snackbarCaptor = ArgumentCaptor.forClass(Snackbar.class);
         verify(mSnackbarManager).showSnackbar(snackbarCaptor.capture());
         Assert.assertEquals(
-                "Sent to Chrome on your Pixel 10 • test@gmail.com",
+                "Sent to Jatter on your Pixel 10 • test@gmail.com",
                 snackbarCaptor.getValue().getTextForTesting().toString());
 
         ApplicationStatus.onStateChangeForTesting(mTabbedActivity, ActivityState.DESTROYED);
@@ -673,7 +675,7 @@ public class SendTabToSelfAndroidBridgeTest {
         ArgumentCaptor<Snackbar> snackbarCaptor = ArgumentCaptor.forClass(Snackbar.class);
         verify(mSnackbarManager).showSnackbar(snackbarCaptor.capture());
         Assert.assertEquals(
-                "Sent to Chrome on your Pixel 10 • test@gmail.com",
+                "Sent to Jatter on your Pixel 10 • test@gmail.com",
                 snackbarCaptor.getValue().getTextForTesting().toString());
         verify(onComplete).run();
     }
@@ -801,7 +803,7 @@ public class SendTabToSelfAndroidBridgeTest {
         ArgumentCaptor<Snackbar> snackbarCaptor = ArgumentCaptor.forClass(Snackbar.class);
         verify(mSnackbarManager).showSnackbar(snackbarCaptor.capture());
         Assert.assertEquals(
-                "Already sent to Chrome on your Pixel 10",
+                "Already sent to Jatter on your Pixel 10",
                 snackbarCaptor.getValue().getTextForTesting().toString());
         verify(onComplete).run();
     }
@@ -908,7 +910,7 @@ public class SendTabToSelfAndroidBridgeTest {
         ArgumentCaptor<Snackbar> snackbarCaptor = ArgumentCaptor.forClass(Snackbar.class);
         verify(mSnackbarManager).showSnackbar(snackbarCaptor.capture());
         Assert.assertEquals(
-                "Sent to Chrome on your Pixel 10 • test@gmail.com",
+                "Sent to Jatter on your Pixel 10 • test@gmail.com",
                 snackbarCaptor.getValue().getTextForTesting().toString());
         verify(onComplete).run();
 
@@ -958,7 +960,7 @@ public class SendTabToSelfAndroidBridgeTest {
 
         verify(mSnackbarManager, never()).showSnackbar(any());
         Assert.assertEquals(
-                "Sent to Chrome on your Pixel 10 • test@gmail.com",
+                "Sent to Jatter on your Pixel 10 • test@gmail.com",
                 ShadowToast.getTextOfLatestToast());
         verify(onComplete).run();
 
@@ -1319,7 +1321,7 @@ public class SendTabToSelfAndroidBridgeTest {
         confirmationCallbackCaptor.getValue().onResult(SendTabToSelfResult.SUCCESS);
 
         Assert.assertEquals(
-                "Sent to Chrome on your Pixel 10 • test@gmail.com",
+                "Sent to Jatter on your Pixel 10 • test@gmail.com",
                 ShadowToast.getTextOfLatestToast());
     }
 

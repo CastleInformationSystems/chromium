@@ -5029,6 +5029,7 @@ Batafsil axborot:
 <translation id="2018939556859611432"><ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />, Jatter sozlamalari orqali boshqarish uchun avval Tab, keyin Enter tugmasini bosing</translation>
 <translation id="2026063491153255134">Parollar menejeridan operatsion tizimda foydalanish uchun Jatterni qaytadan oching va kompyuterdagi parollar menejeridan foydalanishga ruxsat bering. Qayta ishga tushirilgandan keyin varaqlar qayta ochiladi.</translation>
 <translation id="2078154092915867360">Toʻlov va kredit karta axborotini Jatter sozlamalari orqali boshqarish</translation>
+<translation id="2117489521285649156"><ph name="DEVICE_NAME" /> qurilmasidagi Jatter brauzeriga yuborildi • <ph name="USER_EMAIL" /></translation>
 <translation id="2185840383270164728"><ph name="RUN_CHROME_SAFETY_CHECK_FOCUSED_FRIENDLY_MATCH_TEXT" />, Jatter sozlamalari orqali xavfsizlik tekshiruvini bajarish uchun avval Tab, keyin Enter tugmalarini bosing</translation>
 <translation id="2186116098988095559">Chromeda shriftlarni moslash tugmasi, Chromeda shrift oʻlchami va yozuvlarini moslash uchun faollashtiring</translation>
 <translation id="2236175042699154144">Jatter tarixini koʻrish tugmasi, Jatter sozlamalari orqali brauzer tarixini koʻrish va boshqarish uchun faollashtiring</translation>
@@ -5116,6 +5117,7 @@ Batafsil axborot:
 <translation id="5313402894838826692">Sinxronizatsiyani boshqarish tugmasi, Jatter sozlamalari orqali sinxronlanadigan maʼlumotlarni boshqarish uchun faollashtiring</translation>
 <translation id="5324697910020579054">Qidiruv vositasini istalgan vaqt Jatter sozlamalari orqali almashtirishingiz mumkin. Kerakli qidiruv tizimi chiqmasa, uning sayti orqali qidirish mumkin. U Jatter sozlamalarida yaqinda ochilgan qidiruv tizimi sifatida chiqadi va uni birlamchi qilib belgilashingiz mumkin.</translation>
 <translation id="5475254805778369680">Jatter maslahatini yopish tugmasi, yopish uchun Enter tugmasini bosing, <ph name="REMOVE_BUTTON_FOCUSED_FRIENDLY_MATCH_TEXT" /></translation>
+<translation id="5518434496422788544"><ph name="DEVICE_NAME" /> qurilmasidagi Jatter brauzeriga yuborilgan</translation>
 <translation id="5572890964456163962"><ph name="ORG_NAME" /> hisobingiz xavf ostida va shaxsiy ma’lumotlaringizni kimdir ko‘rishi mumkin. Parolingizni hoziroq o‘zgartirishni tavsiya etamiz.</translation>
 <translation id="5597112025867475886"><ph name="MANAGE_SYNC_FOCUSED_FRIENDLY_MATCH_TEXT" />, Jatter sozlamalari orqali sinxronlanadigan maʼlumotlarni boshqarish uchun avval Tab, keyin Enter tugmasini bosing</translation>
 <translation id="5644333148494481352">Jatter logotipi</translation>
@@ -5181,6 +5183,7 @@ Batafsil axborot:
 <translation id="7542982809658678684">Jatter sozlamalari orqali brauzer tarixini koʻrish va boshqarish</translation>
 <translation id="7575451422524230895">Cookie fayllarni boshqarish tugmasi, Jatter sozlamalari orqali cookie parametrlarini boshqarish uchun faollashtiring</translation>
 <translation id="7595633333884121133">Mintaqangizdagi qonunga asoslanib, Jatter sizdan asosiy qidiruv tizimini tanlashingizni soʻraydi. Bu qidiruv tizimlari mintaqangizda mashhur va tasodifiy tartibda chiqariladi.</translation>
+<translation id="7623604818692790082"><ph name="DEVICE_NAME" /> qurilmasidagi Jatter brauzeriga yuborildi</translation>
 <translation id="7645471248006441600">Jatter hisobiga kirish</translation>
 <translation id="7658375320664722918">Jatter siz ochishga uringan saytni shubhali deb belgiladi. Ushbu ogohlantirishlarni yanada yaxshilashimiz uchun 1 daqiqalik soʻrovnomada qatnashing.</translation>
 <translation id="7665332644563982024">Tashkilot hisobingiz xavf ostida va o‘g‘irlanishi mumkin. Jatter parolingizni hoziroq o‘zgartirishni tavsiya etadi.</translation>

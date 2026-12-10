@@ -5037,6 +5037,7 @@ Detalles adicionais:
 <translation id="2018939556859611432"><ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />. Para xestionar a configuración de Jatter, preme Tabulador e, a continuación, Introducir</translation>
 <translation id="2026063491153255134">Para poder usar o xestor de contrasinais co teu sistema operativo, reinicia Jatter e permite o acceso ao xestor de contrasinais do teu ordenador. Despois do reinicio volverán abrirse as pestanas.</translation>
 <translation id="2078154092915867360">Xestionar os teus pagos e a información das tarxetas de crédito na configuración de Jatter</translation>
+<translation id="2117489521285649156">Enviouse a Jatter no teu dispositivo (<ph name="DEVICE_NAME" />) • <ph name="USER_EMAIL" /></translation>
 <translation id="2185840383270164728"><ph name="RUN_CHROME_SAFETY_CHECK_FOCUSED_FRIENDLY_MATCH_TEXT" />. Se queres executar unha Comprobación de seguranza na configuración de Jatter, preme Tabulador e, a continuación, Introducir</translation>
 <translation id="2186116098988095559">Botón para personalizar os tipos de letra en Jatter. Actívao para personalizar os tamaños e os tipos de letra en Jatter</translation>
 <translation id="2236175042699154144">Botón para ver o historial de Jatter. Actívao para consultar e xestionar o historial de navegación na configuración de Jatter</translation>
@@ -5127,6 +5128,7 @@ Detalles adicionais:
 <translation id="5324697910020579054">Podes cambiar o buscador en calquera momento na configuración de Jatter. Se non ves o teu buscador preferido, podes facer unha busca desde o seu sitio. Verás que aparece como buscador visitado recentemente na configuración de Jatter e poderás definilo como predeterminado.</translation>
 <translation id="5437725215386863750">Queres quitar a suxestión de Jatter?</translation>
 <translation id="5475254805778369680">Botón para pechar o consello de Jatter; preme Introducir para pechalo, <ph name="REMOVE_BUTTON_FOCUSED_FRIENDLY_MATCH_TEXT" /></translation>
+<translation id="5518434496422788544">Xa se enviou a Jatter no teu dispositivo (<ph name="DEVICE_NAME" />)</translation>
 <translation id="5572890964456163962">Poderías perder o acceso á túa conta de <ph name="ORG_NAME" /> ou alguén podería roubarche a identidade. Jatter recoméndache que cambies de contrasinal agora.</translation>
 <translation id="5597112025867475886"><ph name="MANAGE_SYNC_FOCUSED_FRIENDLY_MATCH_TEXT" />. Para xestionar na configuración de Jatter a información que se sincroniza, preme Tabulador e, a continuación, Introducir</translation>
 <translation id="5644333148494481352">Logotipo de Jatter</translation>
@@ -5192,6 +5194,7 @@ Detalles adicionais:
 <translation id="7542982809658678684">Ver e xestionar o teu historial de navegación na configuración de Jatter</translation>
 <translation id="7575451422524230895">Botón para xestionar as cookies. Actívao para xestionar na configuración de Jatter as túas preferencias relativas ás cookies</translation>
 <translation id="7595633333884121133">De acordo cunha lei da túa rexión, Jatter pídeche que escollas un buscador predeterminado. Estes buscadores son populares na túa zona e móstranse en orde aleatoria.</translation>
+<translation id="7623604818692790082">Enviouse a Jatter no teu dispositivo (<ph name="DEVICE_NAME" />).</translation>
 <translation id="7645471248006441600">Inicia sesión en Jatter</translation>
 <translation id="7658375320664722918">Jatter acaba de marcar un sitio web que estabas tentando visitar. Dedica un minutiño a cubrir esta enquisa para axudarnos a mellorar estas advertencias.</translation>
 <translation id="7665332644563982024">Poderías perder o acceso á conta da túa organización ou alguén podería roubarche a identidade. Jatter recoméndache que cambies de contrasinal agora.</translation>
