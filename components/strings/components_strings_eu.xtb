@@ -4982,6 +4982,7 @@ Xehetasun gehiago:
 <translation id="1099483944941400651">Jatter Windows Hello desaktibatzen saiatzen ari da, pasahitzak betetzeko.</translation>
 <translation id="1145151315518622388">Jatter-eko bilatzailea</translation>
 <translation id="1334357516811420510">Jatter-ek hobeto ulertzen ditu inprimakiak, eta bizkorrago bete ditzake automatikoki</translation>
+<translation id="1426752354383295064">Kamera erabiltzeko, eman Jatter-ri baimena hemen: <ph name="LINK" />.</translation>
 <translation id="1431664605040449917">Helbide hau Jatter-n gordeta dago une honetan. Google-ren beste produktuetan ere erabiltzeko, gorde ezazu Google-ko kontuan (<ph name="ACCOUNT" />).</translation>
 <translation id="1443640414502255716">&lt;h4&gt;1. urratsa: hasi saioa atarian&lt;/h4&gt;
     &lt;p&gt;Kafetegi edo aireportuetako Wi-Fi sareetan, beharrezkoa izan ohi da saioa hastea. Saioa hasteko orria ikusteko, joan hau erabiltzen duen web-orri batera: &lt;code&gt;http://&lt;/code&gt;.&lt;/p&gt;
@@ -5022,15 +5023,22 @@ Xehetasun gehiago:
 <translation id="3127536536218818871">Pasahitza beste webgune batzuetan ere erabili baduzu, hura berrezartzea gomendatzen du Jatter-ek.</translation>
 <translation id="3155505299131480085"><ph name="BEGIN_ENHANCED_PROTECTION_LINK" />Aktibatu Babes hobetua<ph name="END_ENHANCED_PROTECTION_LINK" /> Jatter-ren segurtasun-mailarik handiena lortzeko</translation>
 <translation id="3353523650271374382">Administratzaileak profilean eta arakatzailean aldaketak egin ditzake, baita txostenen bidez arakatzaileari buruzko informazioa aztertu eta beharrezko beste zeregin batzuk gauzatu ere. Baliteke gailu honetako jarduerak Jatter-etik kanpo ere kudeatzea. <ph name="BEGIN_LINK" />Lortu informazio gehiago<ph name="END_LINK" /></translation>
+<translation id="347426686060844361">Jatter-k phishingarekin, malwarearekin edo azpikeriekin erlazionatutako webguneetan ohikoak diren xehetasunak hauteman ditu. <ph name="BEGIN_LINK" />Lortu informazio gehiago<ph name="END_LINK" /></translation>
+<translation id="3481413446689413727">gailuko eta Jatter-ko erabiltzaile-izenak</translation>
 <translation id="3512067550150875106">Jatter arakatzailea pasahitzak erakusten saiatzen ari da</translation>
 <translation id="3527013153166094882">Normalean, modu seguruan konektatzen zara webguneetara, baina oraingoan Jatter-k ezin izan du erabili konexio segururik. Baliteke erasotzaile bat zure sareko konexioa zelatatzen edo aldatzen saiatzea. <ph name="BEGIN_LEARN_MORE_LINK" />Lortu abisu honi buruzko informazio gehiago<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="3529920523510995297">Lagundu Jatter-i inprimaki konplexuak hobeto ulertzen eta betetzen, datuak Google-ren zerbitzarietan modu seguruan prozesatuta. Zure informazioa pribatu mantenduko da, eta inork ez du berrikusiko.</translation>
+<translation id="3628039101089093531">Jatter-k sinplifikatu egin du orri hau errazago irakurri ahal izan dadin. Konexio seguru baten bidez eskuratu du jatorrizko orria.</translation>
 <translation id="3740876577924802859">Google-ko kontuko (<ph name="USER_EMAIL" />) informazioa erabilita, bizkorrago bete ahal izango dituzu inprimakiak Jatter-n</translation>
 <translation id="3787897650779523211">Ezarpenak aldatu aurretik, zeu zarela egiaztatu behar du Jatter arakatzaileak</translation>
+<translation id="3795973719572478026">Jatter-k sinplifikatu egin du orri hau errazago irakurri ahal izan dadin. Segurua ez den konexio baten bidez eskuratu du jatorrizko orria.</translation>
 <translation id="3800797733779596510">{NUM_SOURCES,plural, =1{Jatter-k informazio hori iradokitzeari utziko dio. Jatorrizko iturburua ez da ezabatuko.}other{Jatter-k informazio hori iradokitzeari utziko dio. Jatorrizko iturburuak ez dira ezabatuko.}}</translation>
+<translation id="3863745586492209200">Administratzaileak urrunetik alda dezake arakatzailearen konfigurazioa. Baliteke gailu honetako jarduerak Jatter-tik kanpo ere kudeatzea.</translation>
 <translation id="3874493190967429398">Orain, inprimakien ulermen adimentsuagoari esker, Jatter-k inprimaki gehiago hauteman eta bete ditzake. Horretarako, orrien edukia eta URLak hodeiko eremu pribatu batean prozesa daitezke. Kudeatu ezarpenetan.</translation>
 <translation id="4091544193092060590">Jatter-ek ordainketa-metodoak editatu behar ditu.</translation>
+<translation id="4127019977473977051">Jatter-n luzapenak gehitzen direnean, luzapen horiei buruzko datu egokiak bidaltzen zaizkie hirugarrenei, azter ditzaten, eta baliteke zure administratzaileak ikusi ahal izatea. Datu horietan luzapenei buruzko informazioa dago (adibidez, izena, instalatze-ordua, instalazioaren iturburua eta luzapen horiekin loturiko jarduerak; esaterako, fitxaz aldatzea, webguneekin harremanetan jartzea edo cookieak atzitzea). Jatter Web Store-tik nahiz denda bat ez den iturburu batetik instalatutako luzapenei buruz biltzen dira datuok.</translation>
 <translation id="4313968926721262748">Jatter-ren betetze automatikotik etxeko helbidea kendu nahi duzu?</translation>
+<translation id="4492021768073793831">Arbela erabiltzeko, eman Jatter-ri baimena hemen: <ph name="LINK" />.</translation>
 <translation id="4549138705794736325">Jatter-ren betetze automatikotik kendu nahi duzu informazio hori?</translation>
 <translation id="4578429788436338836">Jatter-ek <ph name="BEGIN_EMPHASIS" />ez ditu gordeko<ph name="END_EMPHASIS" /> hauek:
         <ph name="BEGIN_LIST" />
@@ -5038,6 +5046,7 @@ Xehetasun gehiago:
           <ph name="LIST_ITEM" />cookieak eta webguneetako datuak
           <ph name="LIST_ITEM" />inprimakietan idatzitako informazioa
         <ph name="END_LIST" /></translation>
+<translation id="4643099797653936403">Jatter-k segurtasun-gertaeren berri ematen badu, gertaerei buruzko datu garrantzitsuak bidaliko zaizkio administratzaileari. Datu horien artean, baliteke hauek agertzea: Jatter-n bisitatzen dituzun orrien URLak eta izenak, datuak kopiatzeko erabili dituzun orrien URLak, fitxategien izenak edo metadatuak, IP helbideak, arakatzailearen edo fitxen hutsegiteak eta, sareko aplikazioetan, gailuan eta Jatter-n saioa hasteko erabiltzen duzun erabiltzaile-izena.</translation>
 <translation id="4740686722055949049">Arakatzailea ez du enpresa edo erakunde batek kudeatzen. Baliteke gailu honetako jarduerak Jatter-etik kanpo kudeatzea. <ph name="BEGIN_LINK" />Lortu informazio gehiago<ph name="END_LINK" /></translation>
 <translation id="4751608560480460047">Zerbitzariak ezin izan du frogatu <ph name="DOMAIN" /> denik, Jatter-ek edo zure sareko trafikoa enkriptatzeko sistema-konfigurazioak fidagarritzat hartzen ez duen segurtasun-ziurtagiri bat darabilelako. Baliteke oker konfiguratuta dagoelako edo erasotzaile batek zure konexioa atzeman duelako izatea.</translation>
 <translation id="4854439747658464978">Lortu Jatter-eko bilatzaileari buruzko informazio gehiago</translation>
@@ -5071,6 +5080,7 @@ Xehetasun gehiago:
 <translation id="6998855880760840399">Bete txartel hau automatikoki Jatter-en egindako erosketetan Google Play-rekin erabiltzeko gordeta dagoenean</translation>
 <translation id="7227026625971485498">Jatter Windows Hello aktibatzen saiatzen ari da, pasahitzak betetzeko.</translation>
 <translation id="7243440609991803284">Baliteke bisitatu nahi duzun webguneko erasotzaileak software kaltegarria instalatzea, pasahitzak, argazkiak, mezuak, kreditu-txartelen zenbakiak edo beste zerbait lapurtzeko edo ezabatzeko asmoz. Jatter-k atzera egitea gomendatzen dizu, zeure burua babesteko. <ph name="BEGIN_LEARN_MORE_LINK" />Lortu abisu honi buruzko informazio gehiago<ph name="END_LEARN_MORE_LINK" /></translation>
+<translation id="7276293499789137961">Mikrofonoa erabiltzeko, eman Jatter-ri baimena hemen: <ph name="LINK" />.</translation>
 <translation id="7278169518018955199">Kudeatu fideltasun-txartelak…</translation>
 <translation id="7315233583169649042">Google-ko konturako sarbidea gal zenezake. Pasahitza aldatzea gomendatzen dizu Jatter-ek. Horretarako, saioa hasi beharko duzu.</translation>
 <translation id="7343480903878203987">Google Wallet-en ezarpenak Jatter-tik gordetako informazioari aplikatzen zaizkio</translation>
@@ -5082,6 +5092,8 @@ Xehetasun gehiago:
 <translation id="7754652526634166111">Bilatzailea aldatzeko, joan Jatter-en ezarpenetara.</translation>
 <translation id="7948902316925337630">Egiaztatu zu zarela Jatter-ek zure ordainketa-informazioa betetzeko.</translation>
 <translation id="7969585368843629592">Berrabiarazi Jatter</translation>
+<translation id="8074474342995339008">Administratzaileak profilean eta arakatzailean aldaketak egin ditzake, baita txostenen bidez arakatzaileari buruzko informazioa aztertu eta beharrezko beste zeregin batzuk gauzatu ere. Baliteke gailu honetako jarduerak Jatter-tik kanpo ere kudeatzea.  <ph name="BEGIN_LINK" />Lortu informazio gehiago<ph name="END_LINK" /></translation>
+<translation id="8213907876468616787">Kokapena erabiltzeko, eman Jatter-ri baimena hemen: <ph name="LINK" />.</translation>
 <translation id="8230770143715446593">Bete webguneek segurtasuna hobetzeko erabiltzen dituzten egiaztapen-kodeak automatikoki. Jatter-k zure Gmail-etik eskura ditzake kode horiek. <ph name="BEGIN_LINK" />Lortu eginbide honi buruzko informazio gehiago<ph name="LINK_END" /></translation>
 <translation id="8248936382635214118">Lortu Google-k pasahitzak babesteko duen moduari buruzko informazioa</translation>
 <translation id="8316078631880294236">Baliteke bisitatu nahi duzun webguneko erasotzaileak zu iruzurtzen saiatzea sarea arakatzeko modua oztopatuko dizun software kaltegarria instala dezazun. Besteak beste, baliteke orri nagusia aldatzea edo ikusten dituzun webguneetan iragarki gehiago erakustea. Jatter-k atzera egitea gomendatzen dizu, zeure burua babesteko eta kalteak ekiditeko. <ph name="BEGIN_LEARN_MORE_LINK" />Lortu abisu honi buruzko informazio gehiago<ph name="END_LEARN_MORE_LINK" /></translation>
@@ -5096,5 +5108,6 @@ Xehetasun gehiago:
 <translation id="904939888875150363">Betetze automatiko estandarrak agian betetzen ez dituen eremu zailak bete ditzake automatikoki Jatter-ek</translation>
 <translation id="9049984464389805148">Jatter-eko bilatzailea</translation>
 <translation id="9190350278980976217">Horren ordez, galdetu Jatter-ko Gemini-ri</translation>
+<translation id="9205376117249646117">Gidalerro honi lotuta ez egotea aukeratu nahi baduzu, joan <ph name="BEGIN_LINK" />Jatter-ren sinkronizazioaren ezarpenetara<ph name="END_LINK" />.</translation>
 <!-- JATTER END -->
 </translationbundle>

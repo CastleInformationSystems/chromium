@@ -82,6 +82,12 @@ CHROME_ANY = [('Chrome', 'Jatter')]
 # in French translations; matching it as two words would leave "Google Jatter".
 CHROME_WORD = [(re.compile(r'Google\s+Chrome\b'), 'Jatter'),
                (re.compile(r'\bChrome\b'), 'Jatter')]
+# As CHROME_WORD, but "Chrome" stays in Google's product names that Jatter
+# users meet: Chrome Enterprise (Connectors, Core) and Chrome Remote Desktop.
+CHROME_WORD_KEEP_NAMES = [
+    (re.compile(r'Google\s+Chrome\b'), 'Jatter'),
+    (re.compile(r'\bChrome\b(?! (?:Enterprise|Remote Desktop)\b)'), 'Jatter')
+]
 IOS_GOOGLE = [('Google Password Manager', 'Password Manager'),
               ('Google services', 'Services')]
 WEB_STORE = [('Chrome Web Store', 'Web Store')]
@@ -99,6 +105,8 @@ FLAG_CHROMIUM = re.compile(r'\bChromium\b')
 FLAG_CHROME = re.compile(r'\b(?:Chromium|Chrome)\b')
 FLAG_GOOGLE = re.compile(r'\b(?:Chromium|Google)\b')
 FLAG_ALL = re.compile(r'\b(?:Chromium|Chrome|Google)\b')
+FLAG_CHROME_KEEP_NAMES = re.compile(
+    r'\bChromium\b|\bChrome\b(?! (?:Enterprise|Remote Desktop)\b)')
 # M147 kept "Google Pay" and "Google Maps" in autofill but removed these;
 # D8 restored some of them.
 FLAG_AUTOFILL = re.compile(
@@ -106,6 +114,7 @@ FLAG_AUTOFILL = re.compile(
 
 # Rule sets for sources.
 SCRUB_CHROME = CHROMIUM + CHROME_WORD
+SCRUB_CHROME_KEEP_NAMES = CHROMIUM + CHROME_WORD_KEEP_NAMES
 IOS_SOURCE = IOS_GOOGLE + CHROMIUM + CHROME_WORD
 
 # (glob, kind, steps, flag). The first matching glob wins. The list mirrors
@@ -180,8 +189,6 @@ MANAGED_SINCE_M159 = [
      FLAG_CHROMIUM),
     ('components/autofill_payments_strings.grdp', SOURCE, CHROMIUM,
      FLAG_CHROMIUM),
-    ('components/management_strings.grdp', SOURCE, CHROMIUM, FLAG_CHROMIUM),
-    ('components/page_info_strings.grdp', SOURCE, CHROMIUM, FLAG_CHROMIUM),
     ('components/search_engine_choice_strings.grdp', SOURCE, CHROMIUM,
      FLAG_CHROMIUM),
     ('components/ssl_errors_strings.grdp', SOURCE, CHROMIUM, FLAG_CHROMIUM),
@@ -200,6 +207,20 @@ MANAGED_SINCE_M159 = [
     ('components/reset_password_strings.grdp', SOURCE, SCRUB_CHROME,
      FLAG_CHROME),
     ('components/security_interstitials_strings.grdp', SOURCE, SCRUB_CHROME,
+     FLAG_CHROME),
+    # Page info: reader mode, permissions, password warnings.
+    ('components/page_info_strings.grdp', SOURCE, SCRUB_CHROME, FLAG_CHROME),
+    # chrome://management. Google's product names stay: Chrome Enterprise
+    # Connectors, Chrome Enterprise Core, Chrome Remote Desktop.
+    ('components/management_strings.grdp', SOURCE, SCRUB_CHROME_KEEP_NAMES,
+     FLAG_CHROME_KEEP_NAMES),
+    # iOS home screen widgets ("Jatter Dino Game", "Search in Jatter…").
+    ('ios/chrome/widget_kit_extension/strings/'
+     'ios_widget_kit_extension_strings.grd', SOURCE, SCRUB_CHROME, FLAG_CHROME),
+    # iOS password AutoFill extension: the iOS app's rules, so "Google
+    # Password Manager" is "Password Manager" as in the app (D8 4.1).
+    ('ios/chrome/credential_provider_extension/strings/'
+     'ios_credential_provider_extension_strings.grd', SOURCE, IOS_SOURCE,
      FLAG_CHROME),
 ]
 FAMILIES += MANAGED_SINCE_M159
@@ -651,6 +672,7 @@ REKEY_RULES = [
     WEB_STORE + CHROMIUM + CHROME_WORD,
     IOS_GOOGLE + CHROMIUM,
     IOS_GOOGLE + CHROMIUM + CHROME_WORD,
+    CHROMIUM + CHROME_WORD_KEEP_NAMES,
 ]
 
 # No \b after Jatter: inflected forms such as Estonian "Google Jatteris".
@@ -795,6 +817,18 @@ def rekey_pairs(upstream, group):
   return [p for _, p in pairs], curated
 
 
+def rebrand_where_clean(steps, translation):
+  """A translation the rules can't fully rebrand (a product name translated,
+  such as "Google Password Manager") with only its brand replaced, where every
+  "Chrome" and "Chromium" in it is a whole word; otherwise it is unchanged, so
+  a sentence never mixes the old brand with the new."""
+  brand = [(p, r) for p, r in steps if r == 'Jatter']
+  if not brand or re.search(r'\bGoogl(?!e\b)\w*\s+Chrom', translation):
+    return translation
+  rebranded = GOOGLE_JATTER_RE.sub('Jatter', apply_steps(brand, translation))
+  return translation if 'Chrom' in rebranded else rebranded
+
+
 def rekey_xtb(text, upstream_text, pairs):
   """Returns (new text, entries written) for one translation file."""
   text = strip_rekey_block(text)
@@ -805,7 +839,7 @@ def rekey_xtb(text, upstream_text, pairs):
     if our_id in have or our_id in entries or up_id not in upstream:
       continue
     if keep_upstream and our_id not in fallback:
-      fallback[our_id] = upstream[up_id]
+      fallback[our_id] = rebrand_where_clean(steps, upstream[up_id])
     translation = upstream[up_id]
     # Each word the English replaced must be in the translation, in Latin
     # script: some languages write the brand in their own script, or leave it
@@ -826,8 +860,9 @@ def rekey_xtb(text, upstream_text, pairs):
       continue
     entries[our_id] = translation
   # In files Jatter started managing in M159 (KEEP_UPSTREAM_TRANSLATION), a
-  # translation that can't be rebranded is kept as upstream wrote it, old
-  # brand included: before, the language showed exactly that.
+  # translation that can't be rebranded is kept as upstream wrote it, or with
+  # just its brand replaced (rebrand_where_clean): before, the language showed
+  # upstream's text, so the message stays in the user's language.
   for our_id, translation in fallback.items():
     entries.setdefault(our_id, translation)
   if not entries:

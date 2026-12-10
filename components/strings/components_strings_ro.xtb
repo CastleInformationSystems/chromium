@@ -4991,6 +4991,7 @@ Detalii suplimentare:
 <translation id="1145151315518622388">Motorul tău de căutare în Jatter</translation>
 <translation id="1334357516811420510">Jatter înțelege mai bine formularele și le poate completa automat mai rapid</translation>
 <translation id="1373920417972778491">Pentru a folosi Managerul de parole cu macOS Keychain, relansează Jatter și permite accesul pentru Keychain. Filele se vor redeschide după relansare.</translation>
+<translation id="1426752354383295064">Pentru a folosi camera foto, permite accesul browserului Jatter în <ph name="LINK" />.</translation>
 <translation id="1431664605040449917">Această adresă se salvează momentan în Jatter. Pentru a o folosi în toate produsele Google, salveaz-o în Contul Google, <ph name="ACCOUNT" />.</translation>
 <translation id="1443640414502255716">&lt;h4&gt;Pasul 1: conectează-te la portal&lt;/h4&gt;
     &lt;p&gt;Pentru rețelele Wi-Fi din locuri precum cafenele sau aeroporturi este necesar să te conectezi. Pentru a vedea pagina de conectare, accesează o pagină care folosește &lt;code&gt;http://&lt;/code&gt;.&lt;/p&gt;
@@ -5031,15 +5032,22 @@ Detalii suplimentare:
 <translation id="3127536536218818871">Jatter îți recomandă să resetezi parola dacă ai folosit-o și pe alte site-uri.</translation>
 <translation id="3155505299131480085"><ph name="BEGIN_ENHANCED_PROTECTION_LINK" />Activează Protecția îmbunătățită<ph name="END_ENHANCED_PROTECTION_LINK" /> pentru a beneficia de cel mai înalt nivel de securitate oferit de Jatter</translation>
 <translation id="3353523650271374382">Administratorul poate să modifice profilul și browserul de la distanță, să analizeze informațiile despre browser cu ajutorul rapoartelor și să finalizeze alte activități necesare. Este posibil ca activitatea de pe acest dispozitiv să fie gestionată și din afara Jatter. <ph name="BEGIN_LINK" />Află mai multe<ph name="END_LINK" /></translation>
+<translation id="347426686060844361">Jatter a detectat detalii care apar frecvent pe site-uri asociate cu phishing, programe malware sau escrocherii. <ph name="BEGIN_LINK" />Află mai multe<ph name="END_LINK" /></translation>
+<translation id="3481413446689413727">Numele de utilizator al dispozitivului și numele de utilizator Jatter</translation>
 <translation id="3512067550150875106">Browserul Jatter încearcă să afișeze parolele</translation>
 <translation id="3527013153166094882">De obicei, te conectezi în siguranță la site-uri, dar Jatter nu a putut folosi o conexiune securizată de data aceasta. Un atacator ar putea încerca să intercepteze sau să modifice conexiunea la rețea. <ph name="BEGIN_LEARN_MORE_LINK" />Află mai multe despre acest mesaj de avertisment<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="3529920523510995297">Ajută Jatter să înțeleagă și să completeze mai bine formulare complexe, procesând în siguranță datele pe serverele Google. Informațiile tale rămân private și nimeni nu le examinează.</translation>
+<translation id="3628039101089093531">Jatter a simplificat această pagină pentru a fi mai ușor de citit. Jatter a preluat pagina originală printr-o conexiune securizată.</translation>
 <translation id="3740876577924802859">Informațiile din Contul Google <ph name="USER_EMAIL" /> te pot ajuta să completezi mai rapid formularele în Jatter</translation>
 <translation id="3787897650779523211">Browserul Jatter solicită să-ți confirmi identitatea înainte să modifici setările.</translation>
+<translation id="3795973719572478026">Jatter a simplificat această pagină pentru a fi mai ușor de citit. Jatter a preluat pagina originală printr-o conexiune nesigură.</translation>
 <translation id="3800797733779596510">{NUM_SOURCES,plural, =1{Jatter nu va mai sugera aceste informații. Sursa inițială nu va fi ștearsă.}few{Jatter nu va mai sugera aceste informații. Sursele inițiale nu vor fi șterse.}other{Jatter nu va mai sugera aceste informații. Sursele inițiale nu vor fi șterse.}}</translation>
+<translation id="3863745586492209200">Administratorul poate schimba configurația browserului de la distanță. Este posibil ca activitatea de pe acest dispozitiv să fie gestionată și din afara Jatter.</translation>
 <translation id="3874493190967429398">Jatter poate acum să detecteze și să completeze mai multe formulare cu ajutorul Completării inteligente a formularelor. În acest scop, conținutul paginii și adresele URL pot fi procesate într-un spațiu privat din cloud. Gestionează în setări.</translation>
 <translation id="4091544193092060590">Jatter încearcă să modifice metodele de plată.</translation>
+<translation id="4127019977473977051">Când sunt adăugate extensii în Jatter, datele relevante despre aceste extensii sunt trimise terților pentru analiză și pot fi vizibile pentru administrator. Datele includ informații despre extensii, cum ar fi numele, ora instalării, sursa instalării, precum și activitatea asociată acestor extensii (cum ar fi schimbarea filelor, contactarea site-urilor sau accesarea cookie-urilor). Aceste date sunt colectate pentru extensiile instalate din Magazinul web Jatter, precum și pentru extensiile instalate din afara magazinului.</translation>
 <translation id="4313968926721262748">Elimini adresa de acasă din completarea automată din Jatter?</translation>
+<translation id="4492021768073793831">Pentru a folosi clipboardul, permite accesul browserului Jatter în <ph name="LINK" />.</translation>
 <translation id="4549138705794736325">Elimini aceste informații din completarea automată din Jatter?</translation>
 <translation id="4578429788436338836">Jatter <ph name="BEGIN_EMPHASIS" />nu va salva<ph name="END_EMPHASIS" />:
           <ph name="BEGIN_LIST" />
@@ -5047,6 +5055,7 @@ Detalii suplimentare:
             <ph name="LIST_ITEM" />cookie-urile și datele privind site-urile,
             <ph name="LIST_ITEM" />informațiile introduse în formulare.
           <ph name="END_LIST" /></translation>
+<translation id="4643099797653936403">Când Jatter semnalează evenimente de securitate, datele relevante despre evenimentele respective sunt trimise către administratorul tău. Printre acestea, se pot număra adresele URL și titlurile paginilor pe care le accesezi în Jatter, adresele URL ale paginilor din care ai copiat date, nume de fișiere sau metadate, adrese IP, blocări ale browserului sau ale filelor și numele de utilizator pe care îl folosești pentru a te conecta la aplicațiile bazate pe web, la dispozitiv și la Jatter.</translation>
 <translation id="4740686722055949049">Browserul nu este gestionat de o companie sau o altă organizație. Este posibil ca activitatea de pe acest dispozitiv să fie gestionată în afara Jatter. <ph name="BEGIN_LINK" />Află mai multe<ph name="END_LINK" /></translation>
 <translation id="4751608560480460047">Acest server nu a putut dovedi că este <ph name="DOMAIN" />, deoarece folosește un certificat de securitate în care Jatter sau configurația sistemului pentru criptarea traficului web nu are încredere. Cauza poate fi o eroare de configurare sau interceptarea conexiunii de către un atacator.</translation>
 <translation id="4854439747658464978">Află mai multe despre motorul tău de căutare din Jatter</translation>
@@ -5081,6 +5090,7 @@ Detalii suplimentare:
 <translation id="7112073964714279959">Jatter îți va oferi opțiunea de a le salva în <ph name="IDS_AUTOFILL_GOOGLE_WALLET_TITLE" /> data viitoare când le folosești</translation>
 <translation id="7227026625971485498">Jatter încearcă să activeze Windows Hello pentru completarea parolelor.</translation>
 <translation id="7243440609991803284">Atacatorii de pe site-ul pe care ai încercat să-l accesezi pot să instaleze software dăunător care fură sau șterge informații cum ar fi parolele, fotografiile, mesajele sau numerele de carduri de credit. Jatter recomandă insistent să închizi pagina. <ph name="BEGIN_LEARN_MORE_LINK" />Află mai multe despre acest avertisment<ph name="END_LEARN_MORE_LINK" /></translation>
+<translation id="7276293499789137961">Pentru a folosi microfonul, permite accesul browserului Jatter în <ph name="LINK" />.</translation>
 <translation id="7278169518018955199">Gestionează cardurile de fidelitate...</translation>
 <translation id="7315233583169649042">Este posibil să pierzi accesul la Contul Google. Jatter îți recomandă să îți schimbi parola acum. Ți se va cere să te conectezi.</translation>
 <translation id="7343480903878203987">Setările Portofelului Google se aplică informațiilor salvate din Jatter</translation>
@@ -5092,6 +5102,8 @@ Detalii suplimentare:
 <translation id="7754652526634166111">Poți să schimbi oricând motorul de căutare din setările Jatter.</translation>
 <translation id="7948902316925337630">Confirmă-ți identitatea pentru ca Jatter să-ți completeze informațiile de plată.</translation>
 <translation id="7969585368843629592">Relansați Jatter</translation>
+<translation id="8074474342995339008">Administratorul poate să modifice profilul și browserul de la distanță, să analizeze informațiile despre browser cu ajutorul rapoartelor și să finalizeze alte activități necesare. Este posibil ca activitatea de pe acest dispozitiv să fie gestionată și din afara Jatter.  <ph name="BEGIN_LINK" />Află mai multe<ph name="END_LINK" /></translation>
+<translation id="8213907876468616787">Pentru a folosi locația, permite accesul browserului Jatter în <ph name="LINK" />.</translation>
 <translation id="8230770143715446593">Completează automat codurile de verificare pe care site-urile le folosesc pentru a-ți îmbunătăți securitatea. Jatter poate obține aceste coduri din Gmail. <ph name="BEGIN_LINK" />Află mai multe despre această funcție<ph name="LINK_END" /></translation>
 <translation id="8248936382635214118">Află mai multe despre modul în care Jatter îți protejează parolele</translation>
 <translation id="8316078631880294236">Atacatorii de pe site-ul pe care ai încercat să-l accesezi te pot păcăli să instalezi software dăunător care afectează modul în care navighezi, de exemplu, schimbând pagina principală sau afișând anunțuri suplimentare pe site-urile pe care le accesezi. Jatter recomandă insistent să închizi pagina pentru a evita pericolele. <ph name="BEGIN_LEARN_MORE_LINK" />Află mai multe despre acest mesaj de avertisment<ph name="END_LEARN_MORE_LINK" /></translation>
@@ -5106,5 +5118,6 @@ Detalii suplimentare:
 <translation id="904939888875150363">Jatter poate să completeze automat câmpurile dificile pe care funcția standard de completare automată le poate omite</translation>
 <translation id="9049984464389805148">Motorul tău de căutare în Jatter</translation>
 <translation id="9190350278980976217">Întreabă Gemini în Jatter</translation>
+<translation id="9205376117249646117">Poți renunța la această politică în <ph name="BEGIN_LINK" />Setările de sincronizare Jatter<ph name="END_LINK" />.</translation>
 <!-- JATTER END -->
 </translationbundle>

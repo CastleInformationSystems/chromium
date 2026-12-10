@@ -4987,6 +4987,7 @@ Ili ufiche chaguo za kulipa baadaye, nenda kwenye <ph name="BEGIN_LINK" />mipang
 <translation id="1145151315518622388">Mtambo wako wa kutafuta kwenye Jatter</translation>
 <translation id="1334357516811420510">Jatter inaelewa fomu vyema zaidi na inaweza kukujazia taarifa kiotomatiki kwa haraka zaidi</translation>
 <translation id="1373920417972778491">Ili utumie Kidhibiti cha Manenosiri na MacOS Keychain, fungua tena Jatter na uruhusu ufikiaji wa Keychain. Vichupo vyako vitafunguka upya ukishafungua tena.</translation>
+<translation id="1426752354383295064">Ili utumie kamera yako, ipatie Jatter ufikiaji kwenye <ph name="LINK" />.</translation>
 <translation id="1431664605040449917">Anwani hii kwa sasa imehifadhiwa kwenye Jatter. Ili uitumie kwenye bidhaa za Google, ihifadhi kwenye Akaunti yako ya Google, <ph name="ACCOUNT" />.</translation>
 <translation id="1443640414502255716">&lt;h4&gt;Hatua ya 1: Ingia katika akaunti ya tovuti&lt;/h4&gt;
     &lt;p&gt;Unatakiwa uingie katika akaunti ikiwa unatumia mitandao ya Wi-Fi katika maeneo kama vile mikahawa au viwanja vya ndege. Ili uangalie ukurasa wa kuingia katika akaunti, tembelea ukurasa ambao unatumia &lt;code&gt;http://&lt;/code&gt;.&lt;/p&gt;
@@ -5027,15 +5028,22 @@ Ili ufiche chaguo za kulipa baadaye, nenda kwenye <ph name="BEGIN_LINK" />mipang
 <translation id="3127536536218818871">Jatter inapendekeza ubadilishe nenosiri lako ikiwa ulilitumia tena kwenye tovuti zingine.</translation>
 <translation id="3155505299131480085"><ph name="BEGIN_ENHANCED_PROTECTION_LINK" />Washa ulinzi ulioboreshwa<ph name="END_ENHANCED_PROTECTION_LINK" /> ili upate kiwango cha juu zaidi cha usalama kutoka Jatter</translation>
 <translation id="3353523650271374382">Msimamizi wako anaweza kufanya mabadiliko kwenye wasifu na kivinjari chako akiwa mbali, kuchanganua maelezo kuhusu kivinjari kupitia kuripoti na kutekeleza majukumu mengine muhimu. Huenda pia shughuli kwenye kifaa hiki zikadhibitiwa nje ya Jatter. <ph name="BEGIN_LINK" />Pata maelezo zaidi<ph name="END_LINK" /></translation>
+<translation id="347426686060844361">Jatter imetambua maelezo ambayo ni ya kawaida kwenye tovuti zinazohusishwa na wizi wa data binafsi, programu hasidi au ulaghai. <ph name="BEGIN_LINK" />Pata maelezo zaidi<ph name="END_LINK" /></translation>
+<translation id="3481413446689413727">Jina lako la mtumiaji wa kifaa na jina lako la mtumiaji wa Jatter</translation>
 <translation id="3512067550150875106">Kivinjari cha Jatter kinajaribu kuonyesha manenosiri</translation>
 <translation id="3527013153166094882">Kwa kawaida huwa unatembelea tovuti kwa usalama, lakini wakati huu, Jatter imeshindwa kutumia muunganisho salama. Huenda mvamizi anajaribu kufuatilia au kurekebisha muunganisho wako wa mtandao. <ph name="BEGIN_LEARN_MORE_LINK" />Pata maelezo zaidi kuhusu tahadhari hii<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="3529920523510995297">Isaidie Jatter ielewe na ijaze fomu changamano vizuri zaidi kwa kuchakata data kwa njia salama kwenye seva za Google. Taarifa zako zinasalia kuwa za faragha na hazikaguliwi na mtu yeyote.</translation>
+<translation id="3628039101089093531">Jatter imerahisisha ukurasa huu ili usomeke kwa urahisi. Jatter imerejesha ukurasa halisi kupitia muunganisho salama.</translation>
 <translation id="3740876577924802859">Maelezo kutoka kwenye Akaunti yako ya Google <ph name="USER_EMAIL" /> yanaweza kukusaidia kujaza fomu kwa haraka katika Jatter</translation>
 <translation id="3787897650779523211">Kivinjari cha Jatter kingependa kuthibitisha kuwa ni wewe kabla ya kubadilisha mipangilio</translation>
+<translation id="3795973719572478026">Jatter imerahisisha ukurasa huu ili usomeke kwa urahisi. Jatter imerejesha ukurasa halisi kupitia muunganisho usio salama.</translation>
 <translation id="3800797733779596510">{NUM_SOURCES,plural, =1{Jatter itaacha kupendekeza maelezo haya. Chanzo chako halisi hakitafutwa.}other{Jatter itaacha kupendekeza maelezo haya. Vyanzo vyako halisi havitafutwa.}}</translation>
+<translation id="3863745586492209200">Msimamizi wako anaweza kubadilisha mipangilio ya kivinjari chako kwa mbali. Huenda shughuli kwenye kifaa hiki zikadhibitiwa nje ya Jatter.</translation>
 <translation id="3874493190967429398">Sasa Jatter inaweza kutambua na kujaza fomu nyingi zaidi kwa kutumia utambuzi mahiri wa fomu. Ili ifanye hivi, maudhui ya kurasa na URL vinaweza kuchakatwa katika sehemu ya faragha kwenye wingu. Dhibiti hali hii katika mipangilio.</translation>
 <translation id="4091544193092060590">Jatter inajaribu kubadilisha njia za kulipa.</translation>
+<translation id="4127019977473977051">Viendelezi vinapowekwa kwenye Jatter, data inayofaa inayohusu viendelezi hivi hutumwa kwa washirika wengine ili ifanyiwe uchambuzi na inaweza kuonwa na msimamizi wako. Data hii inajumuisha maelezo kuhusu viendelezi kama vile jina, muda wa kukiweka, chanzo cha kukiweka pamoja na shughuli zinazohusiana na viendelezi hivi (kama vile kubadilisha vichupo, kuwasiliana na tovuti au kufikia vidakuzi). Data hii inakusanywa kwa viendelezi vilivyowekwa kutoka Duka la Jatter kwenye Wavuti na pia viendelezi kutoka nje ya duka.</translation>
 <translation id="4313968926721262748">Ungependa kuondoa anwani ya nyumbani kwenye kipengele cha kujaza kiotomatiki kwenye Jatter?</translation>
+<translation id="4492021768073793831">Ili utumie ubao wako wa kunakili, ipatie Jatter ufikiaji kwenye <ph name="LINK" />.</translation>
 <translation id="4549138705794736325">Ungependa kuondoa taarifa hizi katika kipengele cha kujaza kiotomatiki kwenye Jatter?</translation>
 <translation id="4578429788436338836">Jatter <ph name="BEGIN_EMPHASIS" />haitahifadhi<ph name="END_EMPHASIS" />:
         <ph name="BEGIN_LIST" />
@@ -5043,6 +5051,7 @@ Ili ufiche chaguo za kulipa baadaye, nenda kwenye <ph name="BEGIN_LINK" />mipang
           <ph name="LIST_ITEM" />Vidakuzi na data ya tovuti
           <ph name="LIST_ITEM" />Maelezo unayojaza katika fomu
         <ph name="END_LIST" /></translation>
+<translation id="4643099797653936403">Matukio ya usalama yanaporipotiwa na Jatter, data inayohusiana na matukio hayo hutumwa kwa msimamizi wako. Data hii inaweza kujumuisha URL na majina ya kurasa unazotembelea kwenye Jatter, URL za kurasa ulizonakili data kutoka kwazo, majina ya faili au metadata, anwani za IP, matukio ya kivinjari au vichupo kuacha kufanya kazi na jina la mtumiaji unalotumia kuingia katika programu zilizo kwenye wavuti, kifaa chako na Jatter.</translation>
 <translation id="4740686722055949049">Kivinjari hiki hakidhibitiwi na kampuni au shirika lingine. Huenda shughuli kwenye kifaa hiki zikadhibitiwa nje ya Jatter. <ph name="BEGIN_LINK" />Pata maelezo zaidi<ph name="END_LINK" /></translation>
 <translation id="4751608560480460047">Seva imeshindwa kuthibitisha kuwa ni <ph name="DOMAIN" /> kwa sababu inatumia cheti cha usalama ambacho hakiaminiki na Jatter au mipangilio yako ya mfumo wa usimbaji fiche wa wanaotembelea wavuti. Huenda hali hii imetokana na mipangilio isiyofaa au mshambulizi kukatiza muunganisho wako.</translation>
 <translation id="4854439747658464978">Pata maelezo zaidi kuhusu mtambo wako wa kutafuta kwenye Jatter</translation>
@@ -5077,6 +5086,7 @@ Ili ufiche chaguo za kulipa baadaye, nenda kwenye <ph name="BEGIN_LINK" />mipang
 <translation id="7112073964714279959">Jatter itakuomba kuihifadhi kwenye <ph name="IDS_AUTOFILL_GOOGLE_WALLET_TITLE" /> wakati mwingine utakapoitumia</translation>
 <translation id="7227026625971485498">Jatter inajaribu kuwasha Windows Hello ili uweke manenosiri.</translation>
 <translation id="7243440609991803284">Huenda wadukuzi kwenye tovuti uliyojaribu kutembelea wakaweka programu hatari inayoiba au kufuta vitu kama vile manenosiri, picha, ujumbe au namba za kadi yako ya mikopo. Jatter inapendekeza sana urudi kwenye ukurasa salama. <ph name="BEGIN_LEARN_MORE_LINK" />Pata maelezo zaidi kuhusu tahadhari hii<ph name="END_LEARN_MORE_LINK" /></translation>
+<translation id="7276293499789137961">Ili utumie maikrofoni yako, ipatie Jatter ufikiaji kwenye <ph name="LINK" />.</translation>
 <translation id="7278169518018955199">Dhibiti Kadi za Kutuza Uaminifu...</translation>
 <translation id="7315233583169649042">Unaweza kupoteza uwezo wa kufikia Akaunti yako ya Google. Jatter inapendekeza ubadilishe nenosiri lako sasa. Utaombwa uingie katika akaunti.</translation>
 <translation id="7343480903878203987">Mipangilio yako ya Pochi ya Google inatumika kwenye taarifa zilizohifadhiwa kutoka Jatter</translation>
@@ -5088,6 +5098,8 @@ Ili ufiche chaguo za kulipa baadaye, nenda kwenye <ph name="BEGIN_LINK" />mipang
 <translation id="7754652526634166111">Unaweza kubadilisha mtambo wako wa kutafuta wakati wowote kwenye mipangilio ya Jatter.</translation>
 <translation id="7948902316925337630">Thibitisha kuwa ni wewe ili Jatter iweze kujaza maelezo yako ya malipo.</translation>
 <translation id="7969585368843629592">Zindua upya Jatter</translation>
+<translation id="8074474342995339008">Msimamizi wako anaweza kufanya mabadiliko kwenye wasifu na kivinjari chako akiwa mbali, kuchanganua maelezo kuhusu kivinjari kupitia kuripoti na kutekeleza majukumu mengine muhimu. Huenda shughuli kwenye kifaa hiki zikadhibitiwa nje ya Jatter.  <ph name="BEGIN_LINK" />Pata maelezo zaidi<ph name="END_LINK" /></translation>
+<translation id="8213907876468616787">Ili utumie maelezo ya mahali uliko, iruhusu Jatter ifikie <ph name="LINK" />.</translation>
 <translation id="8230770143715446593">Jaza kiotomatiki namba za kuthibitisha ambazo tovuti hutumia ili kuimarisha usalama wako. Jatter inaweza kupata namba hizi kwenye Gmail yako. <ph name="BEGIN_LINK" />Pata maelezo zaidi kuhusu kipengele hiki<ph name="LINK_END" /></translation>
 <translation id="8248936382635214118">Pata maelezo kuhusu jinsi Jatter inavyolinda manenosiri yako</translation>
 <translation id="8316078631880294236">Huenda wadukuzi kwenye tovuti uliyojaribu kutembelea wakakuhadaa ili uweke programu hatari inayoathiri jinsi unavyovinjari — kwa mfano, kwa kubadilisha ukurasa wako wa kwanza au kukuonyesha matangazo ya ziada kwenye tovuti unazotembelea. Jatter inapendekeza sana urudi kwenye ukurasa salama ili uepuke madhara. <ph name="BEGIN_LEARN_MORE_LINK" />Pata maelezo zaidi kuhusu tahadhari hii<ph name="END_LEARN_MORE_LINK" /></translation>
@@ -5102,5 +5114,6 @@ Ili ufiche chaguo za kulipa baadaye, nenda kwenye <ph name="BEGIN_LINK" />mipang
 <translation id="904939888875150363">Jatter inaweza kujaza kiotomatiki sehemu ngumu ambazo kipengele cha kawaida cha kujaza kiotomatiki kinaweza kukosa</translation>
 <translation id="9049984464389805148">Mtambo wako wa Kutafuta kwenye Jatter</translation>
 <translation id="9190350278980976217">Badala yake, uliza Gemini kwenye Jatter</translation>
+<translation id="9205376117249646117">Unaweza kuchagua kutotumia sera hii katika <ph name="BEGIN_LINK" />mipangilio ya Usawazishaji wa Jatter<ph name="END_LINK" />.</translation>
 <!-- JATTER END -->
 </translationbundle>

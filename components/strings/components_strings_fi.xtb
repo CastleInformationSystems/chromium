@@ -4993,6 +4993,7 @@ Lisätietoja:
 <translation id="1145151315518622388">Hakukone Jatterissa</translation>
 <translation id="1334357516811420510">Jatter tulkitsee lomakkeita paremmin ja voi täyttää ne automaattisesti nopeammin</translation>
 <translation id="1373920417972778491">Jos haluat käyttää Salasanoja macOS-avainnipun kanssa, käynnistä Jatter uudelleen ja salli pääsy avainnippuun. Välilehdet avataan uudelleen uudelleenkäynnistyksen jälkeen.</translation>
+<translation id="1426752354383295064">Jos haluat käyttää kameraa, anna Chromelle pääsyoikeus täältä: <ph name="LINK" />.</translation>
 <translation id="1443640414502255716">&lt;h4&gt;Vaihe 1: Kirjaudu portaaliin&lt;/h4&gt;
     &lt;p&gt;Kahviloiden, lentokenttien ja joidenkin muiden paikkojen Wi-Fi-verkot voivat edellyttää kirjautumista. Voit avata kirjautumissivun siirtymällä sivulle, jonka osoitteen alkuosa on &lt;code&gt;http://&lt;/code&gt;.&lt;/p&gt;
     &lt;ol&gt;
@@ -5030,19 +5031,27 @@ Lisätietoja:
 <translation id="3127536536218818871">Jatter suosittelee salasanan vaihtamista, jos olet käyttänyt sitä myös muilla sivustoilla.</translation>
 <translation id="3155505299131480085"><ph name="BEGIN_ENHANCED_PROTECTION_LINK" />Laita parannettu suojaus päälle<ph name="END_ENHANCED_PROTECTION_LINK" />, niin saat Chromen korkeimman suojaustason</translation>
 <translation id="3353523650271374382">Järjestelmänvalvoja voi tehdä muutoksia profiiliin ja selaimeen etänä, analysoida selaimen tietoja raporttien avulla ja tehdä muita tarvittavia tehtäviä. Toimintaa tällä laitteella saatetaan ylläpitää myös Jatterin ulkopuolelta. <ph name="BEGIN_LINK" />Lue lisää<ph name="END_LINK" /></translation>
+<translation id="347426686060844361">Jatter on havainnut tietoja, jotka ovat yleisiä tietojenkalasteluun, haittaohjelmiin tai huijauksiin liittyvillä sivustoilla. <ph name="BEGIN_LINK" />Lue lisää<ph name="END_LINK" /></translation>
+<translation id="3481413446689413727">Käyttäjänimi laitteella ja käyttäjänimi Chromessa</translation>
 <translation id="3512067550150875106">Jatter-selain yrittää näyttää salasanoja</translation>
 <translation id="3527013153166094882">Muodostat yleensä yhteyden sivustoihin suojatusti, mutta Jatter ei voinut tällä kertaa käyttää turvallista yhteyttä. Hyökkääjä saattaa yrittää salakuunnella tai muokata verkkoyhteyttäsi. <ph name="BEGIN_LEARN_MORE_LINK" />Lisätietoja tästä varoituksesta<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="3529920523510995297">Auta Jatteria ymmärtämään ja täyttämään monimutkaisia lomakkeita paremmin käsittelemällä dataa turvallisesti Googlen palvelimilla. Tietosi pysyvät yksityisinä, eikä niitä tarkasteta.</translation>
+<translation id="3628039101089093531">Jatter teki sivusta yksinkertaisemman, jotta sen lukeminen olisi helpompaa. Jatter nouti alkuperäisen sivun suojatun yhteyden kautta.</translation>
 <translation id="3787897650779523211">Jatter-selain haluaa vahvistaa henkilöllisyytesi ennen asetusten muuttamista</translation>
+<translation id="3795973719572478026">Jatter teki sivusta yksinkertaisemman, jotta sen lukeminen olisi helpompaa. Jatter nouti alkuperäisen sivun suojaamattoman yhteyden kautta.</translation>
 <translation id="3800797733779596510">{NUM_SOURCES,plural, =1{Jatter ei enää ehdota näitä tietoja. Alkuperäistä lähdettä ei poisteta.}other{Jatter ei enää ehdota näitä tietoja. Alkuperäisiä lähteitä ei poisteta.}}</translation>
+<translation id="3863745586492209200">Järjestelmänvalvoja voi muuttaa selaimen määrityksiä etäyhteydellä. Toimintaa tällä laitteella saatetaan ylläpitää myös Chromen ulkopuolelta.</translation>
 <translation id="3874493190967429398">Jatter voi nyt tunnistaa ja täyttää useampia lomakkeita Helpotetun lomakkeentäytön avulla. Tätä varten sivun sisältöä ja URL-osoitteita voidaan käsitellä yksityisessä tilassa pilvessä. Hallinnoi asetuksista.</translation>
 <translation id="4091544193092060590">Jatter yrittää muokata maksutapoja.</translation>
+<translation id="4127019977473977051">Kun laajennuksia lisätään Chromeen, olennaisia tietoja näistä laajennuksista lähetetään kolmansille osapuolille analysoitavaksi, ja ne voivat näkyä järjestelmänvalvojalle. Data sisältää laajennuksia koskevia tietoja, kuten nimen, asennusajan ja asennuslähteen sekä laajennuksiin liittyvän toiminnan (kuten välilehtien vaihtamisen, verkkosivustojen kontaktoinnin tai evästeiden käytön). Dataa kerätään sekä Jatter Web Storesta että sen ulkopuolelta asennetuista laajennuksista.</translation>
+<translation id="4492021768073793831">Jos haluat käyttää leikepöytää, anna Chromelle pääsyoikeus täällä: <ph name="LINK" />.</translation>
 <translation id="4578429788436338836">Jatter <ph name="BEGIN_EMPHASIS" />ei tallenna<ph name="END_EMPHASIS" /> näitä tietoja:
           <ph name="BEGIN_LIST" />
             <ph name="LIST_ITEM" />Selaushistoriasi
             <ph name="LIST_ITEM" />Evästeet ja sivustodata
             <ph name="LIST_ITEM" />Lomakkeisiin syötetyt tiedot
           <ph name="END_LIST" /></translation>
+<translation id="4643099797653936403">Kun Jatter merkitsee tietoturvatapahtuman, tapahtumasta lähetetään olennaista dataa järjestelmänvalvojallesi. Data voi sisältää Chromessa avaamiesi sivujen URL-osoitteita ja nimiä, niiden sivujen URL-osoitteet, joista kopioit dataa, tiedostonimiä, metadataa, IP-osoitteita, selaimen tai välilehden kaatumisia ja käyttäjätunnuksen, jolla kirjaudut sisään verkkopohjaisiin sovelluksiin, laitteellesi ja Chromeen.</translation>
 <translation id="4740686722055949049">Yritys tai muu organisaatio ei ylläpidä selainta. Laitteen toimintaa saatetaan ylläpitää Jatterin ulkopuolelta. <ph name="BEGIN_LINK" />Lue lisää<ph name="END_LINK" /></translation>
 <translation id="4751608560480460047">Palvelin ei voinut todistaa olevansa <ph name="DOMAIN" />, koska se käyttää suojausvarmennetta, johon Jatter tai järjestelmän määritykset eivät luota verkkoliikenteen salauksessa. Tämä voi johtua määritysvirheestä tai yhteytesi siepanneesta hyökkääjästä.</translation>
 <translation id="4854439747658464978">Lue lisää hakukoneesta Jatterissa</translation>
@@ -5072,6 +5081,7 @@ Lisätietoja:
 <translation id="7112073964714279959">Jatter tarjoutuu tallentamaan tiedot (<ph name="IDS_AUTOFILL_GOOGLE_WALLET_TITLE" />) seuraavan kerran, kun käytät sitä</translation>
 <translation id="7227026625971485498">Jatter yrittää laittaa Windows Hellon päälle salasanojen täyttämistä varten.</translation>
 <translation id="7243440609991803284">Hyökkääjät sivustolla, jolle yritit siirtyä, voivat asentaa haittaohjelmia, jotka varastavat tai poistavat esimerkiksi salasanojasi, kuviasi, viestejäsi tai credit-korttisi numeroita. Jatter suosittelee, että siirryt takaisin turvalliselle sivustolle. <ph name="BEGIN_LEARN_MORE_LINK" />Lue lisää tästä varoituksesta<ph name="END_LEARN_MORE_LINK" /></translation>
+<translation id="7276293499789137961">Jos haluat käyttää mikrofonia, anna Chromelle pääsyoikeus täältä: <ph name="LINK" />.</translation>
 <translation id="7278169518018955199">Hallinnoi kanta-asiakaskortteja…</translation>
 <translation id="7315233583169649042">Saatat menettää Google-tilisi käyttöoikeuden. Jatter suosittelee vaihtamaan salasanan nyt. Sinua pyydetään kirjautumaan sisään.</translation>
 <translation id="7413403943200348112">Hallinnoi maksutapoja…</translation>
@@ -5082,6 +5092,8 @@ Lisätietoja:
 <translation id="7754652526634166111">Voit vaihtaa hakukoneen milloin tahansa Jatterin asetuksista.</translation>
 <translation id="7948902316925337630">Vahvistaa henkilöllisyytesi, jotta Jatter voi täyttää maksutietosi.</translation>
 <translation id="7969585368843629592">Käynnistä Jatter uudelleen</translation>
+<translation id="8074474342995339008">Järjestelmänvalvoja voi tehdä muutoksia profiiliin ja selaimeen etänä, analysoida selaimen tietoja raporttien avulla ja tehdä muita tarvittavia tehtäviä. Toimintaa tällä laitteella saatetaan ylläpitää myös Chromen ulkopuolelta.  <ph name="BEGIN_LINK" />Lue lisää<ph name="END_LINK" /></translation>
+<translation id="8213907876468616787">Jos haluat käyttää sijaintia, anna Chromelle pääsyoikeus täällä: <ph name="LINK" />.</translation>
 <translation id="8230770143715446593">Täytä automaattisesti vahvistuskoodit, joita sivustot käyttävät turvallisuuden parantamiseen. Jatter voi saada koodit Gmailista. <ph name="BEGIN_LINK" />Tutustu ominaisuuteen tarkemmin<ph name="LINK_END" /></translation>
 <translation id="8248936382635214118">Lue, miten Jatter suojelee salasanojasi.</translation>
 <translation id="8316078631880294236">Hyökkääjät sivustolla, jolle yritit siirtyä, voivat yrittää huijata sinua asentamaan haittaohjelmia, jotka vaikuttavat selauskokemukseen. Ne voivat esimerkiksi vaihtaa aloitussivusi tai näyttää ylimääräisiä mainoksia avaamillasi sivustoilla. Jatter suosittelee, että siirryt takaisin turvalliselle sivustolle. <ph name="BEGIN_LEARN_MORE_LINK" />Lisätietoja tästä varoituksesta<ph name="END_LEARN_MORE_LINK" /></translation>
@@ -5095,5 +5107,6 @@ Lisätietoja:
 <translation id="8968256367973228581">Jatter-selain yrittää täyttää salasanasi: <ph name="APP_NAME" />.</translation>
 <translation id="904939888875150363">Jatter voi täyttää automaattisesti vaikeita kenttiä, jotka tavallinen automaattinen täyttö ei välttämättä havaitse</translation>
 <translation id="9049984464389805148">Hakukone Jatterissa</translation>
+<translation id="9205376117249646117">Voit poistaa tämän käytännön käytöstä <ph name="BEGIN_LINK" />Jattern synkronointiasetuksista<ph name="END_LINK" />.</translation>
 <!-- JATTER END -->
 </translationbundle>

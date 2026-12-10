@@ -4988,6 +4988,7 @@ További részletek:
 <translation id="1145151315518622388">Az Ön keresőmotorja a Jatterban</translation>
 <translation id="1334357516811420510">A funkció segítségével a Jatter pontosabban megérti az űrlapokat, és gyorsabban tudja kitölteni őket.</translation>
 <translation id="1373920417972778491">Ha a Jelszókezelőt a macOS Keychain szolgáltatásával szeretné használni, indítsa újra a Jatterot, és engedélyezze a Keychain-hozzáférést. Megnyitott lapjai az újraindítás után újra meg fognak nyílni.</translation>
+<translation id="1426752354383295064">A kamera használatához adjon hozzáférést a Jatter-nak itt: <ph name="LINK" /></translation>
 <translation id="1431664605040449917">A címet jelenleg a Jatter-ba menti a rendszer. Ha szeretné más Google-termékekben is használni, mentse saját Google-fiókjába (<ph name="ACCOUNT" />).</translation>
 <translation id="1443640414502255716">&lt;h4&gt;1. lépés: Jelentkezzen be a portálra&lt;/h4&gt;
     &lt;p&gt;Az olyan nyilvános helyek Wi-Fi-hálózatai esetében, mint a kávézók és a repterek, bejelentkezés szükséges. A bejelentkezési oldal megtekintéséhez keresse fel valamelyik olyan oldalt, amely a &lt;code&gt;http://&lt;/code&gt; előtaggal kezdődik.&lt;/p&gt;
@@ -5028,15 +5029,22 @@ További részletek:
 <translation id="3127536536218818871">A Jatter azt javasolja, hogy adjon meg új jelszót a régi helyett, ha azt más webhelyeken is használta.</translation>
 <translation id="3155505299131480085"><ph name="BEGIN_ENHANCED_PROTECTION_LINK" />Kapcsolja be a Speciális védelmet<ph name="END_ENHANCED_PROTECTION_LINK" />, hogy a Jatter a legmagasabb szintű biztonságot nyújthassa</translation>
 <translation id="3353523650271374382">A rendszergazda távolról módosításokat végezhet az Ön profiljában és böngészőjében, jelentésekkel elemezheti a böngészőadatait, és egyéb szükséges feladatokat is elvégezhet. Az is lehetséges, hogy az eszközön végzett tevékenységeket a Jatteron kívülről felügyelik. <ph name="BEGIN_LINK" />További információ<ph name="END_LINK" /></translation>
+<translation id="347426686060844361">A Jatter olyan részleteket észlelt, amelyek gyakoriak az adathalászattal, rosszindulatú programokkal vagy átverésekkel kapcsolatos webhelyeken. <ph name="BEGIN_LINK" />További információ<ph name="END_LINK" />.</translation>
+<translation id="3481413446689413727">Az Ön eszközhöz és Jatter-hoz tartozó felhasználóneve</translation>
 <translation id="3512067550150875106">A Jatter böngésző megpróbálja megjeleníteni a jelszavakat</translation>
 <translation id="3527013153166094882">Ön általában biztonságosan csatlakozik a webhelyekhez, de a Jatter ez alkalommal nem tudott biztonságos kapcsolatot használni. Előfordulhat, hogy egy támadó megpróbálja lehallgatni vagy módosítani az Ön hálózati kapcsolatát. <ph name="BEGIN_LEARN_MORE_LINK" />További információ erről a figyelmeztetésről<ph name="END_LEARN_MORE_LINK" />.</translation>
 <translation id="3529920523510995297">Segíthet a Jatternak az összetett űrlapok jobb megértésében és kitöltésében az adatainak a Google szerverein való biztonságos feldolgozásával. Adatai bizalmasak maradnak, és senki sem ellenőrzi őket.</translation>
+<translation id="3628039101089093531">A Jatter egyszerűsítette ezt az oldalt, hogy könnyebben olvasható legyen. Az eredeti oldalt biztonságos kapcsolaton keresztül kérte le.</translation>
 <translation id="3740876577924802859">A(z) <ph name="USER_EMAIL" /> Google-fiókból származó adatok segíthetnek az űrlapok gyorsabb kitöltésében a Jatter-ban</translation>
 <translation id="3787897650779523211">A Jatter böngésző szeretné ellenőrizni az Ön személyazonosságát a beállítások módosítása előtt</translation>
+<translation id="3795973719572478026">A Jatter egyszerűsítette ezt az oldalt, hogy könnyebben olvasható legyen. Az eredeti oldalt nem biztonságos kapcsolaton keresztül kérte le.</translation>
 <translation id="3800797733779596510">{NUM_SOURCES,plural, =1{A Jatter nem fogja javasolni ezt az információt. Az eredeti forrás nem fog törlődni.}other{A Jatter nem fogja javasolni ezeket az adatokat. Az eredeti források nem törlődnek.}}</translation>
+<translation id="3863745586492209200">A rendszergazda távolról módosítani tudja a böngészőbeállításokat. Az is lehetséges, hogy az eszközön végzett tevékenységeket a Jatter-on kívülről felügyelik.</translation>
 <translation id="3874493190967429398">A Jatter mostantól több űrlapot tud észlelni és kitölteni az űrlapok okosabb értelmezésével. Ehhez az oldalak tartalmát és URL-jeit feldolgozhatjuk a felhőben lévő privát területen. Ezt a beállítások között kezelheti.</translation>
 <translation id="4091544193092060590">A Jatter szerkeszteni próbálja a fizetési módokat.</translation>
+<translation id="4127019977473977051">Amikor bővítményeket ad hozzá a Jatter-hoz, a böngésző elemzés céljából harmadik feleknek továbbítja az adott bővítményekkel kapcsolatos vonatkozó adatokat, amelyeket a rendszergazda is láthat. Az adatok közé tartoznak a bővítményekre vonatkozó információk, például a bővítmények neve, a telepítés ideje, a telepítés forrása, valamint az ezekkel a bővítményekkel kapcsolatos tevékenységek (például lapváltás, webhelyekkel való kapcsolatfelvétel vagy cookie-khoz való hozzáférés). Ezeket az adatokat a Jatter Webáruházból telepített bővítményekre, valamint a webáruházon kívülről telepített bővítményekre vonatkozóan is gyűjti a rendszer.</translation>
 <translation id="4313968926721262748">Eltávolítja az otthoni címet a Jatter automatikus kitöltés funkciójából?</translation>
+<translation id="4492021768073793831">A vágólap használatához adjon hozzáférést a Jatter-nak itt: <ph name="LINK" />.</translation>
 <translation id="4549138705794736325">Eltávolítja ezeket az adatokat a Jatter automatikus kitöltés funkciójából?</translation>
 <translation id="4578429788436338836">A Jatter <ph name="BEGIN_EMPHASIS" />nem menti<ph name="END_EMPHASIS" /> a következőket:
           <ph name="BEGIN_LIST" />
@@ -5044,6 +5052,7 @@ További részletek:
             <ph name="LIST_ITEM" />Cookie-k és webhelyadatok
             <ph name="LIST_ITEM" />Űrlapokon megadott információk
           <ph name="END_LIST" /></translation>
+<translation id="4643099797653936403">Amikor a Jatter biztonsági eseményeket észlel, a böngésző elküldi az eseménnyel kapcsolatos releváns adatokat a rendszergazdának. Az ilyen adatok közé tartozhatnak a Jatter-ban felkeresett oldalak URL-jei és címei, az olyan oldalak URL-jei, ahonnan Ön adatokat másolt, a fájlnevek és metaadatok, az IP-címek, a böngésző vagy a lapok összeomlásai, valamint a webalapú alkalmazásokba, az eszközre és a Jatter-ba való bejelentkezéshez használt felhasználónév.</translation>
 <translation id="4740686722055949049">Ezt a böngészőt nem kezeli cég vagy más szervezet. Lehetséges, hogy az eszközön végzett tevékenységeket a Jatteron kívülről felügyelik. <ph name="BEGIN_LINK" />További információ<ph name="END_LINK" /></translation>
 <translation id="4751608560480460047">A szerver nem tudta bizonyítani, hogy valóban a(z) <ph name="DOMAIN" /> domain, mert olyan biztonsági tanúsítványt használ, amelyet a Jatter vagy a rendszerkonfiguráció nem tart megbízhatónak a webes forgalom titkosításához. Ezt okozhatja konfigurációs hiba, vagy az, hogy egy támadó eltérítette az Ön kapcsolatát.</translation>
 <translation id="4854439747658464978">További információ a Jatterban használt keresőmotorról</translation>
@@ -5078,6 +5087,7 @@ További részletek:
 <translation id="7112073964714279959">A következő használatakor a Jatter felkínálja a <ph name="IDS_AUTOFILL_GOOGLE_WALLET_TITLE" /> szolgáltatásba való mentését.</translation>
 <translation id="7227026625971485498">A Jatter megpróbálja bekapcsolni a Windows Hello szolgáltatást a jelszavak kitöltéséhez.</translation>
 <translation id="7243440609991803284">Előfordulhat, hogy az Ön által felkeresni próbált webhelyen a támadók olyan kártékony szoftvereket telepítenek, amelyek ellopják vagy törlik például az Ön jelszavait, fotóit, üzeneteit és bankkártyaszámait. A Jatter kifejezetten javasolja, hogy térjen vissza biztonságos webhelyre. <ph name="BEGIN_LEARN_MORE_LINK" />További információ erről a figyelmeztetésről<ph name="END_LEARN_MORE_LINK" />.</translation>
+<translation id="7276293499789137961">A mikrofon használatához adjon hozzáférést a Jatter-nak itt: <ph name="LINK" />.</translation>
 <translation id="7278169518018955199">Hűségkártyák kezelése…</translation>
 <translation id="7315233583169649042">Elveszítheti a hozzáférést Google-fiókjához. A Jatter azt javasolja, hogy azonnal módosítsa jelszavát. Be kell majd jelentkeznie.</translation>
 <translation id="7343480903878203987">A Google Wallet beállításai a Jatter-ból mentett adatokra vonatkoznak</translation>
@@ -5089,6 +5099,8 @@ További részletek:
 <translation id="7754652526634166111">Keresőmotorját bármikor módosíthatja a Jatter beállításai között</translation>
 <translation id="7948902316925337630">Igazolja személyazonosságát, hogy a Jatter kitölthesse a fizetési adatait.</translation>
 <translation id="7969585368843629592">A Jatter újraindítása</translation>
+<translation id="8074474342995339008">A rendszergazda távolról módosításokat végezhet az Ön profiljában és böngészőjében, jelentésekkel elemezheti a böngészőadatait, és egyéb szükséges feladatokat is elvégezhet. Az is lehetséges, hogy az eszközön végzett tevékenységeket a Jatter-on kívülről felügyelik.  <ph name="BEGIN_LINK" />További információ<ph name="END_LINK" /></translation>
+<translation id="8213907876468616787">A tartózkodási hely használatához adjon hozzáférést a Jatter-nak itt: <ph name="LINK" />.</translation>
 <translation id="8230770143715446593">A webhelyek által a biztonság növelése érdekében használt ellenőrző kódok automatikus kitöltése. A Jatter megszerezheti ezeket a kódokat az Ön Gmail-fiókjából. <ph name="BEGIN_LINK" />További információ erről a funkcióról<ph name="LINK_END" />.</translation>
 <translation id="8248936382635214118">További információ arról, hogyan védi a Jatter a felhasználók jelszavait.</translation>
 <translation id="8316078631880294236">A felkeresni kívánt webhelyen tartózkodó támadók megpróbálhatják rávenni Önt olyan kártékony szoftver telepítésére, amely befolyásolja a böngészés módját – például módosítja a kezdőlapot, vagy további hirdetéseket jelenít meg a felkeresett webhelyeken. A Jatter kifejezetten javasolja, hogy a károk elkerülése érdekében térjen vissza biztonságos webhelyre. <ph name="BEGIN_LEARN_MORE_LINK" />További információ erről a figyelmeztetésről<ph name="END_LEARN_MORE_LINK" />.</translation>
@@ -5103,5 +5115,6 @@ További részletek:
 <translation id="904939888875150363">A Jatter automatikusan ki tudja tölteni azokat a nehéz mezőket, amelyeket a normál automatikus kitöltés adott esetben nem tud kitölteni</translation>
 <translation id="9049984464389805148">Az Ön keresőmotorja a Jatterban</translation>
 <translation id="9190350278980976217">Kérdezés a Geminitől a Jatter-ban</translation>
+<translation id="9205376117249646117">A <ph name="BEGIN_LINK" />Jatter-szinkronizálás beállításaiban<ph name="END_LINK" /> leiratkozhat erről a házirendről.</translation>
 <!-- JATTER END -->
 </translationbundle>

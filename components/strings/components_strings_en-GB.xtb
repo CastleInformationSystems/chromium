@@ -4990,6 +4990,7 @@ Additional details:
 <translation id="1145151315518622388">Your search engine in Jatter</translation>
 <translation id="1334357516811420510">Jatter understands forms better and can autofill them faster for you</translation>
 <translation id="1373920417972778491">To use Password Manager with macOS Keychain, relaunch Jatter and allow Keychain access. Your tabs will reopen after relaunching.</translation>
+<translation id="1426752354383295064">To use your camera, give Jatter access in <ph name="LINK" />.</translation>
 <translation id="1431664605040449917">This address is currently saved to Jatter. To use it across Google products, save it in your Google Account, <ph name="ACCOUNT" />.</translation>
 <translation id="1443640414502255716">&lt;h4&gt;Step 1: Sign in to the portal&lt;/h4&gt;
     &lt;p&gt;Wi-Fi networks at places such as cafés or airports need you to sign in. To see the sign-in page, visit a page that uses &lt;code&gt;http://&lt;/code&gt;.&lt;/p&gt;
@@ -5030,15 +5031,22 @@ Additional details:
 <translation id="3127536536218818871">Jatter recommends resetting your password if you reused it on other sites.</translation>
 <translation id="3155505299131480085"><ph name="BEGIN_ENHANCED_PROTECTION_LINK" />Turn on enhanced protection<ph name="END_ENHANCED_PROTECTION_LINK" /> to get Jatter's highest level of security</translation>
 <translation id="3353523650271374382">Your administrator can make changes to your profile and browser remotely, analyse information about the browser through reporting and perform other necessary tasks. Activity on this device may also be managed outside of Jatter. <ph name="BEGIN_LINK" />Learn more<ph name="END_LINK" /></translation>
+<translation id="347426686060844361">Jatter has detected details that are common on sites associated with phishing, malware or scams. <ph name="BEGIN_LINK" />Learn more<ph name="END_LINK" /></translation>
+<translation id="3481413446689413727">Your device username and Jatter username</translation>
 <translation id="3512067550150875106">Jatter browser is trying to show passwords</translation>
 <translation id="3527013153166094882">You usually connect to sites securely, but Jatter couldn't use a secure connection this time. An attacker might be trying to eavesdrop or modify your network connection. <ph name="BEGIN_LEARN_MORE_LINK" />Learn more about this warning<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="3529920523510995297">Help Jatter better understand and fill complex forms by securely processing data on Google's servers. Your info remains private and isn't reviewed by anyone.</translation>
+<translation id="3628039101089093531">Jatter simplified this page to make it easier to read. Jatter retrieved the original page over a secure connection.</translation>
 <translation id="3740876577924802859">Info from your Google Account <ph name="USER_EMAIL" /> can help you fill in forms faster in Jatter</translation>
 <translation id="3787897650779523211">Jatter browser wants to verify that it's you before you change settings</translation>
+<translation id="3795973719572478026">Jatter simplified this page to make it easier to read. Jatter retrieved the original page over an insecure connection.</translation>
 <translation id="3800797733779596510">{NUM_SOURCES,plural, =1{Jatter will stop suggesting this info. Your original source won't be deleted.}other{Jatter will stop suggesting this info. Your original sources won't be deleted.}}</translation>
+<translation id="3863745586492209200">Your administrator can change your browser setup remotely. Activity on this device may also be managed outside of Jatter.</translation>
 <translation id="3874493190967429398">Jatter can now detect and fill more forms with Smarter form understanding. To do this, page content and URLs can be processed in a private space in the cloud. Manage in settings.</translation>
 <translation id="4091544193092060590">Jatter is trying to edit payment methods.</translation>
+<translation id="4127019977473977051">When extensions are added to Jatter, relevant data about these extensions is sent to third parties for analysis and may be visible to your administrator. The data includes information about the extensions such as its name, install time, source of install as well as activity associated with these extensions (like changing tabs, contacting websites or accessing cookies). This data is collected for extensions installed from the Jatter Web Store as well as off-store extensions.</translation>
 <translation id="4313968926721262748">Remove home address from Jatter autofill?</translation>
+<translation id="4492021768073793831">To use your Clipboard, give Jatter access in <ph name="LINK" />.</translation>
 <translation id="4549138705794736325">Remove this info from Jatter autofill?</translation>
 <translation id="4578429788436338836">Jatter <ph name="BEGIN_EMPHASIS" />won’t save<ph name="END_EMPHASIS" />:
           <ph name="BEGIN_LIST" />
@@ -5046,6 +5054,7 @@ Additional details:
             <ph name="LIST_ITEM" />Cookies and site data
             <ph name="LIST_ITEM" />Information entered in forms
           <ph name="END_LIST" /></translation>
+<translation id="4643099797653936403">When security events are flagged by Jatter, relevant data about the events is sent to your administrator. This can include URLs and titles of pages that you visit in Jatter, URLs of pages that you copied data from, file names or metadata, IP addresses, browser or tab crashes, and the username that you use to sign in to web-based applications, your device and Jatter.</translation>
 <translation id="4740686722055949049">This browser is not managed by a company or other organisation. Activity on this device may be managed outside of Jatter. <ph name="BEGIN_LINK" />Learn more<ph name="END_LINK" /></translation>
 <translation id="4751608560480460047">This server could not prove that it is <ph name="DOMAIN" /> because it is using a security certificate that is not trusted by Jatter or your system configuration for web traffic encryption. This may be caused by a misconfiguration or an attacker intercepting your connection.</translation>
 <translation id="4854439747658464978">Learn more about your search engine in Jatter</translation>
@@ -5080,6 +5089,7 @@ Additional details:
 <translation id="7112073964714279959">Jatter will offer to save it to <ph name="IDS_AUTOFILL_GOOGLE_WALLET_TITLE" /> next time you use it</translation>
 <translation id="7227026625971485498">Jatter is trying to turn on Windows Hello for filling in passwords.</translation>
 <translation id="7243440609991803284">Attackers on the site that you tried visiting might install harmful software that steals or deletes things like your passwords, photos, messages or credit card numbers. Jatter strongly recommends going back to safety. <ph name="BEGIN_LEARN_MORE_LINK" />Learn more about this warning<ph name="END_LEARN_MORE_LINK" /></translation>
+<translation id="7276293499789137961">To use your microphone, give Jatter access in <ph name="LINK" />.</translation>
 <translation id="7278169518018955199">Manage loyalty cards…</translation>
 <translation id="7315233583169649042">You could lose access to your Google Account. Jatter recommends changing your password now. You'll be asked to sign in.</translation>
 <translation id="7343480903878203987">Your Google Wallet settings apply to info saved from Jatter</translation>
@@ -5091,6 +5101,8 @@ Additional details:
 <translation id="7754652526634166111">You can change your search engine at any time in Jatter's settings.</translation>
 <translation id="7948902316925337630">Verify it's you so Jatter can fill in your payment info.</translation>
 <translation id="7969585368843629592">Relaunch Jatter</translation>
+<translation id="8074474342995339008">Your administrator can make changes to your profile and browser remotely, analyse information about the browser through reporting and perform other necessary tasks. Activity on this device may also be managed outside of Jatter.  <ph name="BEGIN_LINK" />Learn more<ph name="END_LINK" /></translation>
+<translation id="8213907876468616787">To use your location, give Jatter access in <ph name="LINK" />.</translation>
 <translation id="8230770143715446593">Autofill verification codes that sites use to improve your security. Jatter can get these codes from your Gmail. <ph name="BEGIN_LINK" />Learn more about this feature<ph name="LINK_END" /></translation>
 <translation id="8248936382635214118">Learn about how Jatter protects your passwords</translation>
 <translation id="8316078631880294236">Attackers on the site that you tried visiting might trick you into installing harmful software that affects the way you browse – for example, by changing your homepage or showing you extra ads on sites that you visit. Jatter strongly recommends going back to safety to avoid harm. <ph name="BEGIN_LEARN_MORE_LINK" />Learn more about this warning<ph name="END_LEARN_MORE_LINK" /></translation>
@@ -5105,5 +5117,6 @@ Additional details:
 <translation id="904939888875150363">Jatter can autofill difficult fields that standard autofill might miss</translation>
 <translation id="9049984464389805148">Your search engine in Jatter</translation>
 <translation id="9190350278980976217">Ask Gemini in Jatter instead</translation>
+<translation id="9205376117249646117">You can opt out of this policy in <ph name="BEGIN_LINK" />Jatter Sync settings<ph name="END_LINK" />.</translation>
 <!-- JATTER END -->
 </translationbundle>

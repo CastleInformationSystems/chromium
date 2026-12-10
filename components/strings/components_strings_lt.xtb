@@ -4992,6 +4992,7 @@ Papildoma išsami informacija:
 <translation id="1145151315518622388">Paieškos variklis sistemoje „Jatter“</translation>
 <translation id="1334357516811420510">„Jatter“ geriau supranta formas ir gali greičiau jas automatiškai užpildyti</translation>
 <translation id="1373920417972778491">Jei norite naudoti Slaptažodžių tvarkyklę su „macOS Keychain“, iš naujo paleiskite „Jatter“ ir leiskite „Keychain“ prieigą. Paleidus iš naujo skirtukai bus atidaryti iš naujo.</translation>
+<translation id="1426752354383295064">Jei norite naudoti vaizdo kamerą, suteikite „Jatter“ prieigą <ph name="LINK" />.</translation>
 <translation id="1431664605040449917">Šis adresas šiuo metu išsaugotas naršyklėje „Jatter“. Jei norite jį naudoti „Google“ produktuose, išsaugokite „Google“ paskyroje (<ph name="ACCOUNT" />).</translation>
 <translation id="1443640414502255716">&lt;h4&gt;1 veiksmas: prisijunkite prie portalo&lt;/h4&gt;
     &lt;p&gt;Norint naudotis „Wi-Fi“ tinklais tokiose vietose kaip kavinės ar oro uostai, reikia prisijungti. Kad būtų rodomas prisijungimo puslapis, apsilankykite puslapyje, kuriame naudojama &lt;code&gt;http://&lt;/code&gt;.&lt;/p&gt;
@@ -5032,15 +5033,22 @@ Papildoma išsami informacija:
 <translation id="3127536536218818871">„Jatter“ rekomenduoja iš naujo nustatyti slaptažodį, jei naudojate jį kitose svetainėse.</translation>
 <translation id="3155505299131480085"><ph name="BEGIN_ENHANCED_PROTECTION_LINK" />Įjunkite sustiprintą apsaugą<ph name="END_ENHANCED_PROTECTION_LINK" />, kad užtikrintumėte aukščiausio lygio „Jatter“ saugą</translation>
 <translation id="3353523650271374382">Administratorius gali nuotoliniu būdu atlikti profilio ir naršyklės pakeitimų, analizuoti informaciją apie naršyklę pateikdamas ataskaitas ir atlikti kitas reikiamas užduotis. Veiklą šiame įrenginyje taip pat galima tvarkyti ne naršyklėje „Jatter“. <ph name="BEGIN_LINK" />Sužinokite daugiau<ph name="END_LINK" /></translation>
+<translation id="347426686060844361">„Jatter“ aptiko išsamios informacijos, kuri dažnai pateikiama svetainėse, susijusiose su duomenų išviliojimu, kenkėjiškomis programomis ar aferomis. <ph name="BEGIN_LINK" />Sužinokite daugiau<ph name="END_LINK" /></translation>
+<translation id="3481413446689413727">Įrenginio naudotojo vardas ir „Jatter“ naudotojo vardas</translation>
 <translation id="3512067550150875106">Naršyklė „Jatter“ bando rodyti slaptažodžius</translation>
 <translation id="3527013153166094882">Paprastai saugiai prisijungiate prie svetainių, bet šį kartą „Jatter“ nepavyko naudoti saugaus ryšio. Atakos vykdytojas gali bandyti stebėti arba keisti tinklo ryšį. <ph name="BEGIN_LEARN_MORE_LINK" />Sužinokite daugiau apie šį perspėjimą<ph name="END_LEARN_MORE_LINK" />.</translation>
 <translation id="3529920523510995297">Padėkite „Jatter“ geriau suprasti ir užpildyti sudėtingas formas saugiai apdorodami duomenis „Google“ serveriuose. Jūsų informacija lieka privati ir niekas jos neperžiūri.</translation>
+<translation id="3628039101089093531">„Jatter“ supaprastino šį puslapį, kad būtų paprasčiau skaityti. „Jatter“ gavo pradinį puslapį prisijungusi saugiu ryšiu.</translation>
 <translation id="3740876577924802859">Informacija iš „Google“ paskyros <ph name="USER_EMAIL" /> gali padėti greičiau užpildyti formas naršyklėje „Jatter“</translation>
 <translation id="3787897650779523211">Naršyklė „Jatter“ nori patvirtinti jūsų tapatybę, prieš jums pakeičiant nustatymus</translation>
+<translation id="3795973719572478026">„Jatter“ supaprastino šį puslapį, kad būtų paprasčiau skaityti. „Jatter“ gavo pradinį puslapį prisijungusi nesaugiu ryšiu.</translation>
 <translation id="3800797733779596510">{NUM_SOURCES,plural, =1{„Jatter“ nebesiūlys šios informacijos. Pradinis šaltinis nebus ištrintas.}one{„Jatter“ nebesiūlys šios informacijos. Pradiniai šaltiniai nebus ištrinti.}few{„Jatter“ nebesiūlys šios informacijos. Pradiniai šaltiniai nebus ištrinti.}many{„Jatter“ nebesiūlys šios informacijos. Pradiniai šaltiniai nebus ištrinti.}other{„Jatter“ nebesiūlys šios informacijos. Pradiniai šaltiniai nebus ištrinti.}}</translation>
+<translation id="3863745586492209200">Administratorius gali nuotoliniu būdu keisti naršyklės sąranką. Veiklą šiame įrenginyje taip pat galima tvarkyti ne naršyklėje „Jatter“.</translation>
 <translation id="3874493190967429398">Dabar „Jatter“ gali aptikti ir užpildyti daugiau formų, naudodama išmanesnį formų atpažinimą. Kad tai būtų galima padaryti, puslapio turinys ir URL gali būti apdorojami privačioje erdvėje debesyje. Tvarkykite nustatymuose.</translation>
 <translation id="4091544193092060590">„Jatter“ bando redaguoti mokėjimo metodus.</translation>
+<translation id="4127019977473977051">Kai prie „Jatter“ pridedami plėtiniai, atitinkami duomenys apie šiuos plėtinius siunčiami trečiosioms šalims analizei atlikti ir gali būti matomi administratoriui. Duomenys apima informaciją apie plėtinius, pvz., pavadinimą, diegimo laiką, diegimo šaltinį, taip pat su šiais plėtiniais susijusią veiklą (pvz., skirtukų keitimą, susisiekimą su svetainėmis ar prieigą prie slapukų). Šie duomenys renkami apie plėtinius, įdiegtus iš „Jatter“ internetinės parduotuvės, ir apie plėtinius, įdiegtus ne iš šios parduotuvės.</translation>
 <translation id="4313968926721262748">Pašalinti namų adresą iš „Jatter“ automatinio pildymo?</translation>
+<translation id="4492021768073793831">Jei norite naudoti iškarpinę, suteikite „Jatter“ prieigą <ph name="LINK" />.</translation>
 <translation id="4549138705794736325">Pašalinti šią informaciją iš „Jatter“ automatinio pildymo?</translation>
 <translation id="4578429788436338836">„Jatter“ <ph name="BEGIN_EMPHASIS" />nesaugos<ph name="END_EMPHASIS" />:
         <ph name="BEGIN_LIST" />
@@ -5048,6 +5056,7 @@ Papildoma išsami informacija:
           <ph name="LIST_ITEM" />slapukų ir svetainių duomenų;
           <ph name="LIST_ITEM" />formose įvestos informacijos.
         <ph name="END_LIST" /></translation>
+<translation id="4643099797653936403">Kai saugos įvykius pažymi „Jatter“, atitinkami įvykių duomenys išsiunčiami administratoriui. Tai gali būti naršyklėje „Jatter“ lankomų puslapių URL ir pavadinimai, puslapių, iš kurių nukopijavote duomenis, URL, failų pavadinimai ar metaduomenys, IP adresai, naršyklės ar skirtukų strigtys ir naudotojo vardas, kuriuo prisijungiate prie žiniatinklio programų, įrenginio ir „Jatter“.</translation>
 <translation id="4740686722055949049">Šios naršyklės netvarko įmonė ar kita organizacija. Veiklą šiame įrenginyje galima tvarkyti ne naršyklėje „Jatter“. <ph name="BEGIN_LINK" />Sužinokite daugiau<ph name="END_LINK" /></translation>
 <translation id="4751608560480460047">Šiam serveriui nepavyko patvirtinti, kad tai yra <ph name="DOMAIN" />, nes jis naudoja saugos sertifikatą, kuris nėra patikimas naršyklėje „Jatter“ arba jūsų žiniatinklio srauto šifruotės sistemos konfigūracijoje. Taip gali būti dėl netinkamos konfigūracijos ar dėl ryšį pertraukusio užpuolėjo.</translation>
 <translation id="4854439747658464978">Sužinokite daugiau apie paieškos variklį naršyklėje „Jatter“</translation>
@@ -5082,6 +5091,7 @@ Papildoma išsami informacija:
 <translation id="7112073964714279959">„Jatter“ pasiūlys išsaugoti ją „<ph name="IDS_AUTOFILL_GOOGLE_WALLET_TITLE" />“ kitą kartą, kai ją naudosite</translation>
 <translation id="7227026625971485498">„Jatter“ bando įjungti „Windows Hello“ slaptažodžiams užpildyti.</translation>
 <translation id="7243440609991803284">Svetainės, kurioje bandėte apsilankyti, atakos vykdytojai gali įdiegti žalingą programinę įrangą, kuri vagia arba ištrina informaciją, pvz., slaptažodžius, nuotraukas, pranešimus ar kredito kortelių numerius. „Jatter“ primygtinai rekomenduoja vėl naudoti saugos režimą. <ph name="BEGIN_LEARN_MORE_LINK" />Sužinokite daugiau apie šį perspėjimą<ph name="END_LEARN_MORE_LINK" />.</translation>
+<translation id="7276293499789137961">Jei norite naudoti mikrofoną, suteikite „Jatter“ prieigą <ph name="LINK" />.</translation>
 <translation id="7278169518018955199">Tvarkykite lojalumo korteles...</translation>
 <translation id="7315233583169649042">Galite prarasti prieigą prie „Google“ paskyros. „Jatter“ rekomenduoja pakeisti slaptažodį dabar. Bus prašoma prisijungti.</translation>
 <translation id="7343480903878203987">„Google Wallet“ nustatymai taikomi informacijai, išsaugotai iš „Jatter“</translation>
@@ -5093,6 +5103,8 @@ Papildoma išsami informacija:
 <translation id="7754652526634166111">Paieškos variklį galite bet kada pakeisti „Jatter“ nustatymuose.</translation>
 <translation id="7948902316925337630">Patvirtinkite savo tapatybę, kad „Jatter“ galėtų užpildyti jūsų mokėjimo informaciją.</translation>
 <translation id="7969585368843629592">Iš naujo paleisti „Jatter“</translation>
+<translation id="8074474342995339008">Administratorius gali nuotoliniu būdu atlikti profilio ir naršyklės pakeitimų, analizuoti informaciją apie naršyklę pateikdamas ataskaitas ir atlikti kitas reikiamas užduotis. Veiklą šiame įrenginyje taip pat galima tvarkyti ne naršyklėje „Jatter“.  <ph name="BEGIN_LINK" />Sužinokite daugiau<ph name="END_LINK" /></translation>
+<translation id="8213907876468616787">Jei norite naudoti vietovės informaciją, suteikite „Jatter“ prieigą <ph name="LINK" />.</translation>
 <translation id="8230770143715446593">Automatiškai užpildykite patvirtinimo kodus, kuriuos svetainės naudoja siekdamos pagerinti jūsų saugą. „Jatter“ gali gauti šiuos kodus iš jūsų „Gmail“. <ph name="BEGIN_LINK" />Sužinokite daugiau apie šią funkciją<ph name="LINK_END" /></translation>
 <translation id="8248936382635214118">Sužinokite daugiau, kaip „Jatter“ apsaugo jūsų slaptažodžius</translation>
 <translation id="8316078631880294236">Svetainės, kurioje bandėte apsilankyti, atakos vykdytojai gali apgaule priversti jus įdiegti žalingą programinę įrangą, paveikiančią naršymo būdą, pvz., pakeitus pagrindinį puslapį ar rodant papildomus skelbimus svetainėse, kuriose lankotės. „Jatter“ primygtinai rekomenduoja vėl naudoti saugos režimą, kad išvengtumėte žalos. <ph name="BEGIN_LEARN_MORE_LINK" />Sužinokite daugiau apie šį perspėjimą<ph name="END_LEARN_MORE_LINK" />.</translation>
@@ -5107,5 +5119,6 @@ Papildoma išsami informacija:
 <translation id="904939888875150363">„Jatter“ gali automatiškai užpildyti sudėtingus laukus, kurių standartinė automatinio pildymo funkcija gali nepastebėti</translation>
 <translation id="9049984464389805148">Paieškos variklis sistemoje „Jatter“</translation>
 <translation id="9190350278980976217">Vietoj to paklauskite „Gemini“ naršyklėje „Jatter“</translation>
+<translation id="9205376117249646117">Šios politikos galite atsisakyti <ph name="BEGIN_LINK" />„Jatter“ sinchronizavimo funkcijos nustatymuose<ph name="END_LINK" />.</translation>
 <!-- JATTER END -->
 </translationbundle>

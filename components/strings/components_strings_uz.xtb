@@ -4983,6 +4983,7 @@ Batafsil axborot:
 <translation id="1145151315518622388">Jatter asosiy qidiruv tizimi</translation>
 <translation id="1334357516811420510">Jatter shakllarni yaxshiroq tushunadi va ularni tezroq toʻldirishi mumkin</translation>
 <translation id="1373920417972778491">MacOS Keychain bilan Parol menejeridan foydalanish uchun Jatter brauzerini qayta ishga tushiring va Keychainʼdan foydalanish ruxsatini bering. Qayta ishga tushirilgandan keyin varaqlar qayta ochiladi.</translation>
+<translation id="1426752354383295064">Kameradan foydalanishi uchun Jatter brauzeringizga <ph name="LINK" />ga kirishi ruxsat bering.</translation>
 <translation id="1443640414502255716">&lt;h4&gt;1-bosqich. Portalga kiring&lt;/h4&gt;
     &lt;p&gt;Kafe yoki aeroport kabi joylardagi Wi-Fi tarmoqlardan foydalanish uchun avval unga ulaning. Kirish sahifasini ko‘rish uchun &lt;code&gt;http://&lt;/code&gt; kodidan foydalanuvchi sahifaga kiring.&lt;/p&gt;
     &lt;ol&gt;
@@ -5020,14 +5021,21 @@ Batafsil axborot:
 <translation id="3127536536218818871">Parolingizni tashkilot domenidan tashqaridagi saytda kiritgan bo‘lsangiz, uni zudlik bilan o‘zgartirishingizni tavsiya etamiz.</translation>
 <translation id="3155505299131480085">Chromeda yuqori darajali himoyalanish uchun <ph name="BEGIN_ENHANCED_PROTECTION_LINK" />kengaytirilgan himoyani yoqing<ph name="END_ENHANCED_PROTECTION_LINK" /></translation>
 <translation id="3353523650271374382">Administrator profil va brauzer sozlamalarini masofadan oʻzgartirishi, brauzer maʼlumotlaridan iborat hisobotlarni tahlil qilishi hamda boshqa vazifalarni bajarishi mumkin. Bu qurilmadagi amallar Jatter tashqarisidan boshqarilishi mumkin. <ph name="BEGIN_LINK" />Batafsil<ph name="END_LINK" /></translation>
+<translation id="347426686060844361">Jatter fishing, zararli dasturlar yoki tovlamachilikka xos boʻlgan shubhali belgilarni aniqladi. <ph name="BEGIN_LINK" />Batafsil<ph name="END_LINK" /></translation>
+<translation id="3481413446689413727">Qurilmangiz va Jatter foydalanuvchilari nomi</translation>
 <translation id="3512067550150875106">Jatter brauzeri parollarni chiqarishga urinmoqda</translation>
 <translation id="3527013153166094882">Odatda saytlarga xavfsiz ulanasiz, lekin bu safar Jatter xavfsiz aloqa oʻrnata olmadi. Firibgar amallaringizni kuzatishga yoki tarmoq aloqasini oʻzgartirishga urinayotgan boʻlishi mumkin. <ph name="BEGIN_LEARN_MORE_LINK" />Bu ogohlantirish haqida batafsil<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="3529920523510995297">Google serverlarida maʼlumotlarni xavfsiz qayta ishlash orqali Jatterga murakkab shakllarni yaxshiroq tushunish va toʻldirishga yordam bering. Axborotingiz maxfiy qoladi va hech kim tomonidan tekshirilmaydi.</translation>
+<translation id="3628039101089093531">Mutolaani osonlashtirish uchun bu sahifa Jatter tomonidan soddalashtirildi. Jatter asl sahifani xavfsiz ulanish orqali yuklab oldi.</translation>
 <translation id="3740876577924802859">Google hisobingizdagi (<ph name="USER_EMAIL" />) axborotlar Jatter orqali shakllarda tezroq kiritilishi mumkin</translation>
+<translation id="3795973719572478026">Mutolaani osonlashtirish uchun bu sahifa Jatter tomonidan soddalashtirildi. Jatter asl sahifani xavfli ulanish orqali yuklab oldi.</translation>
 <translation id="3800797733779596510">{NUM_SOURCES,plural, =1{Jatter bu axborotni taklif qilishni toʻxtatadi. Asl manba oʻchirilmaydi.}other{Jatter bu axborotni taklif qilishni toʻxtatadi. Asl manbalar oʻchirilmaydi.}}</translation>
+<translation id="3863745586492209200">Adminitratoringiz brauzerni masofadan sozlashi mumkin. Bu qurilmadagi amallar Jatter tashqarisidan boshqarilishi mumkin.</translation>
 <translation id="3874493190967429398">Jatter endi shakllarni aqlli aniqlash funksiyasi yordamida shakllarni yanada yaxshi taniydi va ularni toʻldirishga yordam beradi. Buning uchun sahifa tarkibi va URL manzillari bulutdagi xavfsiz va maxfiy makonda qayta ishlanishi mumkin. Buni sozlamalar orqali boshqarish mumkin.</translation>
 <translation id="4091544193092060590">Jatter toʻlov usullarini oʻzgartirishga urinmoqda.</translation>
+<translation id="4127019977473977051">Chromega kengaytmalar qoʻshilganda bu kengaytmalar haqidagi tegishli maʼlumotlar tahlil uchun tashqi xizmatlarga yuboriladi va administratorga koʻrinishi mumkin. Yuboriladigan maʼlumotlarga bu kengaytmalarning nomi, oʻrnatilgan vaqti, oʻrnatish manbasi hamda harakatlari (varaqlarni oʻzgartirish, saytlarga murojaat qilish yoki cookie fayllardan foydalanish kabi) kabi axborotlar kiradi. Bu maʼlumotlar Jatter Web Store orqali yoki mustaqil oʻrnatilgan kengaytmalar tomondan jamlanishi mumkin.</translation>
 <translation id="4313968926721262748">Uy manzili Jatter avtomatik kiritish vositasidan olib tashlansinmi?</translation>
+<translation id="4492021768073793831">Vaqtinchalik xotiradan foydalanishi uchun <ph name="LINK" />da Chromega ruxsat bering.</translation>
 <translation id="4549138705794736325">Bu axborot Jatter avtomatik kiritish vositasidan olib tashlansinmi?</translation>
 <translation id="4578429788436338836">Jatter quyidagi maʼlumotlarni <ph name="BEGIN_EMPHASIS" />saqlamaydi<ph name="END_EMPHASIS" />:
         <ph name="BEGIN_LIST" />
@@ -5035,6 +5043,7 @@ Batafsil axborot:
           <ph name="LIST_ITEM" />Cookie fayllar va sayt maʼlumotlari
           <ph name="LIST_ITEM" />Shakllarga kiritilgan maʼlumotlar
         <ph name="END_LIST" /></translation>
+<translation id="4643099797653936403">Xavfsizlikka oid hodisalarni Jatter aniqlasa, bunga aloqador hodisalar haqidagi maʼlumotlar administratorga yuboriladi. Bunga Jatter brauzerida ochilgan sahifalarning URL manzillari va nomlari, maʼlumotlari nusxalagan sahifalarning URL manzillari, fayl nomlari yoki meta-axborotlar, IP manzillar, brauzer yoki varaqlarning ishdan chiqishi hamda veb-ilovalar, qurilmangiz va Jatter hisobingizga kirishda ishlatilgan foydalanuvchi nomi kirishi mumkin.</translation>
 <translation id="4740686722055949049">Bu brauzer kompaniya yoki tashkilot boshqaruvida emas. Bu qurilmadagi amallar Jatterdan tashqarida boshqarilishi mumkin. <ph name="BEGIN_LINK" />Batafsil<ph name="END_LINK" /></translation>
 <translation id="4751608560480460047">Bu server <ph name="DOMAIN" /> veb-trafikni shifrlash uchun Jatter yoki tizim konfiguratsiyasida ishonchli xavfsizlik sertifikatidan foydalanishini tasdiqlay olmadi. Bunda konfiguratsiya xato sozlangan yoki ulanishingizga buzgʻunchi kirishga urinayotgan boʻlishi mumkin.</translation>
 <translation id="4854439747658464978">Jatterdagi qidiruv tizimi haqida batafsil</translation>
@@ -5068,6 +5077,7 @@ Batafsil axborot:
 <translation id="7112073964714279959">Keyingi safar ishlatganingizda Jatter “<ph name="IDS_AUTOFILL_GOOGLE_WALLET_TITLE" />” amalini taklif qiladi.</translation>
 <translation id="7227026625971485498">Jatter parollarni kiritishda Windows Hello himoyasini yoqishga urinmoqda.</translation>
 <translation id="7243440609991803284">Siz ochayotgan saytda firibgarlar sizni aldab, suratlaringiz, xabarlaringiz yoki kredit karta raqamlaringizni oʻgʻirlashi yoki oʻchirishi mumkin zararli dasurni oʻrnatishi mumkin. Jatter xavfsizlik maqsadida zudlik bilan joriy sahifadan ortga qaytishni tavsiya qiladi. <ph name="BEGIN_LEARN_MORE_LINK" />Bu ogohlantirish haqida batafsil<ph name="END_LEARN_MORE_LINK" /></translation>
+<translation id="7276293499789137961">Mikrofondan foydalanishi uchun Jatter brauzeringizga <ph name="LINK" />ga kirishi ruxsat bering.</translation>
 <translation id="7278169518018955199">Sodiq mijoz kartalarini boshqarish...</translation>
 <translation id="7315233583169649042">Google hisobingiz xavf ostida. Parolingizni yangilashni tavsiya qilamiz. Hisobingizga qayta kirishingiz talab qilinadi.</translation>
 <translation id="7343480903878203987">Google Wallet sozlamalari Jatter orqali saqlangan maʼlumotlarga tatbiq etiladi</translation>
@@ -5079,6 +5089,8 @@ Batafsil axborot:
 <translation id="7754652526634166111">Qidiruv vositasini istalgan vaqt Jatter sozlamalari orqali almashtirishingiz mumkin.</translation>
 <translation id="7948902316925337630">Jatter toʻlov axborotini kiritishi uchun shaxsingizni tasdiqlang.</translation>
 <translation id="7969585368843629592">Jatter’ni qayta ishga tushiring</translation>
+<translation id="8074474342995339008">Administrator profil va brauzer sozlamalarini masofadan oʻzgartirishi, brauzer maʼlumotlaridan iborat hisobotlarni tahlil qilishi hamda boshqa vazifalarni bajarishi mumkin. Bu qurilmadagi amallar Jatter tashqarisidan boshqarilishi mumkin.  <ph name="BEGIN_LINK" />Batafsil<ph name="END_LINK" /></translation>
+<translation id="8213907876468616787">Joylashuvdan foydalanishi uchun <ph name="LINK" />da Chromega ruxsat bering.</translation>
 <translation id="8230770143715446593">Xavfsizligingizni taʼminlash uchun saytlar yuboradigan tasdiq kodlarini avtomatik kiritish. Jatter bu kodlarni bevosita Gmail hisobingizdan olishi mumkin. <ph name="BEGIN_LINK" />Bu funksiya haqida batafsil<ph name="LINK_END" /></translation>
 <translation id="8248936382635214118">Jatter parollarni qanday himoya qilishi haqida batafsil</translation>
 <translation id="8316078631880294236">Siz ochayotgan saytda firibgarlar — bosh sahifani oʻzgartirish yoki saytlarda qoʻshimcha reklama chiqarish orqali sizni aldab, sahifalarni kezishingizga taʼsir qiluvchi xavfli dasturni oʻrnatishi mumkin. Jatter xavfsizlik maqsadida zudlik bilan joriy sahifadan ortga qaytishni tavsiya qiladi. <ph name="BEGIN_LEARN_MORE_LINK" />Bu ogohlantirish haqida batafsil<ph name="END_LEARN_MORE_LINK" /></translation>
@@ -5093,5 +5105,6 @@ Batafsil axborot:
 <translation id="904939888875150363">Jatter standart avtomatik kiritish oʻtkazib yuborishi mumkin murakkab maydonlarni avtomatik kiritishi mumkin</translation>
 <translation id="9049984464389805148">Jatter asosiy qidiruv tizimi</translation>
 <translation id="9190350278980976217">Oʻrniga Jatter ichida Geminidan soʻrang</translation>
+<translation id="9205376117249646117">Bu qoidani <ph name="BEGIN_LINK" />Jatter Sync sozlamalari<ph name="END_LINK" /> orqali rad etish mumkin.</translation>
 <!-- JATTER END -->
 </translationbundle>

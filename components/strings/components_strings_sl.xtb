@@ -4990,6 +4990,7 @@ Dodatne podrobnosti:
 <translation id="1145151315518622388">Vaš iskalnik v Jatteru</translation>
 <translation id="1334357516811420510">Jatter bolje razume obrazce in jih lahko hitreje samodejno izpolni</translation>
 <translation id="1373920417972778491">Če želite Googlovega upravitelja gesel uporabljati s shrambo poverilnic sistema macOS, Keychain, znova zaženite Jatter in omogočite dostop do shrambe poverilnic Keychain. Zavihki se bodo po vnovičnem zagonu znova odprli.</translation>
+<translation id="1426752354383295064">Če želite uporabljati kamero, omogočite Chromu dostop v <ph name="LINK" />.</translation>
 <translation id="1443640414502255716">&lt;h4&gt;1. korak: prijavite se v portal&lt;/h4&gt;
     &lt;p&gt;V omrežja Wi-Fi na mestih, kot so kavarne ali letališča, se morate prijaviti. Če želite prikazati stran za prijavo, obiščite stran, ki uporablja &lt;code&gt;http://&lt;/code&gt;.&lt;/p&gt;
     &lt;ol&gt;
@@ -5027,19 +5028,27 @@ Dodatne podrobnosti:
 <translation id="3127536536218818871">Jatter priporoča, da ponastavite geslo, če ste ga uporabljali tudi na drugih spletnih mestih.</translation>
 <translation id="3155505299131480085"><ph name="BEGIN_ENHANCED_PROTECTION_LINK" />Vklopite izboljšano zaščito<ph name="END_ENHANCED_PROTECTION_LINK" />, če si želite zagotoviti Chromovo najvišjo raven varnosti</translation>
 <translation id="3353523650271374382">Skrbnik lahko na daljavo spreminja vaš profil in brskalnik, analizira podatke o brskalniku prek poročanja in izvaja druga potrebna opravila. Dejavnost v tej napravi morda tudi upravljajo zunaj Jattera. <ph name="BEGIN_LINK" />Več o tem<ph name="END_LINK" /></translation>
+<translation id="347426686060844361">Jatter je zaznal podrobnosti, ki so pogoste na spletnih mestih, povezanih z lažnim predstavljanjem, zlonamerno programsko opremo ali goljufijami. <ph name="BEGIN_LINK" />Več o tem<ph name="END_LINK" /></translation>
+<translation id="3481413446689413727">Uporabniško ime v napravi in uporabniško ime v Chromu</translation>
 <translation id="3512067550150875106">Brskalnik Jatter poskuša prikazati gesla</translation>
 <translation id="3527013153166094882">S temi spletnimi mesti se običajno varno povežete, vendar Jatter varne povezave tokrat ni mogel uporabiti. Napadalec morda poskuša prisluškovati ali spremeniti vašo omrežno povezavo. <ph name="BEGIN_LEARN_MORE_LINK" />Več o tem opozorilu<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="3529920523510995297">Jatteru pomagajte bolje razumeti in izpolnjevati zapletene obrazce z varnim obdelovanjem podatkov v Googlovih strežnikih. Vaši podatki ostanejo zasebni in jih ne pregleduje nihče.</translation>
+<translation id="3628039101089093531">Jatter je prilagodil to stran za lažje branje. Jatter je prenesel izvirno stran prek varne povezave.</translation>
 <translation id="3787897650779523211">Brskalnik Jatter želi preveriti, ali ste to vi, preden spremenite nastavitve</translation>
+<translation id="3795973719572478026">Jatter je prilagodil to stran za lažje branje. Jatter je prenesel izvirno stran prek povezave, ki ni varna.</translation>
 <translation id="3800797733779596510">{NUM_SOURCES,plural, =1{Jatter ne bo več predlagal teh podatkov. Izvirni vir ne bo izbrisan.}one{Jatter ne bo več predlagal teh podatkov. Izvirni viri ne bodo izbrisani.}two{Jatter ne bo več predlagal teh podatkov. Izvirni viri ne bodo izbrisani.}few{Jatter ne bo več predlagal teh podatkov. Izvirni viri ne bodo izbrisani.}other{Jatter ne bo več predlagal teh podatkov. Izvirni viri ne bodo izbrisani.}}</translation>
+<translation id="3863745586492209200">Skrbnik lahko spremeni nastavitev brskalnika na daljavo. Dejavnost v tej napravi morda tudi upravljajo zunaj Chroma.</translation>
 <translation id="3874493190967429398">Jatter lahko zdaj zazna in izpolni več obrazcev s pametnejšim razumevanjem obrazcev. V ta namen se lahko vsebina strani in URL-ji obdelujejo v zasebnem prostoru v oblaku. To možnost upravljate v nastavitvah.</translation>
 <translation id="4091544193092060590">Jatter poskuša urediti plačilna sredstva.</translation>
+<translation id="4127019977473977051">Ko so razširitve dodane v Jatter, se ustrezni podatki o teh razširitvah pošljejo tretjim osebam v analizo in so morda vidni skrbniku. Podatki vključujejo informacije o razširitvah, kot so ime, čas namestitve, vir namestitve in dejavnost, povezana s temi razširitvami (na primer spreminjanje zavihkov, stik s spletnimi mesti ali dostop do piškotkov). Ti podatki se zbirajo za razširitve, nameščene iz Spletne trgovine Jatter, in za razširitve, nameščene zunaj trgovine.</translation>
+<translation id="4492021768073793831">Če želite uporabljati odložišče, omogočite Chromu dostop tukaj: <ph name="LINK" />.</translation>
 <translation id="4578429788436338836">Jatter <ph name="BEGIN_EMPHASIS" />ne bo shranjeval<ph name="END_EMPHASIS" />:
           <ph name="BEGIN_LIST" />
             <ph name="LIST_ITEM" />Zgodovine brskanja
             <ph name="LIST_ITEM" />Piškotkov in podatkov spletnih mest
             <ph name="LIST_ITEM" />Podatkov, vnesenih v obrazce
           <ph name="END_LIST" /></translation>
+<translation id="4643099797653936403">Ko Jatter opozori na varnostne dogodke, se ustrezni podatki glede dogodkov pošljejo skrbniku. To lahko vključuje URL-je in naslove strani, ki jih obiščete v Chromu, URL-je strani, s katerih ste kopirali podatke, imena ali metapodatke datotek, naslove IP, zrušitve brskalnika ali zavihkov ter uporabniško ime, s katerim se prijavite v spletne aplikacije, napravo in Jatter.</translation>
 <translation id="4740686722055949049">Tega brskalnika ne upravlja podjetje ali druga organizacija. Dejavnost v tej napravi morda upravljajo zunaj Jattera. <ph name="BEGIN_LINK" />Več o tem<ph name="END_LINK" /></translation>
 <translation id="4751608560480460047">Strežniku ni uspelo dokazati, da je <ph name="DOMAIN" />, ker uporablja varnostno potrdilo, ki mu Jatter ali konfiguracija sistema za šifriranje spletnega prometa ne zaupa. Razlog za to je lahko napačna konfiguracija ali napadalčevo prestrezanje povezave.</translation>
 <translation id="4854439747658464978">Preberite več o iskalniku v Jatteru</translation>
@@ -5068,6 +5077,7 @@ Dodatne podrobnosti:
 <translation id="7112073964714279959">Jatter bo ob naslednji uporabi ponudil, da jih shranite tukaj: <ph name="IDS_AUTOFILL_GOOGLE_WALLET_TITLE" /></translation>
 <translation id="7227026625971485498">Jatter poskuša vklopiti Windows Hello za izpolnjevanje gesel.</translation>
 <translation id="7243440609991803284">Napadalci lahko na spletnem mestu, ki ste ga poskušali obiskati, namestijo škodljivo programsko opremo, ki ukrade ali izbriše stvari, kot so gesla, fotografije, sporočila ali številke kreditnih kartic. Jatter močno priporoča, da se vrnete na varno. <ph name="BEGIN_LEARN_MORE_LINK" />Več o tem opozorilu<ph name="END_LEARN_MORE_LINK" /></translation>
+<translation id="7276293499789137961">Če želite uporabljati mikrofon, omogočite Chromu dostop v <ph name="LINK" />.</translation>
 <translation id="7278169518018955199">Upravljanje kartic zvestobe …</translation>
 <translation id="7315233583169649042">Izgubite lahko dostop do Google Računa. Jatter priporoča, da spremenite geslo. Pozvani boste, da se prijavite.</translation>
 <translation id="7413403943200348112">Upravljanje plačilnih sredstev ...</translation>
@@ -5078,6 +5088,8 @@ Dodatne podrobnosti:
 <translation id="7754652526634166111">Iskalnik lahko kadar koli spremenite v Jatterovih nastavitvah.</translation>
 <translation id="7948902316925337630">Potrdite, da ste to res vi, da bo Jatter lahko vnesel podatke za plačilo.</translation>
 <translation id="7969585368843629592">Znova zaženi Jatter</translation>
+<translation id="8074474342995339008">Skrbnik lahko na daljavo spreminja vaš profil in brskalnik, analizira podatke o brskalniku prek poročanja in izvaja druga potrebna opravila. Dejavnost v tej napravi morda tudi upravljajo zunaj Chroma.  <ph name="BEGIN_LINK" />Več o tem<ph name="END_LINK" /></translation>
+<translation id="8213907876468616787">Če želite uporabljati lokacijo, omogočite Chromu dostop tukaj: <ph name="LINK" />.</translation>
 <translation id="8230770143715446593">Samodejno izpolnjevanje kod za preverjanje, ki jih spletna mesta uporabljajo za izboljšanje vaše varnosti. Jatter lahko te kode pridobi iz vašega Gmaila. <ph name="BEGIN_LINK" />Preberite več o tej funkciji<ph name="LINK_END" /></translation>
 <translation id="8248936382635214118">Preberite več o tem, kako Jatter ščiti gesla</translation>
 <translation id="8316078631880294236">Napadalci vas lahko na spletnem mestu, ki ste ga poskušali obiskati, zavedejo, da namestite škodljivo programsko opremo, ki vpliva na vaš način brskanja – na primer tako, da spremenijo vašo domačo stran ali vam na spletnih mestih, ki jih obiščete, prikazujejo dodatne oglase. Jatter močno priporoča, da se vrnete na varno, da se izognete škodi. <ph name="BEGIN_LEARN_MORE_LINK" />Več o tem opozorilu<ph name="END_LEARN_MORE_LINK" /></translation>
@@ -5091,5 +5103,6 @@ Dodatne podrobnosti:
 <translation id="8968256367973228581">Brskalnik Jatter poskuša izpolniti vaše geslo v aplikaciji <ph name="APP_NAME" />.</translation>
 <translation id="904939888875150363">Jatter lahko samodejno izpolni zahtevna polja, ki jih standardno samodejno izpolnjevanje morda ne zazna</translation>
 <translation id="9049984464389805148">Vaš iskalnik v Jatteru</translation>
+<translation id="9205376117249646117">Ta pravilnik lahko onemogočite v <ph name="BEGIN_LINK" />nastavitvah sinhronizacije za Jatter<ph name="END_LINK" />.</translation>
 <!-- JATTER END -->
 </translationbundle>

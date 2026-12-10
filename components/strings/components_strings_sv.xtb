@@ -4991,6 +4991,7 @@ Mer information:
 <translation id="1145151315518622388">Din sökmotor i Jatter</translation>
 <translation id="1334357516811420510">Jatter förstår formulär bättre och kan autofylla dem snabbare</translation>
 <translation id="1373920417972778491">Om du vill använda Lösenordshantering med en macOS-nyckelring ska du starta om Jatter och tillåta åtkomst till nyckelringen. Flikarna öppnas igen när du har startat om enheten.</translation>
+<translation id="1426752354383295064">Ge Jatter åtkomst i <ph name="LINK" /> om du vill använda kameran.</translation>
 <translation id="1431664605040449917">Den här adressen har sparats i Jatter. Om du vill använda den i olika produkter från Google sparar du den i Google-kontot, <ph name="ACCOUNT" />.</translation>
 <translation id="1443640414502255716">&lt;h4&gt;Steg 1: Logga in på portalen&lt;/h4&gt;
     &lt;p&gt;När du använder wifi-nätverk på exempelvis kaféer eller flygplatser behöver du logga in. Inloggningssidan visas om du försöker öppna en sida som använder &lt;code&gt;http://&lt;/code&gt;.&lt;/p&gt;
@@ -5031,15 +5032,22 @@ Mer information:
 <translation id="3127536536218818871">Du rekommenderas att återställa lösenordet om du har återanvänt det på andra webbplatser.</translation>
 <translation id="3155505299131480085"><ph name="BEGIN_ENHANCED_PROTECTION_LINK" />Aktivera utökat skydd<ph name="END_ENHANCED_PROTECTION_LINK" /> för att få Chromes högsta säkerhet</translation>
 <translation id="3353523650271374382">Administratören kan göra ändringar i din profil och webbläsare på distans, analysera information om webbläsaren genom rapportering och utföra andra nödvändiga uppgifter. Aktivitet på den här enheten kan även hanteras utanför Jatter. <ph name="BEGIN_LINK" />Läs mer<ph name="END_LINK" /></translation>
+<translation id="347426686060844361">Jatter har upptäckt detaljer som är vanliga på webbplatser som är kopplade till nätfiske, skadlig kod eller bedrägerier. <ph name="BEGIN_LINK" />Läs mer<ph name="END_LINK" /></translation>
+<translation id="3481413446689413727">Ditt användarnamn på enheten och användarnamn i Jatter</translation>
 <translation id="3512067550150875106">Jatter-webbläsaren försöker visa lösenord</translation>
 <translation id="3527013153166094882">Du ansluter vanligtvis till webbplatser på ett säkert sätt, men den här gången kunde inte Jatter använda en säker anslutning. Det kan hända att en angripare försöker avlyssna eller ändra din nätverksanslutning. <ph name="BEGIN_LEARN_MORE_LINK" />Läs mer om den här varningen<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="3529920523510995297">Hjälp Jatter att bättre förstå och fylla i komplexa formulär genom att tillåta säker behandling av data på Googles servrar. Dina uppgifter förblir privata och ses inte av någon.</translation>
+<translation id="3628039101089093531">Jatter har förenklat sidan så att den ska bli lättare att läsa. Jatter hämtade den ursprungliga sidan via en säker anslutning.</translation>
 <translation id="3740876577924802859">Du kan fylla i formulär i Jatter snabbare med uppgifter från ditt Google-konto <ph name="USER_EMAIL" /></translation>
 <translation id="3787897650779523211">Jatter-webbläsaren vill verifiera din identitet innan du ändrar inställningarna</translation>
+<translation id="3795973719572478026">Jatter har förenklat sidan så att den ska bli lättare att läsa. Jatter hämtade den ursprungliga sidan via en osäker anslutning.</translation>
 <translation id="3800797733779596510">{NUM_SOURCES,plural, =1{Jatter slutar föreslå den här informationen. Den ursprungliga källan raderas inte.}other{Jatter slutar föreslå den här informationen. De ursprungliga källorna raderas inte.}}</translation>
+<translation id="3863745586492209200">Administratören kan ändra webbläsarinställningarna på distans. Aktivitet på den här enheten kan hanteras även utanför Jatter.</translation>
 <translation id="3874493190967429398">Jatter kan nu identifiera och fylla i fler formulär med Smartare formulärförståelse. För att göra detta kan sidinnehåll och webbadresser behandlas i ett privat utrymme i molnet. Du hanterar detta i inställningarna.</translation>
 <translation id="4091544193092060590">Jatter försöker redigera betalningsmetoder.</translation>
+<translation id="4127019977473977051">När tillägg läggs till i Jatter skickas relevant data om dessa tillägg till tredje part för analys och kan vara synlig för administratören. Datan omfattar information om tilläggen, till exempel namn, installationstid, installationskälla samt aktivitet som är kopplad till dessa tillägg (till exempel att byta flikar, kontakta webbplatser eller komma åt cookies). Denna data samlas in för tillägg som har installerats från Jatter Web Store och tillägg som inte har installerats från butiken.</translation>
 <translation id="4313968926721262748">Vill du ta bort hemadressen från Autofyll i Jatter?</translation>
+<translation id="4492021768073793831">Ge Jatter åtkomst i <ph name="LINK" /> om du vill använda urklipp.</translation>
 <translation id="4549138705794736325">Vill du ta bort den här informationen från Autofyll i Jatter?</translation>
 <translation id="4578429788436338836">Följande sparas <ph name="BEGIN_EMPHASIS" />inte<ph name="END_EMPHASIS" /> i Jatter:
         <ph name="BEGIN_LIST" />
@@ -5047,6 +5055,7 @@ Mer information:
           <ph name="LIST_ITEM" />Cookies och webbplatsdata
           <ph name="LIST_ITEM" />Uppgifter som anges i formulär
         <ph name="END_LIST" /></translation>
+<translation id="4643099797653936403">När säkerhetshändelser flaggas av Jatter skickas relevant data om händelserna till administratören. Exempel på sådan data är webbadresser och titlar på sidor du besöker i Jatter, webbadresser till sidor du har kopierat data från, filnamn eller metadata, IP-adresser, webbläsar- eller flikkrascher och användarnamnet du loggar in med i webbaserade appar, på dina enheter och i Jatter.</translation>
 <translation id="4740686722055949049">Den här webbläsaren hanteras inte av ett företag eller en organisation. Aktiviteter på den här enheten kan hanteras utanför Jatter. <ph name="BEGIN_LINK" />Läs mer<ph name="END_LINK" /></translation>
 <translation id="4751608560480460047">Serverns identitet som <ph name="DOMAIN" /> gick inte att styrka eftersom den använder ett säkerhetscertifikat som inte är betrott av Jatter eller din systemkonfiguration för kryptering av webbtrafik. Det kan bero på att servern är felkonfigurerad eller att anslutningen har blivit kapad.</translation>
 <translation id="4854439747658464978">Läs mer om sökmotorn i Jatter</translation>
@@ -5081,6 +5090,7 @@ Mer information:
 <translation id="7112073964714279959">Jatter frågar om du vill spara den i <ph name="IDS_AUTOFILL_GOOGLE_WALLET_TITLE" /> nästa gång du använder den.</translation>
 <translation id="7227026625971485498">Jatter försöker aktivera Windows Hello för att fylla i lösenord.</translation>
 <translation id="7243440609991803284">Angripare på webbplatsen som du försökte besöka kan installera skadlig mjukvara som stjäl eller raderar sådant som lösenord, foton, meddelanden eller kreditkortsnummer. Jatter rekommenderar starkt att du går tillbaka till säkra webbplatser. <ph name="BEGIN_LEARN_MORE_LINK" />Läs mer om den här varningen<ph name="END_LEARN_MORE_LINK" /></translation>
+<translation id="7276293499789137961">Ge Jatter åtkomst i <ph name="LINK" /> om du vill använda mikrofonen.</translation>
 <translation id="7278169518018955199">Hantera stamkundskort …</translation>
 <translation id="7315233583169649042">Du kan förlora tillgången till Google-kontot. Du rekommenderas att ändra lösenordet nu. Du blir uppmanad att logga in.</translation>
 <translation id="7343480903878203987">Dina Google Wallet-inställningar gäller information som har sparats från Jatter</translation>
@@ -5092,6 +5102,8 @@ Mer information:
 <translation id="7754652526634166111">Du kan när som helst ändra sökmotor i inställningarna för Jatter.</translation>
 <translation id="7948902316925337630">Verifiera din identitet så att Jatter kan fylla i dina betalningsuppgifter.</translation>
 <translation id="7969585368843629592">Starta om Jatter</translation>
+<translation id="8074474342995339008">Administratören kan göra ändringar i din profil och webbläsare på distans, analysera information om webbläsaren genom rapportering och utföra andra nödvändiga uppgifter. Aktivitet på den här enheten kan även hanteras utanför Jatter.  <ph name="BEGIN_LINK" />Läs mer<ph name="END_LINK" /></translation>
+<translation id="8213907876468616787">Ge Jatter åtkomst i <ph name="LINK" /> om du vill använda platsen</translation>
 <translation id="8230770143715446593">Autofyll verifieringskoder som webbplatser använder för att skydda dig. Jatter kan hämta dessa koder från din Gmail. <ph name="BEGIN_LINK" />Läs mer om den här funktionen.<ph name="LINK_END" /></translation>
 <translation id="8248936382635214118">Läs mer om hur dina lösenord skyddas i Jatter</translation>
 <translation id="8316078631880294236">Angripare på webbplatsen som du försökte besöka kan lura dig att installera skadlig mjukvara som påverkar hur du surfar, till exempel genom att ändra din startsida eller visa extra annonser på webbplatser som du besöker. Jatter rekommenderar starkt att du går tillbaka till säkra webbplatser för att undvika skada. <ph name="BEGIN_LEARN_MORE_LINK" />Läs mer om den här varningen<ph name="END_LEARN_MORE_LINK" /></translation>
@@ -5106,5 +5118,6 @@ Mer information:
 <translation id="904939888875150363">Jatter kan fylla i svåra fält som standardautofyll kanske missar</translation>
 <translation id="9049984464389805148">Din sökmotor i Jatter</translation>
 <translation id="9190350278980976217">Fråga Gemini i Jatter i stället</translation>
+<translation id="9205376117249646117">Du kan välja bort denna princip i <ph name="BEGIN_LINK" />inställningarna för Jatter Sync<ph name="END_LINK" />.</translation>
 <!-- JATTER END -->
 </translationbundle>

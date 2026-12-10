@@ -4983,6 +4983,7 @@ Další podrobnosti:
 <translation id="1099483944941400651">Jatter se pokouší zapnout Windows Hello pro vyplňování hesel.</translation>
 <translation id="1145151315518622388">Váš vyhledávač v prohlížeči Jatter</translation>
 <translation id="1334357516811420510">Jatter lépe rozumí formulářům a může je automaticky vyplňovat rychleji</translation>
+<translation id="1426752354383295064">Pokud chcete používat kameru, udělte Chromu přístup v <ph name="LINK" />.</translation>
 <translation id="1443640414502255716">&lt;h4&gt;Krok 1: Přihlaste se do portálu&lt;/h4&gt;
     &lt;p&gt;Wi-Fi sítě v místech, jako jsou kavárny nebo letiště, vyžadují přihlášení. Chcete-li zobrazit přihlašovací stránku, přejděte na stránku, která používá schéma &lt;code&gt;http://&lt;/code&gt;.&lt;/p&gt;
     &lt;ol&gt;
@@ -5020,18 +5021,26 @@ Další podrobnosti:
 <translation id="3127536536218818871">Pokud jste heslo použili na jiném webu, doporučujeme vám ho resetovat.</translation>
 <translation id="3155505299131480085"><ph name="BEGIN_ENHANCED_PROTECTION_LINK" />Zapněte rozšířenou ochranu<ph name="END_ENHANCED_PROTECTION_LINK" /> a získejte nejvyšší úroveň zabezpečení Chromu</translation>
 <translation id="3353523650271374382">Administrátor může vzdálené měnit nastavení profilu a prohlížeče, analyzovat informace o prohlížeči prostřednictvím přehledů a provádět další nezbytné úkoly. Aktivita na tomto zařízení může být spravována také mimo Jatter. <ph name="BEGIN_LINK" />Další informace<ph name="END_LINK" /></translation>
+<translation id="347426686060844361">Jatter zjistil podrobnosti, které jsou běžné na webech spojených s phishingem, malwarem nebo podvody. <ph name="BEGIN_LINK" />Další informace<ph name="END_LINK" /></translation>
+<translation id="3481413446689413727">Vaše uživatelské jméno na zařízení a v Chromu</translation>
 <translation id="3512067550150875106">Prohlížeč Jatter se pokouší zobrazit hesla</translation>
 <translation id="3527013153166094882">K webům se obvykle připojujete zabezpečeně, ale tentokrát Jatter zabezpečené připojení použít nemohl. Je možné, že se nějaký útočník pokouší sledovat nebo upravovat vaše připojení k síti. <ph name="BEGIN_LEARN_MORE_LINK" />Další informace o tomto upozornění<ph name="END_LEARN_MORE_LINK" /></translation>
+<translation id="3628039101089093531">Jatter tuto stránku zjednodušil, aby se snadněji četla. Původní stránku Jatter načetl přes zabezpečené připojení.</translation>
 <translation id="3787897650779523211">Prohlížeč Jatter chce před změnou nastavení ověřit, zda akci provádíte vy</translation>
+<translation id="3795973719572478026">Jatter tuto stránku zjednodušil, aby se snadněji četla. Původní stránku Jatter načetl přes nezabezpečené připojení.</translation>
 <translation id="3800797733779596510">{NUM_SOURCES,plural, =1{Jatter tyto informace přestane navrhovat. Původní zdroj se nesmaže.}few{Jatter tyto informace přestane navrhovat. Původní zdroje se nesmažou.}many{Jatter tyto informace přestane navrhovat. Původní zdroje se nesmažou.}other{Jatter tyto informace přestane navrhovat. Původní zdroje se nesmažou.}}</translation>
+<translation id="3863745586492209200">Administrátor může nastavení prohlížeče vzdáleně změnit. Aktivita na tomto zařízení může být spravována také mimo Jatter.</translation>
 <translation id="3874493190967429398">Jatter teď díky chytřejšímu vyplňování formulářů dokáže rozpoznat a vyplnit ještě více formulářů. Aby to bylo možné, můžou se obsah stránek a adresy URL zpracovávat v soukromém prostoru v cloudu. Tuto funkci můžete spravovat v nastavení.</translation>
 <translation id="4091544193092060590">Jatter se pokouší upravit platební metody.</translation>
+<translation id="4127019977473977051">Když jsou do Chromu přidána rozšíření, odesílají se o nich relevantní data třetím stranám k analýze a tato data může vidět také váš administrátor. Tato data zahrnují informace o rozšířeních, jako jsou název, čas instalace a zdroj instalace, a také s nimi spojené aktivity (jako je změna karet, kontaktování webů nebo přístup k souborům cookie). Tato data se shromažďují pro rozšíření nainstalovaná z Internetového obchodu Jatter i pro rozšíření nainstalovaná odjinud.</translation>
+<translation id="4492021768073793831">Pokud chcete používat schránku, udělte Chromu přístup v <ph name="LINK" />.</translation>
 <translation id="4578429788436338836">Jatter <ph name="BEGIN_EMPHASIS" />nebude ukládat<ph name="END_EMPHASIS" />:
           <ph name="BEGIN_LIST" />
             <ph name="LIST_ITEM" />vaši historii prohlížení,
             <ph name="LIST_ITEM" />soubory cookie a data webů,
             <ph name="LIST_ITEM" />údaje zadané do formulářů.
           <ph name="END_LIST" /></translation>
+<translation id="4643099797653936403">Když Jatter nahlásí události týkající se zabezpečení, administrátorovi se odešlou relevantní data o událostech. Mohou zahrnovat adresy URL a názvy navštívených stránek, adresy URL stránek, ze kterých kopírujete data, názvy nebo metadata souborů, IP adresy, selhání prohlížeče či karet a uživatelské jméno, kterým se přihlašuje do webových aplikací, k zařízení a do Chromu.</translation>
 <translation id="4740686722055949049">Tento prohlížeč není spravován administrátorem ani jinou organizací. Aktivita na tomto zařízení může být spravována mimo Jatter. <ph name="BEGIN_LINK" />Další informace<ph name="END_LINK" /></translation>
 <translation id="4751608560480460047">Tento server nemohl prokázat, že patří do domény <ph name="DOMAIN" />, protože používá bezpečnostní certifikát, kterému Jatter ani konfigurace vašeho systému pro šifrování webového provozu nedůvěřují. Může to být způsobeno nesprávnou konfigurací nebo tím, že vaše připojení zachytává útočník.</translation>
 <translation id="4854439747658464978">Další informace o vyhledávači v prohlížeči Jatter</translation>
@@ -5061,6 +5070,7 @@ Další podrobnosti:
 <translation id="7112073964714279959">Při příštím použití vám Jatter nabídne uložení do služby <ph name="IDS_AUTOFILL_GOOGLE_WALLET_TITLE" />.</translation>
 <translation id="7227026625971485498">Jatter se pokouší zapnout Windows Hello pro vyplňování hesel.</translation>
 <translation id="7243440609991803284">Útočníci na webu, který jste se pokusili navštívit, by mohli nainstalovat škodlivý software k odcizení nebo vymazání věcí, jako jsou vaše hesla, fotky, zprávy nebo čísla kreditních karet. Jatter důrazně doporučuje vrátit se do bezpečí. <ph name="BEGIN_LEARN_MORE_LINK" />Další informace o tomto upozornění<ph name="END_LEARN_MORE_LINK" /></translation>
+<translation id="7276293499789137961">Pokud chcete používat mikrofon, udělte Chromu přístup v <ph name="LINK" />.</translation>
 <translation id="7278169518018955199">Spravovat věrnostní karty…</translation>
 <translation id="7315233583169649042">Mohli byste ztratit přístup k účtu Google. Jatter doporučuje okamžitě změnit heslo. Budete vyzváni k přihlášení.</translation>
 <translation id="7413403943200348112">Spravovat platební metody...</translation>
@@ -5071,6 +5081,8 @@ Další podrobnosti:
 <translation id="7754652526634166111">Svůj vyhledávač můžete v nastavení prohlížeče Jatter kdykoliv změnit.</translation>
 <translation id="7948902316925337630">Ověřte svou totožnost, aby prohlížeč Jatter mohl vyplnit vaše platební údaje.</translation>
 <translation id="7969585368843629592">Znovu spustit Jatter</translation>
+<translation id="8074474342995339008">Administrátor může vzdálené měnit nastavení profilu a prohlížeče, analyzovat informace o prohlížeči prostřednictvím přehledů a provádět další nezbytné úkoly. Aktivita na tomto zařízení může být spravována také mimo Jatter.  <ph name="BEGIN_LINK" />Další informace<ph name="END_LINK" /></translation>
+<translation id="8213907876468616787">Pokud chcete používat polohu, udělte Chromu přístup v <ph name="LINK" />.</translation>
 <translation id="8230770143715446593">Automaticky vyplňovat ověřovací kódy, které weby používají k lepšímu zabezpečení. Jatter může tyhle kódy načítat z Gmailu. <ph name="BEGIN_LINK" />Další informace o této funkci<ph name="LINK_END" /></translation>
 <translation id="8248936382635214118">Jak Jatter chrání hesla</translation>
 <translation id="8316078631880294236">Útočníci na webu, který jste se pokusili navštívit, by vás mohli přimět k instalaci škodlivého softwaru, který ovlivňuje prostředí při procházení – například mění domovskou stránku nebo na navštívených webech zobrazuje další reklamy. Jatter vám důrazně doporučuje vrátit se do bezpečí, abyste předešli újmě. <ph name="BEGIN_LEARN_MORE_LINK" />Další informace o tomto upozornění<ph name="END_LEARN_MORE_LINK" /></translation>
@@ -5084,5 +5096,6 @@ Další podrobnosti:
 <translation id="8968256367973228581">Prohlížeč Jatter se pokouší vyplnit vaše heslo na webu <ph name="APP_NAME" />.</translation>
 <translation id="904939888875150363">Jatter dokáže automaticky vyplnit i obtížná pole, se kterými si standardní automatické vyplňování nemusí poradit</translation>
 <translation id="9049984464389805148">Váš vyhledávač v prohlížeči Jatter</translation>
+<translation id="9205376117249646117">S této zásady se v <ph name="BEGIN_LINK" />nastavení synchronizace Chromu<ph name="END_LINK" /> můžete odhlásit.</translation>
 <!-- JATTER END -->
 </translationbundle>

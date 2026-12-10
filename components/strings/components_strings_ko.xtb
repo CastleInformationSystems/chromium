@@ -4987,6 +4987,7 @@
 <translation id="1145151315518622388">Jatter의 검색엔진</translation>
 <translation id="1334357516811420510">Jatter이 양식을 더 잘 이해하고 더 빠르게 자동 완성할 수 있습니다.</translation>
 <translation id="1373920417972778491">비밀번호 관리자를 MacOS 키체인과 함께 사용하려면 Jatter을 다시 실행한 다음 키체인 액세스를 허용하세요. 탭을 다시 실행하면 탭이 다시 열립니다.</translation>
+<translation id="1426752354383295064">카메라를 사용하려면 <ph name="LINK" />에서 Chrome에 액세스 권한을 부여하세요.</translation>
 <translation id="1443640414502255716">&lt;h4&gt;1단계: 포털에 로그인하기&lt;/h4&gt;
     &lt;p&gt;카페, 공항 등의 장소에서 Wi-Fi 네트워크에 연결하려면 로그인해야 합니다. 로그인 페이지를 보려면 &lt;code&gt;http://&lt;/code&gt;를 사용하는 페이지로 이동하세요.&lt;/p&gt;
     &lt;ol&gt;
@@ -5020,12 +5021,19 @@
 <translation id="3127536536218818871">다른 사이트에서 비밀번호를 재사용했다면 비밀번호를 재설정하는 것이 좋습니다.</translation>
 <translation id="3155505299131480085"><ph name="BEGIN_ENHANCED_PROTECTION_LINK" />향상된 보호 모드를 사용 설정<ph name="END_ENHANCED_PROTECTION_LINK" />하여 Chrome의 가장 강력한 보안을 활용하세요.</translation>
 <translation id="3353523650271374382">관리자는 프로필과 브라우저를 원격으로 변경하고, 보고를 통해 브라우저에 대한 정보를 분석하고, 기타 필요한 작업을 수행할 수 있습니다. 이 기기의 활동은 Jatter 외부에서도 관리할 수 있습니다. <ph name="BEGIN_LINK" />자세히 알아보기<ph name="END_LINK" /></translation>
+<translation id="347426686060844361">Chrome에서 피싱, 멀웨어 또는 사기와 관련된 사이트에서 흔히 볼 수 있는 요소를 감지했습니다. <ph name="BEGIN_LINK" />자세히 알아보기<ph name="END_LINK" /></translation>
+<translation id="3481413446689413727">기기 사용자 이름 및 Jatter 사용자 이름</translation>
 <translation id="3512067550150875106">Jatter 브라우저에서 비밀번호를 표시하려고 합니다</translation>
 <translation id="3527013153166094882">일반적으로 사이트에 안전하게 연결되지만, 이번에는 Chrome에서 보안 연결을 사용할 수 없습니다. 공격자가 네트워크 연결을 도청하거나 수정하려고 시도하는 것일 수 있습니다. <ph name="BEGIN_LEARN_MORE_LINK" />이 경고에 대해 자세히 알아보기<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="3529920523510995297">Google 서버에서 데이터를 안전하게 처리하여 Jatter이 복잡한 양식을 더 잘 이해하고 작성할 수 있도록 지원합니다. 사용자 정보는 비공개로 유지되며 누구도 검토하지 않습니다.</translation>
+<translation id="3628039101089093531">Chrome에서 페이지를 읽기 쉽도록 간소화했습니다. Chrome에서 보안 연결을 통해 원본 페이지를 가져왔습니다.</translation>
 <translation id="3787897650779523211">Jatter 브라우저에서 설정을 변경하기 전에 본인 확인을 요청합니다.</translation>
+<translation id="3795973719572478026">Chrome에서 페이지를 읽기 쉽도록 간소화했습니다. Chrome에서 안전하지 않은 연결을 통해 원본 페이지를 가져왔습니다.</translation>
+<translation id="3863745586492209200">관리자가 원격으로 브라우저 설정을 변경할 수 있습니다. 이 기기의 활동은 Jatter 외부에서도 관리할 수 있습니다.</translation>
 <translation id="4091544193092060590">Jatter에서 결제 수단을 수정하려고 합니다.</translation>
+<translation id="4127019977473977051">Chrome에 확장 프로그램이 추가되면 확장 프로그램에 관한 관련 데이터가 분석을 위해 서드 파티로 전송되며, 관리자에게 표시될 수 있습니다. 이 데이터에는 이름, 설치 시간, 설치 소스와 같은 확장 프로그램 관련 정보와 탭 변경, 웹사이트 연결, 쿠키 액세스 등 확장 프로그램 관련 활동이 포함됩니다. Jatter 웹 스토어에서 설치한 확장 프로그램과 스토어 외부 확장 프로그램의 데이터가 수집됩니다.</translation>
 <translation id="4313968926721262748">Jatter 자동 완성에서 집 주소를 삭제하시겠습니까?</translation>
+<translation id="4492021768073793831">클립보드를 사용하려면 <ph name="LINK" />에서 Chrome에 액세스 권한을 부여하세요.</translation>
 <translation id="4549138705794736325">Jatter 자동 완성에서 이 정보를 삭제하시겠습니까?</translation>
 <translation id="4578429788436338836">Jatter에 <ph name="BEGIN_EMPHASIS" />저장되지 않는 항목<ph name="END_EMPHASIS" />:
           <ph name="BEGIN_LIST" />
@@ -5033,6 +5041,7 @@
             <ph name="LIST_ITEM" />쿠키 및 사이트 데이터
             <ph name="LIST_ITEM" />양식에 입력된 정보
           <ph name="END_LIST" /></translation>
+<translation id="4643099797653936403">Chrome에서 보안 관련 활동을 신고한 경우 활동에 관한 데이터가 관리자에게 전송됩니다. 여기에는 Chrome에서 방문한 페이지의 URL 및 제목, 데이터를 복사한 페이지의 URL, 파일 이름 또는 메타데이터, IP 주소, 브라우저 또는 탭 비정상 종료, 웹 기반 애플리케이션, 기기, Chrome에 로그인할 때 사용한 사용자 이름이 포함될 수 있습니다.</translation>
 <translation id="4740686722055949049">이 브라우저는 회사 또는 다른 조직에서 관리하지 않습니다. 이 기기의 활동은 Jatter 외부에서도 관리할 수 있습니다. <ph name="BEGIN_LINK" />자세히 알아보기<ph name="END_LINK" /></translation>
 <translation id="4751608560480460047">이 서버가 Jatter이나 웹 트래픽 암호화를 위한 시스템 구성에서 신뢰하지 않는 보안 인증서를 사용하고 있기 때문에 <ph name="DOMAIN" />임을 입증할 수 없습니다. 설정이 잘못되었거나 공격자가 연결을 가로채고 있기 때문일 수 있습니다.</translation>
 <translation id="4854439747658464978">Jatter의 검색엔진에 관해 자세히 알아보기</translation>
@@ -5059,6 +5068,7 @@
 <translation id="6992398308387587571">애플리케이션으로 인해 Chrome이 안전하게 이 사이트에 접속할 수 없음</translation>
 <translation id="6998855880760840399">Google Pay에서 사용하도록 저장하면 Jatter에서 구매 시 이 카드를 자동 완성합니다.</translation>
 <translation id="7243440609991803284">방문하려고 한 사이트의 공격자가 비밀번호, 사진, 메시지, 신용카드 번호 등을 도용하거나 삭제하는 유해한 소프트웨어를 설치할 수도 있습니다. Chrome에서는 안전한 위치로 돌아갈 것을 적극 권장합니다. <ph name="BEGIN_LEARN_MORE_LINK" />이 경고에 대해 자세히 알아보기<ph name="END_LEARN_MORE_LINK" /></translation>
+<translation id="7276293499789137961">마이크를 사용하려면 <ph name="LINK" />에서 Chrome에 액세스 권한을 부여하세요.</translation>
 <translation id="7278169518018955199">포인트 카드 관리…</translation>
 <translation id="7315233583169649042">Google 계정에 액세스하지 못할 수 있습니다. 따라서 지금 비밀번호를 변경하는 것이 좋습니다. 로그인하라는 메시지가 표시됩니다.</translation>
 <translation id="7413403943200348112">결제 수단 관리...</translation>
@@ -5069,6 +5079,8 @@
 <translation id="7754652526634166111">언제든지 Jatter 설정에서 검색엔진을 변경할 수 있습니다.</translation>
 <translation id="7948902316925337630">Jatter에서 결제 정보를 입력할 수 있도록 본인임을 인증하세요.</translation>
 <translation id="7969585368843629592">Jatter 다시 시작</translation>
+<translation id="8074474342995339008">관리자는 프로필과 브라우저를 원격으로 변경하고, 보고를 통해 브라우저에 대한 정보를 분석하고, 기타 필요한 작업을 수행할 수 있습니다. 이 기기의 활동은 Jatter 외부에서도 관리할 수 있습니다.  <ph name="BEGIN_LINK" />자세히 알아보기<ph name="END_LINK" /></translation>
+<translation id="8213907876468616787">위치를 사용하려면 <ph name="LINK" />에서 Chrome에 액세스 권한을 부여하세요.</translation>
 <translation id="8248936382635214118">Chrome에서 비밀번호를 보호하는 방법 알아보기</translation>
 <translation id="8316078631880294236">방문하려고 한 사이트의 공격자가 홈페이지를 변경하거나 방문하는 사이트에서 추가 광고를 표시하는 등 탐색 방식에 영향을 주는 유해한 소프트웨어를 설치하도록 유도할 수 있습니다. Chrome에서는 피해 방지를 위해 안전한 위치로 돌아갈 것을 적극 권장합니다. <ph name="BEGIN_LEARN_MORE_LINK" />이 경고에 대해 자세히 알아보기<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="8365366153638540219">일반적으로 사이트에 안전하게 연결되지만, 이번에는 Chrome에서 보안 연결을 사용할 수 없습니다. 공격자가 네트워크 연결을 도청하거나 수정하려고 시도하는 것일 수 있습니다. <ph name="LEARN_MORE" /></translation>
@@ -5081,5 +5093,6 @@
 <translation id="8968256367973228581">Jatter 브라우저가 <ph name="APP_NAME" />에서 비밀번호를 입력하려고 합니다.</translation>
 <translation id="904939888875150363">Jatter은 일반적인 자동 완성에서 놓치기 쉬운 복잡한 필드도 자동으로 완성해 줍니다</translation>
 <translation id="9049984464389805148">Jatter의 검색엔진</translation>
+<translation id="9205376117249646117"><ph name="BEGIN_LINK" />Jatter 동기화 설정<ph name="END_LINK" />에서 이 정책을 선택 해제할 수 있습니다.</translation>
 <!-- JATTER END -->
 </translationbundle>

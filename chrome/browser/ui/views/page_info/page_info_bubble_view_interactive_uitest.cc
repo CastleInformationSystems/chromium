@@ -702,7 +702,8 @@ IN_PROC_BROWSER_TEST_F(PageInfoBubbleViewInteractiveUiTest,
       CheckViewProperty(
           PermissionToggleRowView::kPermissionDisabledAtSystemLevelElementId,
           &views::StyledLabel::GetText,
-          u"To use your clipboard, give Chrome access in system settings."));
+          // Jatter: page_info_strings.grdp names Jatter (strings decision D8).
+          u"To use your clipboard, give Jatter access in system settings."));
 }
 #endif  // BUILDFLAG(IS_MAC)
 

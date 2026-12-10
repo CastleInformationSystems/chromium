@@ -4987,6 +4987,7 @@
 <translation id="1145151315518622388">你在 Jatter 中的搜尋引擎</translation>
 <translation id="1334357516811420510">Jatter 可以更準確地辨識表單，更快自動填入相關資訊</translation>
 <translation id="1373920417972778491">如要搭配 macOS 鑰匙圈使用密碼管理工具，請重新啟動 Jatter 並允許存取鑰匙圈。重新啟動之後，會重新開啟所有分頁。</translation>
+<translation id="1426752354383295064">如要使用攝影機，請前往<ph name="LINK" />授予 Jatter 存取權。</translation>
 <translation id="1431664605040449917">這個地址目前儲存在 Jatter 中。如要在各項 Google 產品中使用這項資訊，請儲存到你的 Google 帳戶 (<ph name="ACCOUNT" />)。</translation>
 <translation id="1443640414502255716">&lt;h4&gt;步驟 1：從入口網站登入&lt;/h4&gt;
     &lt;p&gt;咖啡館或機場等地點的 Wi-Fi 網路必須先登入才能使用。如要查看登入頁面，請造訪使用 &lt;code&gt;http://&lt;/code&gt; 的網頁。&lt;/p&gt;
@@ -5026,15 +5027,22 @@
 <translation id="3127536536218818871">如果你在其他網站上重複使用過你的密碼，Jatter 會建議你重設密碼。</translation>
 <translation id="3155505299131480085"><ph name="BEGIN_ENHANCED_PROTECTION_LINK" />開啟強化防護<ph name="END_ENHANCED_PROTECTION_LINK" />，即可享有 Jatter 最強大的安全防護機制</translation>
 <translation id="3353523650271374382">系統管理員可以從遠端變更你的設定檔和瀏覽器、透過報表分析瀏覽器相關資訊，以及執行其他必要工作。這部裝置上的活動也可透過 Jatter 以外的服務管理。<ph name="BEGIN_LINK" />瞭解詳情<ph name="END_LINK" /></translation>
+<translation id="347426686060844361">Jatter 偵測到此網站含有網路釣魚、惡意軟體或詐騙網站常見的特徵。<ph name="BEGIN_LINK" />瞭解詳情<ph name="END_LINK" /></translation>
+<translation id="3481413446689413727">你的裝置使用者名稱和 Jatter 使用者名稱</translation>
 <translation id="3512067550150875106">Jatter 瀏覽器正在嘗試顯示密碼</translation>
 <translation id="3527013153166094882">你通常可以經由安全連線前往網站，但 Jatter 目前無法使用安全連線。攻擊者可能會試圖竊聽或修改你的網路連線。<ph name="BEGIN_LEARN_MORE_LINK" />進一步瞭解這項警告<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="3529920523510995297">透過 Google 伺服器安全地處理資料，協助 Jatter 進一步辨識並填寫複雜表單。你的資訊不會對外公開，也不會交由人工審查。</translation>
+<translation id="3628039101089093531">Jatter 已簡化這個頁面，讓內容更易於閱讀。Jatter 透過安全連線擷取原始頁面。</translation>
 <translation id="3740876577924802859">使用 Jatter 時，可以用 Google 帳戶 (<ph name="USER_EMAIL" />) 中的資訊加快表單填寫速度</translation>
 <translation id="3787897650779523211">Jatter 瀏覽器需要先驗證你的身分，才能變更設定</translation>
+<translation id="3795973719572478026">Jatter 已簡化這個頁面，讓內容更易於閱讀。Jatter 透過不安全的連線擷取原始頁面。</translation>
 <translation id="3800797733779596510">{NUM_SOURCES,plural, =1{Jatter 將停止建議這項資訊，但不會刪除原始來源。}other{Jatter 將停止建議這項資訊，但不會刪除原始來源。}}</translation>
+<translation id="3863745586492209200">你的系統管理員可以遠端變更瀏覽器設定。這部裝置上的活動也可以透過 Jatter 以外的服務管理。</translation>
 <translation id="3874493190967429398">Jatter 現在具有「智慧型表單理解」功能，可以偵測更多表單及填寫相關內容。這項功能會透過雲端私人空間處理網頁內容與網址，你可以前往「設定」管理這項功能。</translation>
 <translation id="4091544193092060590">Jatter 正在嘗試編輯付款方式。</translation>
+<translation id="4127019977473977051">在 Jatter 中新增擴充功能時，系統會將擴充功能相關資料傳送給第三方進行分析，系統管理員也可能會看到這些資料。這類資料包括擴充功能相關資訊，例如名稱、安裝時間、安裝來源，以及與擴充功能相關的活動 (例如變更分頁、聯絡網站或存取 Cookie)。無論擴充功能是否透過 Jatter 線上應用程式商店安裝，系統都會收集上述資料。</translation>
 <translation id="4313968926721262748">要從 Jatter 自動填入內容移除住家地址嗎？</translation>
+<translation id="4492021768073793831">如要使用剪貼簿，請前往<ph name="LINK" />授予 Jatter 存取權。</translation>
 <translation id="4549138705794736325">要從 Jatter 自動填入功能中移除這項資訊嗎？</translation>
 <translation id="4578429788436338836">Jatter <ph name="BEGIN_EMPHASIS" />不會儲存<ph name="END_EMPHASIS" />：
           <ph name="BEGIN_LIST" />
@@ -5042,6 +5050,7 @@
             <ph name="LIST_ITEM" />Cookie 和網站資料
             <ph name="LIST_ITEM" />在表單中輸入的資訊
           <ph name="END_LIST" /></translation>
+<translation id="4643099797653936403">Jatter 在標記安全性事件時，會將事件相關資料傳送給系統管理員，內容可能包括你在 Jatter 中造訪的網頁網址和標題、複製資料的來源網頁網址、檔案名稱或中繼資料、IP 位址、瀏覽器或分頁當機相關資料，以及用於登入網頁應用程式、裝置和 Jatter 的使用者名稱。</translation>
 <translation id="4740686722055949049">這個瀏覽器未受到任何公司或其他機構管理。這部裝置上的活動可透過 Jatter 以外的服務管理。<ph name="BEGIN_LINK" />瞭解詳情<ph name="END_LINK" /></translation>
 <translation id="4751608560480460047">這個伺服器的安全憑證未取得 Jatter 或系統網路流量加密設定的信任，因此無法證明其屬於「<ph name="DOMAIN" />」網域。這可能是因為設定錯誤，或是有攻擊者攔截連線。</translation>
 <translation id="4854439747658464978">進一步瞭解你在 Jatter 中的搜尋引擎</translation>
@@ -5076,6 +5085,7 @@
 <translation id="7112073964714279959">下次使用時，Jatter 會詢問你是否要儲存到 <ph name="IDS_AUTOFILL_GOOGLE_WALLET_TITLE" /></translation>
 <translation id="7227026625971485498">Jatter 正在嘗試開啟 Windows Hello，以便在填入密碼時進行驗證。</translation>
 <translation id="7243440609991803284">攻擊者可能在你嘗試前往的網站安裝有害軟體，藉此竊取或刪除密碼、相片、訊息或信用卡號碼等資料。Jatter 強烈建議你不要造訪這個網站。<ph name="BEGIN_LEARN_MORE_LINK" />進一步瞭解這項警告<ph name="END_LEARN_MORE_LINK" /></translation>
+<translation id="7276293499789137961">如要使用麥克風，請前往<ph name="LINK" />授予 Jatter 存取權。</translation>
 <translation id="7278169518018955199">管理會員卡...</translation>
 <translation id="7315233583169649042">為避免失去 Google 帳戶存取權，Jatter 建議你立即變更密碼。系統會要求你登入帳戶。</translation>
 <translation id="7343480903878203987">Google 錢包設定適用於從 Jatter 儲存的資訊</translation>
@@ -5087,6 +5097,8 @@
 <translation id="7754652526634166111">你隨時可以前往 Jatter 的設定頁面變更搜尋引擎。</translation>
 <translation id="7948902316925337630">先驗證你的身分，Jatter 才能填入付款資訊。</translation>
 <translation id="7969585368843629592">重新啟動 Jatter</translation>
+<translation id="8074474342995339008">系統管理員可以從遠端變更你的設定檔和瀏覽器、透過報表分析瀏覽器相關資訊，以及執行其他必要工作。這部裝置上的活動也可以透過 Jatter 以外的服務管理。<ph name="BEGIN_LINK" />瞭解詳情<ph name="END_LINK" /></translation>
+<translation id="8213907876468616787">如要使用位置資訊，請前往<ph name="LINK" />授予 Jatter 存取權。</translation>
 <translation id="8230770143715446593">自動填入驗證碼，供網站用來提升安全性。Jatter 可從 Gmail 取得這些驗證碼。<ph name="BEGIN_LINK" />進一步瞭解這項功能<ph name="LINK_END" /></translation>
 <translation id="8248936382635214118">進一步瞭解 Jatter 如何保護密碼</translation>
 <translation id="8316078631880294236">你嘗試前往的網站可能有攻擊者，會誘騙你安裝有害軟體，影響你的瀏覽方式，例如變更首頁，或在你造訪的網站上顯示額外廣告。Jatter 強烈建議你不要造訪這個網站，避免遭到攻擊。<ph name="BEGIN_LEARN_MORE_LINK" />進一步瞭解這項警告<ph name="END_LEARN_MORE_LINK" /></translation>
@@ -5101,5 +5113,6 @@
 <translation id="904939888875150363">一般自動填入功能容易漏掉的難填欄位，Jatter 能自動填好</translation>
 <translation id="9049984464389805148">你在 Jatter 中的搜尋引擎</translation>
 <translation id="9190350278980976217">不妨問問 Jatter 內建 Gemini</translation>
+<translation id="9205376117249646117">你可以前往 <ph name="BEGIN_LINK" />Jatter 同步設定<ph name="END_LINK" />停用這項政策。</translation>
 <!-- JATTER END -->
 </translationbundle>

@@ -4990,6 +4990,7 @@ Ek ayrıntılar:
 <translation id="1145151315518622388">Jatter'daki arama motorunuz</translation>
 <translation id="1334357516811420510">Jatter, formları daha iyi anlar ve sizin için daha hızlı bir şekilde otomatik olarak doldurabilir.</translation>
 <translation id="1373920417972778491">Şifre Yöneticisi'ni macOS Anahtar Zinciri ile kullanmak için Jatter'u yeniden başlatıp Anahtar Zinciri'ne erişim izni verin. Jatter yeniden başlatıldıktan sonra sekmeleriniz tekrar açılır.</translation>
+<translation id="1426752354383295064">Kameranızı kullanması için Jatter'a <ph name="LINK" /> üzerinden erişim izni verin.</translation>
 <translation id="1431664605040449917">Bu adres şu anda Jatter'da kayıtlı. Adresi diğer Google ürünlerinde kullanmak için Google Hesabınıza (<ph name="ACCOUNT" />) kaydedin.</translation>
 <translation id="1443640414502255716">&lt;h4&gt;1. Adım: Portalda oturum açın&lt;/h4&gt;
     &lt;p&gt;Kafe veya havaalanı gibi yerlerdeki kablosuz ağlar sizden oturum açmanızı ister. Oturum açma sayfasını görmek için &lt;code&gt;http://&lt;/code&gt; kullanan bir sayfayı ziyaret edin.&lt;/p&gt;
@@ -5030,15 +5031,22 @@ Ek ayrıntılar:
 <translation id="3127536536218818871">Jatter, şifrenizi başka sitelerde kullandıysanız sıfırlamanızı önerir.</translation>
 <translation id="3155505299131480085">Jatter'un en yüksek güvenlik düzeyinden yararlanmak için <ph name="BEGIN_ENHANCED_PROTECTION_LINK" />gelişmiş korumayı açın<ph name="END_ENHANCED_PROTECTION_LINK" /></translation>
 <translation id="3353523650271374382">Yöneticiniz profilinizde ve tarayıcınızda uzaktan değişiklik yapabilir, raporlama aracılığıyla tarayıcı hakkındaki bilgileri analiz edebilir ve diğer gerekli görevleri yerine getirebilir. Bu cihazdaki etkinlikler Jatter dışında da yönetilebilir. <ph name="BEGIN_LINK" />Daha fazla bilgi<ph name="END_LINK" /></translation>
+<translation id="347426686060844361">Jatter, kimlik avı, kötü amaçlı yazılım veya dolandırıcılıkla ilişkili sitelerde yaygın olan ayrıntılar tespit etti. <ph name="BEGIN_LINK" />Daha fazla bilgi edinin<ph name="END_LINK" />.</translation>
+<translation id="3481413446689413727">Cihaz kullanıcı adınız ve Jatter kullanıcı adınız</translation>
 <translation id="3512067550150875106">Jatter tarayıcı, şifreleri göstermeye çalışıyor</translation>
 <translation id="3527013153166094882">Sitelere genelde güvenli bir şekilde bağlanıyorsunuz, ancak Jatter bu kez güvenli bir bağlantı kuramadı. Bir saldırgan, ağ bağlantınızı gizlice izlemeye veya değiştirmeye çalışıyor olabilir. <ph name="BEGIN_LEARN_MORE_LINK" />Bu uyarı hakkında daha fazla bilgi edinin<ph name="END_LEARN_MORE_LINK" />.</translation>
 <translation id="3529920523510995297">Google'ın sunucularındaki verileri güvenli bir şekilde işleyerek Jatter'un karmaşık formları daha iyi anlamasına ve doldurmasına yardımcı olun. Bilgileriniz gizli kalır ve kimse tarafından incelenmez.</translation>
+<translation id="3628039101089093531">Jatter, okumayı kolaylaştırmak için bu sayfayı basitleştirdi. Jatter, orijinal sayfayı güvenli bir bağlantı üzerinden aldı.</translation>
 <translation id="3740876577924802859">Google Hesabınızdaki (<ph name="USER_EMAIL" />) bilgiler, Jatter'daki formları daha hızlı doldurmanıza yardımcı olabilir</translation>
 <translation id="3787897650779523211">Jatter tarayıcı, ayarları değiştirmeden önce kimliğinizi doğrulamak istiyor</translation>
+<translation id="3795973719572478026">Jatter, okumayı kolaylaştırmak için bu sayfayı basitleştirdi. Jatter, orijinal sayfayı güvenli olmayan bir bağlantı üzerinden aldı.</translation>
 <translation id="3800797733779596510">{NUM_SOURCES,plural, =1{Jatter artık bu bilgiyi önermeyecek. Orijinal kaynağınız silinmez.}other{Jatter artık bu bilgiyi önermeyecek. Orijinal kaynaklarınız silinmez.}}</translation>
+<translation id="3863745586492209200">Yöneticiniz, tarayıcınızın kurulumunu uzaktan değiştirebilir. Bu cihazdaki etkinlikler Jatter dışında da yönetilebilir.</translation>
 <translation id="3874493190967429398">Jatter artık akıllı form anlama özelliğiyle daha fazla formu algılayıp doldurabilir. Bunun için sayfa içeriği ve URL'ler buluttaki özel bir alanda işlenebilir. Ayarlarda yönetin.</translation>
 <translation id="4091544193092060590">Jatter ödeme yöntemlerini düzenlemeye çalışıyor.</translation>
+<translation id="4127019977473977051">Jatter'a eklenen uzantılarla ilgili veriler analiz edilmek üzere üçüncü taraflara gönderilir ve yöneticiniz tarafından görülebilir. Ad, yükleme zamanı, yükleme kaynağı gibi uzantılarla ilgili bilgilerin yanı sıra uzantılarla ilişkili etkinlikler (ör. sekme değiştirme, web siteleriyle iletişime geçme veya çerezlere erişme) bu veriler arasında yer alır. Bu veriler hem Jatter Web Mağazası'ndan hem de mağaza dışından yüklenen uzantılar için toplanır.</translation>
 <translation id="4313968926721262748">Ev adresi, Jatter otomatik doldurma özelliğinden kaldırılsın mı?</translation>
+<translation id="4492021768073793831">Konumunuzu kullanması için Jatter'a <ph name="LINK" /> üzerinden erişim izni verin.</translation>
 <translation id="4549138705794736325">Bu bilgiler, Jatter otomatik doldurma özelliğinden kaldırılsın mı?</translation>
 <translation id="4578429788436338836">Jatter aşağıdaki bilgileri <ph name="BEGIN_EMPHASIS" />kaydetmez<ph name="END_EMPHASIS" />:
           <ph name="BEGIN_LIST" />
@@ -5046,6 +5054,7 @@ Ek ayrıntılar:
             <ph name="LIST_ITEM" />Çerezler ve site verileri
             <ph name="LIST_ITEM" />Formlara girilen bilgiler
           <ph name="END_LIST" /></translation>
+<translation id="4643099797653936403">Güvenlik işlemleri Jatter tarafından işaretlendiğinde bu işlemlerle ilgili veriler yöneticinize gönderilir. Bu veriler; Jatter'da ziyaret ettiğiniz sayfaların URL'si ve başlığı, veri kopyaladığınız sayfaların URL'si, dosya adları veya meta veriler, IP adresleri, tarayıcı ya da sekme kilitlenmelerinin yanı sıra web tabanlı uygulamalar, cihazınız ve Jatter'da oturum açmak için kullandığınız kullanıcı adını içerir.</translation>
 <translation id="4740686722055949049">Bu tarayıcı bir şirket veya başka bir kuruluş tarafından yönetilmemektedir. Bu cihazdaki etkinlikler Jatter dışında yönetilebilir. <ph name="BEGIN_LINK" />Daha fazla bilgi<ph name="END_LINK" /></translation>
 <translation id="4751608560480460047">Bu sunucu, web trafiği şifrelemesi için Jatter veya sistem yapılandırmanız tarafından güvenilmeyen bir güvenlik sertifikası kullandığından <ph name="DOMAIN" /> olduğunu kanıtlayamadı. Bu durum, yanlış yapılandırmadan veya bağlantınıza müdahale eden bir saldırgandan kaynaklanıyor olabilir.</translation>
 <translation id="4854439747658464978">Jatter'daki arama motorunuz hakkında daha fazla bilgi</translation>
@@ -5080,6 +5089,7 @@ Ek ayrıntılar:
 <translation id="7112073964714279959">Jatter, bir sonraki kullanımınızda bu bilgileri <ph name="IDS_AUTOFILL_GOOGLE_WALLET_TITLE" /> içine kaydetmeyi önerir.</translation>
 <translation id="7227026625971485498">Jatter, şifreleri doldurmak için Windows Hello'yu etkinleştirmeye çalışıyor.</translation>
 <translation id="7243440609991803284">Ziyaret etmeye çalıştığınız sitedeki saldırganlar; şifreleriniz, fotoğraflarınız, mesajlarınız veya kredi kartı numaralarınız gibi bilgileri çalan ya da silen zararlı yazılımlar yükleyebilir. Jatter, güvenli bir alana dönmenizi önemle tavsiye eder. <ph name="BEGIN_LEARN_MORE_LINK" />Bu uyarı hakkında daha fazla bilgi edinin<ph name="END_LEARN_MORE_LINK" />.</translation>
+<translation id="7276293499789137961">Mikrofonunuzu kullanması için Jatter'a <ph name="LINK" /> üzerinden erişim izni verin.</translation>
 <translation id="7278169518018955199">Bağlılık Kartlarını Yönet...</translation>
 <translation id="7315233583169649042">Google Hesabınıza erişimi kaybedebilirsiniz. Jatter, şifrenizi hemen değiştirmenizi önerir. Oturum açmanız istenecektir.</translation>
 <translation id="7343480903878203987">Google Cüzdan ayarlarınız, Jatter'dan kaydedilen bilgiler için geçerlidir</translation>
@@ -5091,6 +5101,8 @@ Ek ayrıntılar:
 <translation id="7754652526634166111">Arama motorunuzu istediğiniz zaman Jatter ayarlarından değiştirebilirsiniz.</translation>
 <translation id="7948902316925337630">Jatter'un ödeme bilgilerinizi doldurulması için kimliğinizi doğrulayın.</translation>
 <translation id="7969585368843629592">Jatter'u Yeniden Başlat</translation>
+<translation id="8074474342995339008">Yöneticiniz profilinizde ve tarayıcınızda uzaktan değişiklik yapabilir, raporlama aracılığıyla tarayıcı hakkındaki bilgileri analiz edebilir ve diğer gerekli görevleri yerine getirebilir. Bu cihazdaki etkinlikler Jatter dışında da yönetilebilir.  <ph name="BEGIN_LINK" />Daha fazla bilgi<ph name="END_LINK" /></translation>
+<translation id="8213907876468616787">Konumunuzu kullanması için Jatter'a <ph name="LINK" /> üzerinden erişim izni verin.</translation>
 <translation id="8230770143715446593">Sitelerin güvenliğinizi artırmak için kullandığı doğrulama kodlarını otomatik doldurur. Jatter, bu kodları Gmail'inizden alabilir. <ph name="BEGIN_LINK" />Bu özellik hakkında daha fazla bilgi edinin<ph name="LINK_END" />.</translation>
 <translation id="8248936382635214118">Jatter'un şifrelerinizi nasıl koruduğu hakkında bilgi edinin</translation>
 <translation id="8316078631880294236">Ziyaret etmeye çalıştığınız sitedeki saldırganlar, internette gezinme şeklinizi etkileyen (ör. ana sayfanızı değiştirme veya ziyaret ettiğiniz sitelerde eksta reklam gösterme) zararlı yazılımlar yüklemeniz için sizi kandırabilir. Jatter, zarar görmemek için güvenli bir alana dönmenizi önemle tavsiye eder. <ph name="BEGIN_LEARN_MORE_LINK" />Bu uyarı hakkında daha fazla bilgi edinin<ph name="END_LEARN_MORE_LINK" />.</translation>
@@ -5105,5 +5117,6 @@ Ek ayrıntılar:
 <translation id="904939888875150363">Jatter, standart otomatik doldurma özelliğinin atlayabileceği zor alanları otomatik olarak doldurabilir.</translation>
 <translation id="9049984464389805148">Jatter'daki Arama Motorunuz</translation>
 <translation id="9190350278980976217">Bunun yerine Jatter'da Gemini'a sorun</translation>
+<translation id="9205376117249646117">Bu politikayı <ph name="BEGIN_LINK" />Jatter Senkronizasyon ayarlarından<ph name="END_LINK" /> devre dışı bırakabilirsiniz.</translation>
 <!-- JATTER END -->
 </translationbundle>

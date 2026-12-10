@@ -4988,6 +4988,7 @@ Manylion ychwanegol:
 <translation id="1145151315518622388">Eich peiriant chwilio yw Jatter</translation>
 <translation id="1334357516811420510">Mae Jatter yn deall ffurflenni'n well a gall eu llenwi'n awtomatig yn gyflymach i chi</translation>
 <translation id="1373920417972778491">I ddefnyddio'r Rheolwr Cyfrineiriau gyda macOS Keychain, ail-lansiwch Jatter a chaniatewch fynediad Keychain. Bydd eich tabiau yn ailagor ar ôl ail-lansio.</translation>
+<translation id="1426752354383295064">I ddefnyddio'ch camera, rhowch fynediad i Jatter yn <ph name="LINK" />.</translation>
 <translation id="1431664605040449917">Mae'r cyfeiriad hwn wedi'i gadw i Jatter ar hyn o bryd. Er mwyn ei ddefnyddio ar draws cynhyrchion Google, cadwch ef yn eich Cyfrif Google, <ph name="ACCOUNT" />.</translation>
 <translation id="1443640414502255716">&lt;h4&gt;Cam 1: Mewngofnodwch i'r porth&lt;/h4&gt;
     &lt;p&gt;Mae angen i fewngofnodi i rwydweithiau Wi-Fi mewn lleoedd megis caffis neu feysydd awyr. I weld y dudalen mewngofnodi, ewch i dudalen sy'n defnyddio &lt;code&gt;http://&lt;/code&gt;.&lt;/p&gt;
@@ -5028,15 +5029,22 @@ Manylion ychwanegol:
 <translation id="3127536536218818871">Mae Jatter yn argymell ailosod eich cyfrinair os gwnaethoch ei ailddefnyddio ar wefannau eraill.</translation>
 <translation id="3155505299131480085"><ph name="BEGIN_ENHANCED_PROTECTION_LINK" />Troi gwell amddiffyniad ymlaen<ph name="END_ENHANCED_PROTECTION_LINK" /> i gael y lefel uchaf o ddiogelwch Jatter</translation>
 <translation id="3353523650271374382">Gall eich gweinyddwr wneud newidiadau i'ch proffil a'ch porwr o bell, dadansoddi gwybodaeth am y porwr trwy adrodd, a chyflawni tasgau angenrheidiol eraill. Gellir rheoli gweithgarwch ar y ddyfais hon y tu allan i Jatter hefyd. <ph name="BEGIN_LINK" />Dysgu rhagor<ph name="END_LINK" /></translation>
+<translation id="347426686060844361">Mae Jatter wedi canfod manylion sy'n gyffredin ar wefannau sy'n gysylltiedig â gwe-rwydo, drwgwedd neu sgamiau. <ph name="BEGIN_LINK" />Dysgu rhagor<ph name="END_LINK" /></translation>
+<translation id="3481413446689413727">Enw defnyddiwr eich dyfais ac enw defnyddiwr Jatter</translation>
 <translation id="3512067550150875106">Mae porwr Jatter yn ceisio dangos cyfrineiriau</translation>
 <translation id="3527013153166094882">Rydych chi fel arfer yn cysylltu â gwefannau yn ddiogel, ond ni allai Jatter ddefnyddio cysylltiad diogel y tro hwn. Mae'n bosib bod ymosodwr yn ceisio clustfeinio neu addasu eich cysylltiad rhwydwaith. <ph name="BEGIN_LEARN_MORE_LINK" />Dysgu rhagor am y rhybudd hwn<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="3529920523510995297">Helpwch Jatter i ddeall a llenwi ffurflenni cymhleth yn well trwy brosesu data'n ddiogel ar weinyddion Google. Mae eich gwybodaeth yn parhau i fod yn breifat ac nid yw'n cael ei hadolygu gan unrhyw un.</translation>
+<translation id="3628039101089093531">Mae Jatter wedi symleiddio'r dudalen hon i'w gwneud yn haws ei darllen. Adferodd Jatter y dudalen wreiddiol dros gysylltiad diogel.</translation>
 <translation id="3740876577924802859">Gall gwybodaeth o'ch Cyfrif Google <ph name="USER_EMAIL" /> eich helpu i lenwi ffurflenni'n gyflymach yn Jatter</translation>
 <translation id="3787897650779523211">Mae porwr Jatter eisiau cadarnhau mai chi sydd yno cyn i chi newid gosodiadau</translation>
+<translation id="3795973719572478026">Mae Jatter wedi symleiddio'r dudalen hon i'w gwneud yn haws ei darllen. Gwnaeth Jatter adfer y dudalen wreiddiol dros gysylltiad anniogel.</translation>
 <translation id="3800797733779596510">{NUM_SOURCES,plural, =1{Bydd Jatter yn stopio awgrymu'r wybodaeth hon. Ni fydd eich ffynhonnell wreiddiol yn cael ei dileu.}zero{Bydd Jatter yn stopio awgrymu'r wybodaeth hon. Ni fydd eich ffynonellau gwreiddiol yn cael eu dileu.}two{Bydd Jatter yn stopio awgrymu'r wybodaeth hon. Ni fydd eich ffynonellau gwreiddiol yn cael eu dileu.}few{Bydd Jatter yn stopio awgrymu'r wybodaeth hon. Ni fydd eich ffynonellau gwreiddiol yn cael eu dileu.}many{Bydd Jatter yn stopio awgrymu'r wybodaeth hon. Ni fydd eich ffynonellau gwreiddiol yn cael eu dileu.}other{Bydd Jatter yn stopio awgrymu'r wybodaeth hon. Ni fydd eich ffynonellau gwreiddiol yn cael eu dileu.}}</translation>
+<translation id="3863745586492209200">Gall eich gweinyddwr newid gosodiadau eich porwr o bell. Gellir rheoli gweithgarwch ar y ddyfais hon y tu allan i Jatter hefyd.</translation>
 <translation id="3874493190967429398">Gall Jatter bellach ganfod a llenwi rhagor o ffurflenni gyda gwell dealltwriaeth o ffurflenni. I wneud hyn, gellir prosesu cynnwys tudalennau a chyfeiriadau URL mewn man preifat yn y cwmwl. Rheoli yn y gosodiadau.</translation>
 <translation id="4091544193092060590">Mae Jatter yn ceisio golygu dulliau talu.</translation>
+<translation id="4127019977473977051">Pan ychwanegir estyniadau at Jatter, anfonir data perthnasol am yr estyniadau hyn at drydydd partïon i'w dadansoddi a gallant fod yn weladwy i'ch gweinyddwr. Mae'r data'n cynnwys gwybodaeth am yr estyniadau megis enw, amser gosod, ffynhonnell gosod yn ogystal â gweithgarwch sy'n gysylltiedig â'r estyniadau hyn (megis newid tabiau, cysylltu â gwefannau, neu gyrchu cwcis). Cesglir y data hyn ar gyfer estyniadau a osodwyd o Jatter Web Store yn ogystal ag estyniadau oddi ar y siop.</translation>
 <translation id="4313968926721262748">Tynnu cyfeiriad cartref o awtolenwi Jatter?</translation>
+<translation id="4492021768073793831">I ddefnyddio'ch clipfwrdd, rhowch fynediad i Jatter yn <ph name="LINK" />.</translation>
 <translation id="4549138705794736325">Tynnu'r wybodaeth hon o awtolenwi Jatter?</translation>
 <translation id="4578429788436338836"><ph name="BEGIN_EMPHASIS" />Ni fydd<ph name="END_EMPHASIS" /> Jatter yn cadw:
           <ph name="BEGIN_LIST" />
@@ -5044,6 +5052,7 @@ Manylion ychwanegol:
             <ph name="LIST_ITEM" />Cwcis a data gwefan
             <ph name="LIST_ITEM" />Gwybodaeth a roddir mewn ffurflenni
           <ph name="END_LIST" /></translation>
+<translation id="4643099797653936403">Pan fydd digwyddiadau diogelwch yn cael eu nodi gan Jatter, anfonir data perthnasol am y digwyddiadau at eich gweinyddwr. Gall hyn gynnwys cyfeiriadau URL a theitlau tudalennau rydych yn ymweld â nhw yn Jatter, cyfeiriadau URL tudalennau y gwnaethoch gopïo data ohonynt, enwau ffeiliau neu fetaddata, cyfeiriadau IP, chwalfeydd porwr neu dab a'r enw defnyddiwr rydych yn ei ddefnyddio i fewngofnodi i apiau ar-lein, i'ch dyfais ac i Jatter.</translation>
 <translation id="4740686722055949049">Nid yw'r porwr hwn yn cael ei reoli gan gwmni neu sefydliad arall. Gellir rheoli gweithgarwch ar y ddyfais hon y tu allan i Jatter. <ph name="BEGIN_LINK" />Dysgu rhagor<ph name="END_LINK" /></translation>
 <translation id="4751608560480460047">Ni allai'r gweinydd hwn brofi ei fod yn <ph name="DOMAIN" /> oherwydd ei fod yn defnyddio tystysgrif diogelwch nad yw Jatter na ffurfweddiad eich system yn ymddiried ynddi ar gyfer amgryptio traffig gwe. Gall hyn gael ei achosi gan gamffurfweddiad neu ymosodwr yn rhyng-gipio'ch cysylltiad.</translation>
 <translation id="4854439747658464978">Dysgu rhagor am eich peiriant chwilio yn Jatter</translation>
@@ -5078,6 +5087,7 @@ Manylion ychwanegol:
 <translation id="7112073964714279959">Bydd Jatter yn cynnig ei gadw i <ph name="IDS_AUTOFILL_GOOGLE_WALLET_TITLE" /> y tro nesaf y byddwch yn ei ddefnyddio.</translation>
 <translation id="7227026625971485498">Mae Jatter yn ceisio troi Windows Hello ymlaen ar gyfer llenwi cyfrineiriau.</translation>
 <translation id="7243440609991803284">Gallai ymosodwyr ar y wefan y gwnaethoch geisio ymweld â hi osod meddalwedd niweidiol sy'n dwyn neu'n dileu pethau megis eich cyfrineiriau, eich lluniau, eich negeseuon, neu'ch rhifau cardiau credyd. Mae Jatter yn argymell yn gryf i fynd yn ôl i ddiogelwch. <ph name="BEGIN_LEARN_MORE_LINK" />Dysgu rhagor am y rhybudd hwn<ph name="END_LEARN_MORE_LINK" /></translation>
+<translation id="7276293499789137961">I ddefnyddio'ch meicroffon, rhowch fynediad i Jatter yn <ph name="LINK" />.</translation>
 <translation id="7278169518018955199">Rheoli Cardiau Teyrngarwch...</translation>
 <translation id="7315233583169649042">Mae'n bosib y byddwch yn colli mynediad at eich Cyfrif Google. Mae Jatter yn argymell newid eich cyfrinair ar unwaith. Gofynnir i chi fewngofnodi.</translation>
 <translation id="7343480903878203987">Mae eich gosodiadau Google Wallet yn berthnasol i wybodaeth a gadwyd o Jatter</translation>
@@ -5089,6 +5099,8 @@ Manylion ychwanegol:
 <translation id="7754652526634166111">Gallwch newid eich peiriant chwilio ar unrhyw adeg yng ngosodiadau Jatter.</translation>
 <translation id="7948902316925337630">Cadarnhewch mai chi sydd yno fel y gall Jatter lenwi'ch gwybodaeth talu.</translation>
 <translation id="7969585368843629592">Ail-lansio Jatter</translation>
+<translation id="8074474342995339008">Gall eich gweinyddwr wneud newidiadau i'ch proffil a'ch porwr o bell, dadansoddi gwybodaeth am y porwr trwy adrodd, a chyflawni tasgau angenrheidiol eraill. Gellir rheoli gweithgarwch ar y ddyfais hon y tu allan i Jatter hefyd.  <ph name="BEGIN_LINK" />Dysgu rhagor<ph name="END_LINK" /></translation>
+<translation id="8213907876468616787">I ddefnyddio'ch lleoliad, rhowch fynediad i Jatter yn <ph name="LINK" />.</translation>
 <translation id="8230770143715446593">Awtolenwi codau dilysu y mae gwefannau'n eu defnyddio i wella'ch diogelwch. Gall Jatter gael y codau hyn o'ch Gmail. <ph name="BEGIN_LINK" />Dysgu rhagor am y nodwedd hon<ph name="LINK_END" /></translation>
 <translation id="8248936382635214118">Dysgu sut mae Jatter yn amddiffyn eich cyfrineiriau</translation>
 <translation id="8316078631880294236">Gallai ymosodwyr ar y wefan y gwnaethoch geisio ymweld â hi eich twyllo i osod meddalwedd niweidiol sy'n effeithio ar y ffordd rydych yn pori - er enghraifft, trwy newid eich tudalen hafan neu ddangos hysbysebion ychwanegol i chi ar wefannau rydych yn ymweld â nhw. Mae Jatter yn argymell yn gryf i fynd yn ôl i ddiogelwch er mwyn osgoi niwed. <ph name="BEGIN_LEARN_MORE_LINK" />Dysgu rhagor am y rhybudd hwn<ph name="END_LEARN_MORE_LINK" /></translation>
@@ -5103,5 +5115,6 @@ Manylion ychwanegol:
 <translation id="904939888875150363">Gall Jatter awtolenwi meysydd anodd y gallai awtolenwi safonol eu colli</translation>
 <translation id="9049984464389805148">Eich Peiriant Chwilio yw Jatter</translation>
 <translation id="9190350278980976217">Gofynnwch i Gemini yn Jatter yn lle hynny</translation>
+<translation id="9205376117249646117">Gallwch optio allan o'r polisi hwn yng <ph name="BEGIN_LINK" />ngosodiadau Jatter Sync<ph name="END_LINK" />.</translation>
 <!-- JATTER END -->
 </translationbundle>

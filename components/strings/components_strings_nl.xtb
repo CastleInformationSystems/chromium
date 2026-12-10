@@ -4982,6 +4982,7 @@ Aanvullende informatie:
 <translation id="1145151315518622388">Je zoekmachine in Jatter</translation>
 <translation id="1334357516811420510">Jatter begrijpt formulieren beter en kan ze sneller automatisch voor je invullen</translation>
 <translation id="1373920417972778491">Als je Wachtwoordmanager wilt gebruiken met macOS-sleutelhanger, herstart je Jatter en sta je sleutelhangertoegang toe. Je tabbladen worden opnieuw geopend na de herstart.</translation>
+<translation id="1426752354383295064">Geef Jatter toegang via <ph name="LINK" /> om je camera te gebruiken.</translation>
 <translation id="1431664605040449917">Dit adres is momenteel opgeslagen in Jatter. Als je het wilt gebruiken in andere Google-producten, sla je het op in je Google-account (<ph name="ACCOUNT" />).</translation>
 <translation id="1443640414502255716">&lt;h4&gt;Stap 1: Log in bij de portal&lt;/h4&gt;
     &lt;p&gt;Wifi-netwerken op openbare plekken zoals cafés en luchthavens vereisen dat je inlogt. Ga naar een pagina die &lt;code&gt;http://&lt;/code&gt; gebruikt om de inlogpagina te zien.&lt;/p&gt;
@@ -5022,15 +5023,22 @@ Aanvullende informatie:
 <translation id="3127536536218818871">Jatter raadt je aan je wachtwoord te resetten als je het voor andere sites hebt hergebruikt.</translation>
 <translation id="3155505299131480085"><ph name="BEGIN_ENHANCED_PROTECTION_LINK" />Zet Geoptimaliseerde beveiliging aan<ph name="END_ENHANCED_PROTECTION_LINK" /> om het hoogste beveiligingsniveau van Jatter te krijgen</translation>
 <translation id="3353523650271374382">Je beheerder kan op afstand wijzigingen aanbrengen in je profiel en browser, informatie over de browser analyseren via rapportage en andere nodige taken uitvoeren. Activiteit op dit apparaat kan ook buiten Jatter worden beheerd. <ph name="BEGIN_LINK" />Meer informatie<ph name="END_LINK" /></translation>
+<translation id="347426686060844361">Jatter heeft informatie gevonden die vaak voorkomt op sites die zijn gekoppeld aan phishing, malware of scams. <ph name="BEGIN_LINK" />Meer informatie<ph name="END_LINK" /></translation>
+<translation id="3481413446689413727">De gebruikersnaam van je apparaat en je Jatter-gebruikersnaam</translation>
 <translation id="3512067550150875106">De Jatter-browser probeert wachtwoorden te tonen</translation>
 <translation id="3527013153166094882">Meestal maak je veilig verbinding met sites, maar Jatter kan op dit moment geen beveiligde verbinding gebruiken. Een aanvaller probeert je netwerkverbinding af te luisteren of aan te passen. <ph name="BEGIN_LEARN_MORE_LINK" />Meer informatie over deze waarschuwing<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="3529920523510995297">Help Jatter complexe formulieren beter te begrijpen en in te vullen door gegevens beveiligd te verwerken op de servers van Google. Je informatie blijft privé en wordt door niemand beoordeeld.</translation>
+<translation id="3628039101089093531">Jatter heeft deze pagina vereenvoudigd om deze beter leesbaar te maken. Jatter heeft de originele pagina opgehaald via een beveiligde verbinding.</translation>
 <translation id="3740876577924802859">Met informatie uit je Google-account <ph name="USER_EMAIL" /> kun je formulieren sneller invullen in Jatter</translation>
 <translation id="3787897650779523211">De Jatter-browser wil verifiëren dat jij het bent voordat je instellingen wijzigt</translation>
+<translation id="3795973719572478026">Jatter heeft deze pagina vereenvoudigd om deze beter leesbaar te maken. Jatter heeft de originele pagina opgehaald via een niet-beveiligde verbinding.</translation>
 <translation id="3800797733779596510">{NUM_SOURCES,plural, =1{Jatter stelt deze informatie niet meer voor. Je oorspronkelijke bron wordt niet verwijderd.}other{Jatter stelt deze informatie niet meer voor. Je oorspronkelijke bronnen worden niet verwijderd.}}</translation>
+<translation id="3863745586492209200">Je beheerder kan je browserinstellingen op afstand wijzigen. Activiteit op dit apparaat kan ook buiten Jatter worden beheerd.</translation>
 <translation id="3874493190967429398">Jatter kan nu meer formulieren herkennen en invullen met Slimmer formulieren invullen. Hiervoor kunnen paginacontent en URL's worden verwerkt in een privégedeelte in de cloud. Je beheert dit in de instellingen.</translation>
 <translation id="4091544193092060590">Jatter probeert betaalmethoden te bewerken.</translation>
+<translation id="4127019977473977051">Als er extensies aan Jatter worden toegevoegd, worden relevante gegevens over deze extensies naar derden gestuurd voor analyse en zijn ze mogelijk zichtbaar voor je beheerder. De gegevens bevatten informatie over de extensies, zoals de naam, installatietijd en installatiebron, en activiteit die is gekoppeld aan deze extensies (zoals tabbladen wijzigen, contact opnemen met websites of toegang krijgen tot cookies). Deze gegevens worden verzameld voor extensies die zijn geïnstalleerd via de Jatter Web Store en voor extensies die niet via de Jatter Web Store zijn geïnstalleerd.</translation>
 <translation id="4313968926721262748">Woonadres verwijderen uit automatisch invullen in Jatter?</translation>
+<translation id="4492021768073793831">Geef Jatter toegang via <ph name="LINK" /> om je klembord te gebruiken.</translation>
 <translation id="4549138705794736325">Deze informatie verwijderen uit automatisch invullen in Jatter?</translation>
 <translation id="4578429788436338836">De volgende gegevens worden <ph name="BEGIN_EMPHASIS" />niet opgeslagen<ph name="END_EMPHASIS" /> in Jatter:
 <ph name="BEGIN_LIST" />
@@ -5038,6 +5046,7 @@ Aanvullende informatie:
 <ph name="LIST_ITEM" />Cookies en sitegegevens
 <ph name="LIST_ITEM" />Informatie die je in formulieren hebt ingevoerd
 <ph name="END_LIST" /></translation>
+<translation id="4643099797653936403">Als Jatter beveiligingsgebeurtenissen markeert, worden relevante gegevens over de gebeurtenissen naar je beheerder gestuurd. Dit kunnen URL's en titels zijn van pagina's die je bezoekt in Jatter, URL's van pagina's waarvan je gegevens hebt gekopieerd, bestandsnamen of metadata, IP-adressen, browser- of tabbladcrashes en de gebruikersnaam die je gebruikt om in te loggen bij webgebaseerde apps, je apparaat en Jatter.</translation>
 <translation id="4740686722055949049">Deze browser wordt niet beheerd door een bedrijf of andere organisatie. Activiteit op dit apparaat kan buiten Jatter worden beheerd. <ph name="BEGIN_LINK" />Meer informatie<ph name="END_LINK" /></translation>
 <translation id="4751608560480460047">Deze server kan niet bewijzen dat dit <ph name="DOMAIN" /> is, omdat de server een beveiligingscertificaat gebruikt dat niet wordt vertrouwd door Jatter of je systeemconfiguratie voor versleuteling van webverkeer. Dit kan worden veroorzaakt door een verkeerde configuratie of een aanvaller die je verbinding onderschept.</translation>
 <translation id="4854439747658464978">Meer informatie over je zoekmachine in Jatter</translation>
@@ -5072,6 +5081,7 @@ Aanvullende informatie:
 <translation id="7112073964714279959">Jatter biedt je aan de informatie op te slaan in <ph name="IDS_AUTOFILL_GOOGLE_WALLET_TITLE" /> als je het de volgende keer gebruikt.</translation>
 <translation id="7227026625971485498">Jatter probeert Windows Hello aan te zetten voor het invullen van wachtwoorden.</translation>
 <translation id="7243440609991803284">Aanvallers op de site die je probeerde te bezoeken, kunnen schadelijke software installeren waarmee items zoals je wachtwoorden, foto's, berichten of creditcardnummers kunnen worden gestolen of verwijderd. Jatter raadt je sterk aan terug te gaan naar een beveiligde website. <ph name="BEGIN_LEARN_MORE_LINK" />Meer informatie over deze waarschuwing<ph name="END_LEARN_MORE_LINK" /></translation>
+<translation id="7276293499789137961">Als je je microfoon wilt gebruiken, geef je Jatter toegang via <ph name="LINK" />.</translation>
 <translation id="7278169518018955199">Klantenkaarten beheren...</translation>
 <translation id="7315233583169649042">Je kunt de toegang tot je Google-account kwijtraken. Jatter raadt je aan je wachtwoord nu te wijzigen. Je wordt gevraagd in te loggen op je account.</translation>
 <translation id="7343480903878203987">Je Google Wallet-instellingen zijn van toepassing op informatie die is opgeslagen vanuit Jatter</translation>
@@ -5083,6 +5093,8 @@ Aanvullende informatie:
 <translation id="7754652526634166111">Je kunt je zoekmachine op elk moment wijzigen via de instellingen van Jatter.</translation>
 <translation id="7948902316925337630">Laat verifiëren dat jij het bent zodat Jatter je betalingsgegevens kan invullen.</translation>
 <translation id="7969585368843629592">Jatter opnieuw starten</translation>
+<translation id="8074474342995339008">Je beheerder kan op afstand wijzigingen aanbrengen in je profiel en browser, informatie over de browser analyseren via rapportage en andere nodige taken uitvoeren. Activiteit op dit apparaat kan ook buiten Jatter worden beheerd.  <ph name="BEGIN_LINK" />Meer informatie<ph name="END_LINK" /></translation>
+<translation id="8213907876468616787">Als je je locatie wilt gebruiken, geef je Jatter toegang via <ph name="LINK" />.</translation>
 <translation id="8230770143715446593">Verificatiecodes automatisch invullen die sites gebruiken om je beveiliging te verbeteren. Jatter kan deze codes uit je Gmail halen. <ph name="BEGIN_LINK" />Meer informatie over deze functie<ph name="LINK_END" /></translation>
 <translation id="8248936382635214118">Meer informatie over hoe Jatter je wachtwoorden beveiligt</translation>
 <translation id="8316078631880294236">Aanvallers op de site die je probeerde te bezoeken, kunnen je misleiden zodat je schadelijke software installeert die van invloed is op de manier waarop je browst, bijvoorbeeld door je homepage te wijzigen of extra advertenties te tonen op sites die je bezoekt. Jatter raadt je sterk aan terug te gaan naar een beveiligde website om schade te voorkomen. <ph name="BEGIN_LEARN_MORE_LINK" />Meer informatie over deze waarschuwing<ph name="END_LEARN_MORE_LINK" /></translation>
@@ -5097,5 +5109,6 @@ Aanvullende informatie:
 <translation id="904939888875150363">Jatter kan moeilijke velden automatisch invullen die standaard automatisch invullen misschien niet herkent</translation>
 <translation id="9049984464389805148">Je zoekmachine in Jatter</translation>
 <translation id="9190350278980976217">Vraag het Gemini in Jatter</translation>
+<translation id="9205376117249646117">Je kunt je afmelden voor dit beleid in de <ph name="BEGIN_LINK" />instellingen voor Jatter-synchronisatie<ph name="END_LINK" />.</translation>
 <!-- JATTER END -->
 </translationbundle>

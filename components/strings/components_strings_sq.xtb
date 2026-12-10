@@ -4988,6 +4988,7 @@ Detaje shtesë:
 <translation id="1145151315518622388">Motori yt i kërkimit në Jatter</translation>
 <translation id="1334357516811420510">Jatter i kupton më mirë formularët dhe mund t'i plotësojë automatikisht më shpejt për ty</translation>
 <translation id="1373920417972778491">Për të përdorur "Menaxherin e fjalëkalimeve" me macOS Keychain, rihap Jatter dhe lejo qasjen për Keychain. Skedat e tua do të hapen përsëri pas rihapjes.</translation>
+<translation id="1426752354383295064">Për të përdorur kamerën, jepi qasje Jatter te <ph name="LINK" />.</translation>
 <translation id="1431664605040449917">Kjo adresë është ruajtur aktualisht në Jatter. Për ta përdorur atë nëpër produktet e Google, ruaje atë në "Llogarinë tënde të Google", <ph name="ACCOUNT" />.</translation>
 <translation id="1443640414502255716">&lt;h4&gt;Hapi 1: Identifikohu në portal&lt;/h4&gt;
     &lt;p&gt;Rrjetet Wi-Fi në vende të tilla si kafenetë apo aeroportet kërkojnë që të identifikohesh. Për të parë faqen e identifikimit, vizito një faqe që përdor &lt;code&gt;http://&lt;/code&gt;.&lt;/p&gt;
@@ -5028,15 +5029,22 @@ Detaje shtesë:
 <translation id="3127536536218818871">Jatter rekomandon rivendosjen e fjalëkalimit tënd nëse e ke ripërdorur në sajte të tjera.</translation>
 <translation id="3155505299131480085"><ph name="BEGIN_ENHANCED_PROTECTION_LINK" />Aktivizo mbrojtjen e përmirësuar<ph name="END_ENHANCED_PROTECTION_LINK" /> për të marrë nivelin më të lartë të sigurisë të Jatter</translation>
 <translation id="3353523650271374382">Administratori yt mund të bëjë ndryshime në profilin dhe shfletuesin tënd në distancë, mund të analizojë informacionet rreth shfletuesit nëpërmjet raportimit dhe mund të kryejë detyra të tjera të nevojshme. Aktiviteti në këtë pajisje mund të menaxhohet edhe jashtë Jatter. <ph name="BEGIN_LINK" />Mëso më shumë<ph name="END_LINK" /></translation>
+<translation id="347426686060844361">Jatter ka zbuluar detaje që janë të zakonshme në sajtet e lidhura me mashtrimet dhe softuerët keqdashës. <ph name="BEGIN_LINK" />Mëso më shumë<ph name="END_LINK" /></translation>
+<translation id="3481413446689413727">Emri i përdoruesit të pajisjes dhe emri i përdoruesit të Jatter</translation>
 <translation id="3512067550150875106">Shfletuesi Jatter po përpiqet të shfaqë fjalëkalimet</translation>
 <translation id="3527013153166094882">Zakonisht lidhesh me sajtet në mënyrë të sigurt, por Jatter nuk mund të përdorte një lidhje të sigurt në këtë moment. Një sulmues mund të jetë duke u përpjekur të përgjojë ose modifikojë lidhjen tënde të internetit. <ph name="BEGIN_LEARN_MORE_LINK" />Mëso më shumë për këtë paralajmërim<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="3529920523510995297">Ndihmo Jatter të kuptojë dhe të plotësojë më mirë formularët kompleksë duke përpunuar në mënyrë të sigurt të dhënat në serverët e Google. Informacionet e tua mbeten private dhe nuk shqyrtohen nga askush.</translation>
+<translation id="3628039101089093531">Jatter e ka thjeshtuar këtë faqe për ta bërë më të lehtë për t'u lexuar. Jatter e mori faqen origjinale nëpërmjet një lidhjeje të sigurt.</translation>
 <translation id="3740876577924802859">Informacionet nga "Llogaria jote e Google" <ph name="USER_EMAIL" /> mund të të ndihmojnë t'i plotësosh më shpejt formularët në Jatter</translation>
 <translation id="3787897650779523211">Shfletuesi Jatter dëshiron të verifikojë që je ti para se të ndryshosh cilësimet</translation>
+<translation id="3795973719572478026">Jatter e ka thjeshtuar këtë faqe për ta bërë më të lehtë për t'u lexuar. Jatter e mori faqen origjinale nëpërmjet një lidhjeje të pasigurt.</translation>
 <translation id="3800797733779596510">{NUM_SOURCES,plural, =1{Jatter do të ndalojë së sugjeruari këto informacione. Burimi yt origjinal nuk do të fshihet.}other{Jatter do të ndalojë së sugjeruari këto informacione. Burimet e tua origjinale nuk do të fshihen.}}</translation>
+<translation id="3863745586492209200">Administratori yt mund të ndryshojë konfigurimin e shfletuesit në distancë. Aktiviteti në këtë pajisje mund të menaxhohet edhe jashtë Jatter.</translation>
 <translation id="3874493190967429398">Jatter tani mund të zbulojë dhe të plotësojë më shumë formularë me kuptimin më inteligjent të formularëve. Për ta bërë këtë, përmbajtjet e faqeve dhe URL-të mund të përpunohen në një hapësirë private në renë kompjuterike. Menaxhoje te cilësimet.</translation>
 <translation id="4091544193092060590">Jatter po përpiqet të modifikojë mënyrat e pagesës.</translation>
+<translation id="4127019977473977051">Kur shtesat shtohen te Jatter, të dhënat përkatëse për këto shtesa dërgohen te palët e treta për analizë dhe mund të jenë të dukshme për administratorin tënd. Të dhënat përfshijnë informacione për shtesat si p.sh. emrin, kohën e instalimit, burimin e instalimit, si dhe aktivitetin e lidhur me këto shtesa (si p.sh. ndryshimin e skedave, kontaktin me uebsajtet ose qasjen te kukit). Këto të dhëna mblidhen për shtesat e instaluara nga "Dyqani i uebit i Jatter", si dhe nga shtesat jashtë dyqanit.</translation>
 <translation id="4313968926721262748">Të hiqet adresa e shtëpisë nga plotësimi automatik i Jatter?</translation>
+<translation id="4492021768073793831">Për të përdorur kujtesën e fragmenteve, jepi qasje Jatter te <ph name="LINK" />.</translation>
 <translation id="4549138705794736325">Të hiqen këto informacione nga plotësimi automatik i Jatter?</translation>
 <translation id="4578429788436338836">Jatter <ph name="BEGIN_EMPHASIS" />nuk do të ruajë<ph name="END_EMPHASIS" />:
           <ph name="BEGIN_LIST" />
@@ -5044,6 +5052,7 @@ Detaje shtesë:
             <ph name="LIST_ITEM" />Kukit dhe të dhënat e sajteve
             <ph name="LIST_ITEM" />Informacionet e futura në formularë
           <ph name="END_LIST" /></translation>
+<translation id="4643099797653936403">Kur sinjalizohen ngjarje sigurie nga Jatter, të dhënat përkatëse rreth ngjarjeve i dërgohen administratorit tënd. Kjo mund të përfshijë URL-të dhe titujt e faqeve që viziton në Jatter, URL-të e faqeve nga të cilat ke kopjuar të dhënat, emrat ose metadatat e skedarëve, adresat IP, ndërprerjet aksidentale të shfletuesit ose të skedës dhe emrin e përdoruesit që përdor ti për t'u identifikuar në aplikacionet bazuar në ueb, në pajisjen tënde dhe në Jatter.</translation>
 <translation id="4740686722055949049">Ky shfletues nuk menaxhohet nga një kompani ose organizatë tjetër. Aktiviteti në këtë pajisje mund të menaxhohet jashtë Jatter. <ph name="BEGIN_LINK" />Mëso më shumë<ph name="END_LINK" /></translation>
 <translation id="4751608560480460047">Ky server nuk mund të vërtetonte që është <ph name="DOMAIN" /> sepse po përdor një certifikatë sigurie që nuk është e besuar nga Jatter ose nga konfigurimi i sistemit tënd për enkriptimin e trafikut të uebit. Kjo mund të jetë shkaktuar nga një konfigurim i gabuar ose nga ndërhyrja e një sulmuesi në lidhjen tënde.</translation>
 <translation id="4854439747658464978">Mëso më shumë për motorin e kërkimit në Jatter</translation>
@@ -5078,6 +5087,7 @@ Detaje shtesë:
 <translation id="7112073964714279959">Jatter do të ofrojë që ta ruajë atë te "<ph name="IDS_AUTOFILL_GOOGLE_WALLET_TITLE" />" herën tjetër kur ta përdorësh.</translation>
 <translation id="7227026625971485498">Jatter po përpiqet të aktivizojë Windows Hello për plotësimin e fjalëkalimeve.</translation>
 <translation id="7243440609991803284">Sulmuesit në sajtin që u përpoqe të vizitoje mund të instalojnë një softuer të dëmshëm që vjedh ose fshin gjëra të tilla si fjalëkalimet, fotografitë, mesazhet ose numrat e kartave të kreditit. Jatter rekomandon shumë të kthehesh aty ku je i sigurt. <ph name="BEGIN_LEARN_MORE_LINK" />Mëso më shumë për këtë paralajmërim<ph name="END_LEARN_MORE_LINK" /></translation>
+<translation id="7276293499789137961">Për të përdorur mikrofonin, jepi qasje Jatter te <ph name="LINK" />.</translation>
 <translation id="7278169518018955199">Menaxho kartat e besnikërisë...</translation>
 <translation id="7315233583169649042">Mund të humbësh qasjen në "Llogarinë tënde të Google". Jatter rekomandon që ta ndryshosh fjalëkalimin tani. Do të të kërkohet që të identifikohesh.</translation>
 <translation id="7343480903878203987">Cilësimet e "Portofolit të Google" zbatohen për informacionet e ruajtura nga Jatter</translation>
@@ -5089,6 +5099,8 @@ Detaje shtesë:
 <translation id="7754652526634166111">Mund ta ndryshosh motorin e kërkimit në çdo kohë te cilësimet e Jatter.</translation>
 <translation id="7948902316925337630">Verifiko që je ti që Jatter të mund të plotësojë informacionet e tua të pagesës.</translation>
 <translation id="7969585368843629592">Rinis Jatter</translation>
+<translation id="8074474342995339008">Administratori yt mund të bëjë ndryshime në profilin dhe shfletuesin tënd në distancë, mund të analizojë informacionet rreth shfletuesit nëpërmjet raportimit dhe mund të kryejë detyra të tjera të nevojshme. Aktiviteti në këtë pajisje mund të menaxhohet edhe jashtë Jatter.  <ph name="BEGIN_LINK" />Mëso më shumë<ph name="END_LINK" /></translation>
+<translation id="8213907876468616787">Për të përdorur vendndodhjen, jepi qasje Jatter te <ph name="LINK" />.</translation>
 <translation id="8230770143715446593">Plotëso automatikisht kodet e verifikimit që përdorin sajtet për të përmirësuar sigurinë tënde. Jatter mund t'i marrë këto kode nga Gmail. <ph name="BEGIN_LINK" />Mëso më shumë rreth kësaj veçorie<ph name="LINK_END" /></translation>
 <translation id="8248936382635214118">Mëso se si i mbron Jatter fjalëkalimet e tua</translation>
 <translation id="8316078631880294236">Sulmuesit në sajtin që u përpoqe të vizitoje mund të të mashtrojnë që të instalosh një softuer të dëmshëm që ndikon në mënyrën se si ti shfleton, p.sh. duke ndryshuar faqen kryesore ose duke të shfaqur reklama shtesë në sajtet që ti viziton. Jatter rekomandon shumë të kthehesh aty ku je i sigurt për të shmangur dëmtimet. <ph name="BEGIN_LEARN_MORE_LINK" />Mëso më shumë për këtë paralajmërim<ph name="END_LEARN_MORE_LINK" /></translation>
@@ -5103,5 +5115,6 @@ Detaje shtesë:
 <translation id="904939888875150363">Jatter mund të plotësojë automatikisht fushat e vështira që mund të mos mbulohen nga plotësimi automatik standard</translation>
 <translation id="9049984464389805148">Motori yt i kërkimit në Jatter</translation>
 <translation id="9190350278980976217">Pyet Gemini në Jatter më mirë</translation>
+<translation id="9205376117249646117">Mund të tërhiqesh nga kjo politikë në <ph name="BEGIN_LINK" />cilësimet e "Sinkronizimit të Jatter"<ph name="END_LINK" />.</translation>
 <!-- JATTER END -->
 </translationbundle>

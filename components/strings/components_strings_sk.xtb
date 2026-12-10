@@ -4985,6 +4985,7 @@ Ak chcete skryť možnosti zaplatenia neskôr, prejdite do sekcie <ph name="BEGI
 <translation id="1145151315518622388">Váš vyhľadávač v prehliadači Jatter</translation>
 <translation id="1334357516811420510">Jatter lepšie rozumie formulárom a môže ich automaticky dopĺňať rýchlejšie za vás</translation>
 <translation id="1373920417972778491">Ak chcete používať Správcu hesiel s Kľúčenkou systému macOS, znova spustite Jatter a povoľte prístup ku Kľúčenke. Po opätovnom spustení sa karty znova otvoria.</translation>
+<translation id="1426752354383295064">Ak chcete používať kameru, udeľte Chromu prístup v sekcii <ph name="LINK" />.</translation>
 <translation id="1431664605040449917">Táto adresa je momentálne uložená v Jatter. Ak ju chcete používať v službách Googlu, uložte si ju do účtu Google <ph name="ACCOUNT" />.</translation>
 <translation id="1443640414502255716">&lt;h4&gt;1. krok: Prihláste sa do portálu.&lt;/h4&gt;
     &lt;p&gt;Siete Wi-Fi na miestach, ako sú kaviarne a letiská, vyžadujú prihlásenie. Ak chcete zobraziť prihlasovaciu stránku, prejdite na stránku, ktorá používa protokol &lt;code&gt;http://&lt;/code&gt;.&lt;/p&gt;
@@ -5022,15 +5023,22 @@ Ak chcete skryť možnosti zaplatenia neskôr, prejdite do sekcie <ph name="BEGI
 <translation id="3127536536218818871">Ak ste heslo použili aj na iných weboch, Jatter ho odporúča obnoviť.</translation>
 <translation id="3155505299131480085"><ph name="BEGIN_ENHANCED_PROTECTION_LINK" />Zapnite Rozšírenú ochranu<ph name="END_ENHANCED_PROTECTION_LINK" /> a získajte najvyššiu úroveň zabezpečenia Chromu</translation>
 <translation id="3353523650271374382">Správca môže vzdialene vykonávať zmeny v profile a prehliadači, analyzovať informácie o prehliadači na základe reportov a vykonávať ďalšie potrebné úlohy. Aktivita v tomto zariadení môže byť spravovaná aj mimo prehliadača Jatter. <ph name="BEGIN_LINK" />Ďalšie informácie<ph name="END_LINK" /></translation>
+<translation id="347426686060844361">Jatter rozpoznal podrobnosti, ktoré sú bežné na weboch spájaných s phishingom, malvérom alebo podvodmi. <ph name="BEGIN_LINK" />Ďalšie informácie<ph name="END_LINK" /></translation>
+<translation id="3481413446689413727">Vaše používateľské meno v zariadení a Jatter</translation>
 <translation id="3512067550150875106">Prehliadač Jatter sa pokúša zobraziť heslá</translation>
 <translation id="3527013153166094882">K webom sa zvyčajne pripájate bezpečne, ale Jatter tentoraz nemohol použiť zabezpečené pripojenie. Útočník sa môže pokúsiť odpočúvať alebo upraviť vaše pripojenie k sieti. <ph name="BEGIN_LEARN_MORE_LINK" />Ďalšie informácie o tomto upozornení<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="3529920523510995297">Pomôžte prehliadaču Jatter lepšie porozumieť zložitým formulárom a vypĺňať ich bezpečným spracúvaním údajov na serveroch Googlu. Vaše informácie zostanú súkromné a nikto ich nebude kontrolovať.</translation>
+<translation id="3628039101089093531">Jatter zjednodušil túto stránku, aby sa dala ľahšie prečítať. Jatter načítal pôvodnú stránku cez zabezpečené pripojenie.</translation>
 <translation id="3740876577924802859">Informácie z vášho účtu Google <ph name="USER_EMAIL" /> vám môžu pomôcť rýchlejšie vypĺňať formuláre v Jatter</translation>
 <translation id="3787897650779523211">Prehliadač Jatter chce pred zmenou nastavení overiť vašu totožnosť</translation>
+<translation id="3795973719572478026">Jatter zjednodušil túto stránku, aby sa dala ľahšie prečítať. Jatter načítal pôvodnú stránku cez nezabezpečené pripojenie.</translation>
 <translation id="3800797733779596510">{NUM_SOURCES,plural, =1{Jatter prestane tieto informácie navrhovať. Pôvodný zdroj sa neodstráni.}few{Jatter prestane tieto informácie navrhovať. Pôvodné zdroje sa neodstránia.}many{Jatter prestane tieto informácie navrhovať. Pôvodné zdroje sa neodstránia.}other{Jatter prestane tieto informácie navrhovať. Pôvodné zdroje sa neodstránia.}}</translation>
+<translation id="3863745586492209200">Nastavenia prehliadača môže vzdialene zmeniť správca. Aktivita v tomto zariadení môže byť tiež spravovaná mimo Chromu.</translation>
 <translation id="3874493190967429398">Jatter teraz dokáže rozpoznať a vyplniť viac formulárov vďaka vylepšenému chápaniu formulárov. Na tento účel sa obsah stránok a webové adresy môžu spracúvať v súkromnom priestore v cloude. Dá sa to spravovať v nastaveniach.</translation>
 <translation id="4091544193092060590">Jatter sa pokúša upraviť spôsoby platby.</translation>
+<translation id="4127019977473977051">Pri pridávaní rozšírení do Chromu sa relevantné údaje o týchto rozšíreniach odosielajú tretím stranám na analýzu a váš správca si ich môže pozrieť. Tieto údaje zahŕňajú informácie o rozšíreniach, ako sú názov, čas inštalácie, zdroj inštalácie a aktivita spojená s týmito rozšíreniami (napríklad zmena kariet, kontaktovanie webov alebo prístup k súborom cookie). Tieto údaje sa zhromažďujú pre rozšírenia nainštalované z Internetového obchodu Jatter aj pre rozšírenia získané mimo obchodu.</translation>
 <translation id="4313968926721262748">Chcete odstrániť adresu domova z automatického dopĺňania v Jatter?</translation>
+<translation id="4492021768073793831">Ak chcete používať schránku, udeľte Chromu prístup v sekcii <ph name="LINK" />.</translation>
 <translation id="4549138705794736325">Chcete odstrániť tieto informácie z automatického dopĺňania v Jatter?</translation>
 <translation id="4578429788436338836">Jatter <ph name="BEGIN_EMPHASIS" />nebude ukladať<ph name="END_EMPHASIS" />:
         <ph name="BEGIN_LIST" />
@@ -5038,6 +5046,7 @@ Ak chcete skryť možnosti zaplatenia neskôr, prejdite do sekcie <ph name="BEGI
           <ph name="LIST_ITEM" />súbory cookie a dáta webov,
           <ph name="LIST_ITEM" />informácie zadané vo formulároch.
         <ph name="END_LIST" /></translation>
+<translation id="4643099797653936403">Pri nahlásení bezpečnostných udalostí Chromom sa vášmu správcovi odošlú relevantné údaje o príslušných udalostiach. Môžu to byť webové adresy a názvy stránok, ktoré v Jatter navštívite, webové adresy stránok, z ktorých skopírujete údaje, názvy alebo metadáta súborov, adresy IP, informácie o pádoch prehliadača alebo kariet, ale aj používateľské meno, ktorým sa prihlasujete do internetových aplikácií, svojho zariadenia či Chromu.</translation>
 <translation id="4740686722055949049">Tento prehliadač nespravuje firma ani iná organizácia. Aktivita v tomto zariadení môže byť spravovaná mimo prehliadača Jatter. <ph name="BEGIN_LINK" />Ďalšie informácie<ph name="END_LINK" /></translation>
 <translation id="4751608560480460047">Tento server nedokázal potvrdiť, či ide o doménu <ph name="DOMAIN" />, pretože používa bezpečnostný certifikát, ktorý nie je pre Jatter alebo vašu systémovú konfiguráciu šifrovania internetovej návštevnosti dôveryhodný. Môže to byť spôsobené nesprávnou konfiguráciou alebo napadnutím vášho pripojenia útočníkom.</translation>
 <translation id="4854439747658464978">Ďalšie informácie o vašom vyhľadávači v prehliadači Jatter</translation>
@@ -5070,6 +5079,7 @@ Ak chcete skryť možnosti zaplatenia neskôr, prejdite do sekcie <ph name="BEGI
 <translation id="7112073964714279959">Jatter vám pri ďalšom použití ponúkne uloženie do služby <ph name="IDS_AUTOFILL_GOOGLE_WALLET_TITLE" />.</translation>
 <translation id="7227026625971485498">Jatter sa pokúša zapnúť Windows Hello, aby sa vypĺňali heslá.</translation>
 <translation id="7243440609991803284">Útočníci na webe, na ktorý ste sa pokúsili prejsť, môžu nainštalovať škodlivý softvér, ktorý ukradne alebo odstráni informácie, ako sú vaše heslá, fotky, správy či čísla kreditných kariet. Jatter dôrazne odporúča, aby ste sa vrátili do bezpečia. <ph name="BEGIN_LEARN_MORE_LINK" />Ďalšie informácie o tomto upozornení<ph name="END_LEARN_MORE_LINK" /></translation>
+<translation id="7276293499789137961">Ak chcete používať mikrofón, udeľte Chromu prístup v sekcii <ph name="LINK" />.</translation>
 <translation id="7278169518018955199">Spravovať vernostné karty…</translation>
 <translation id="7315233583169649042">Môžete stratiť prístup do účtu Google. Jatter odporúča, aby ste si ihneď zmenili heslo. Zobrazí sa výzva na prihlásenie.</translation>
 <translation id="7413403943200348112">Spravovať spôsoby platby…</translation>
@@ -5080,6 +5090,8 @@ Ak chcete skryť možnosti zaplatenia neskôr, prejdite do sekcie <ph name="BEGI
 <translation id="7754652526634166111">Vyhľadávač môžete kedykoľvek zmeniť v nastaveniach prehliadača Jatter.</translation>
 <translation id="7948902316925337630">Overte svoju totožnosť, aby Jatter mohol dopĺňať vaše platobné údaje.</translation>
 <translation id="7969585368843629592">Znova spustiť prehliadač Jatter</translation>
+<translation id="8074474342995339008">Správca môže vzdialene vykonávať zmeny v profile a prehliadači, analyzovať informácie o prehliadači na základe reportov a vykonávať ďalšie potrebné úlohy. Aktivita v tomto zariadení môže byť spravovaná aj mimo Chromu.  <ph name="BEGIN_LINK" />Ďalšie informácie<ph name="END_LINK" /></translation>
+<translation id="8213907876468616787">Ak chcete používať polohu, udeľte Chromu prístup v sekcii <ph name="LINK" />.</translation>
 <translation id="8230770143715446593">Využívajte automatické dopĺňanie overovacích kódov, pomocou ktorých weby zlepšujú vaše zabezpečenie. Jatter môže tieto kódy získať z vášho Gmailu. <ph name="BEGIN_LINK" />Ďalšie informácie o tejto funkcii<ph name="LINK_END" /></translation>
 <translation id="8248936382635214118">Ďalšie informácie o tom, ako Jatter chráni vaše heslá</translation>
 <translation id="8316078631880294236">Útočníci na webe, na ktorý ste sa pokúsili prejsť, sa vás môžu pokúsiť podvodom presvedčiť, aby ste si nainštalovali škodlivý softvér ovplyvňujúci spôsob prehliadania – napríklad zmenou domovskej stránky alebo zobrazovaním ďalších reklám na weboch, ktoré navštevujete. Jatter dôrazne odporúča, aby ste sa vrátili do bezpečia a predišli tak škodám. <ph name="BEGIN_LEARN_MORE_LINK" />Ďalšie informácie o tomto upozornení<ph name="END_LEARN_MORE_LINK" /></translation>
@@ -5094,5 +5106,6 @@ Ak chcete skryť možnosti zaplatenia neskôr, prejdite do sekcie <ph name="BEGI
 <translation id="904939888875150363">Jatter dokáže automaticky dopĺňať zložité polia, ktoré štandardné automatické dopĺňanie nemusí rozpoznať</translation>
 <translation id="9049984464389805148">Váš vyhľadávač v prehliadači Jatter</translation>
 <translation id="9190350278980976217">Opýtajte sa Gemini v Jatter</translation>
+<translation id="9205376117249646117">Z tohto pravidla sa môžete odhlásiť v <ph name="BEGIN_LINK" />nastaveniach synchronizácie Chromu<ph name="END_LINK" />.</translation>
 <!-- JATTER END -->
 </translationbundle>

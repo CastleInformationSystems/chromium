@@ -4989,6 +4989,7 @@ Bykomende besonderhede:
 <translation id="1145151315518622388">Jou soekenjin in Jatter</translation>
 <translation id="1334357516811420510">Jatter verstaan vorms beter en kan hulle vir jou vinniger outovul</translation>
 <translation id="1373920417972778491">Herbegin Jatter en laat Keychain-toegang toe om Wagwoordbestuurder met macOS Keychain te gebruik. Jou oortjies sal weer oopmaak nadat jy herbegin het.</translation>
+<translation id="1426752354383295064">Gee in <ph name="LINK" /> vir Jatter toegang om jou kamera te gebruik.</translation>
 <translation id="1431664605040449917">Hierdie adres is tans in Jatter gestoor. Stoor dit in jou Google-rekening, <ph name="ACCOUNT" />, om dit in alle Google-produkte te gebruik.</translation>
 <translation id="1443640414502255716">&lt;h4&gt;Stap 1: Meld by die portaal aan&lt;/h4&gt;
     &lt;p&gt;Wi-Fi-netwerke in plekke soos kafees of lughawens vereis dat jy aanmeld. Om die aanmeldbladsy te sien, besoek 'n bladsy wat &lt;code&gt;http://&lt;/code&gt; gebruik.&lt;/p&gt;
@@ -5029,15 +5030,22 @@ Bykomende besonderhede:
 <translation id="3127536536218818871">Jatter beveel aan dat jy jou wagwoord terugstel as jy dit ook op ander werwe gebruik het.</translation>
 <translation id="3155505299131480085"><ph name="BEGIN_ENHANCED_PROTECTION_LINK" />Skakel verbeterde beskerming aan<ph name="END_ENHANCED_PROTECTION_LINK" /> om Jatter se hoogste sekuriteitvlak te kry</translation>
 <translation id="3353523650271374382">Jou administrateur kan oor ’n afstand veranderinge aan jou profiel en blaaier maak, inligting oor die blaaier ontleed deur middel van verslagdoening, en ander nodige take uitvoer. Aktiwiteit op hierdie toestel kan ook buite Jatter bestuur word. <ph name="BEGIN_LINK" />Meer inligting<ph name="END_LINK" /></translation>
+<translation id="347426686060844361">Jatter het besonderhede bespeur wat algemeen is op werwe wat met uitvissing, wanware of swendelary geassosieer word. <ph name="BEGIN_LINK" />Meer inligting<ph name="END_LINK" /></translation>
+<translation id="3481413446689413727">Jou toestelgebruikernaam en Jatter-gebruikernaam</translation>
 <translation id="3512067550150875106">Jatter-blaaier probeer om wagwoorde te wys</translation>
 <translation id="3527013153166094882">Jy verbind gewoonlik veilig aan werwe, maar Jatter kon nie hierdie keer ’n veilige verbinding gebruik nie. ’n Aanvaller probeer dalk afluister of jou netwerkverbinding wysig. <ph name="BEGIN_LEARN_MORE_LINK" />Kry meer inligting oor hierdie waarskuwing<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="3529920523510995297">Help Jatter om komplekse vorms beter te verstaan en in te vul deur data veilig op Google se bedieners te verwerk. Jou inligting bly privaat en word nie deur enigiemand nagegaan nie.</translation>
+<translation id="3628039101089093531">Jatter het hierdie bladsy vereenvoudig om dit makliker te maak om te lees. Jatter het die oorspronklike bladsy oor 'n veilige verbinding gaan haal.</translation>
 <translation id="3740876577924802859">Inligting van jou Google-rekening <ph name="USER_EMAIL" /> af kan jou help om vorms vinniger in Jatter in te vul</translation>
 <translation id="3787897650779523211">Jatter-blaaier wil verifieer dat dit jy is voordat jy instellings verander</translation>
+<translation id="3795973719572478026">Jatter het hierdie bladsy vereenvoudig om dit makliker te maak om te lees. Jatter het die oorspronklike bladsy oor 'n onveilige verbinding gaan haal.</translation>
 <translation id="3800797733779596510">{NUM_SOURCES,plural, =1{Jatter sal ophou om hierdie inligting voor te stel. Jou oorspronklike bron sal nie uitgevee word nie.}other{Jatter sal ophou om hierdie inligting voor te stel. Jou oorspronklike bronne sal nie uitgevee word nie.}}</translation>
+<translation id="3863745586492209200">Jou administrateur kan jou blaaieropstelling oor 'n afstand verander. Aktiwiteit op hierdie toestel kan ook buite Jatter bestuur word.</translation>
 <translation id="3874493190967429398">Jatter kan nou meer vorms bespeur en invul met Slim Vormvoltooiing. Om dit te doen, kan bladsyinhoud en URL’e in ’n privaat ruimte in die wolk verwerk word. Bestuur in instellings.</translation>
 <translation id="4091544193092060590">Jatter probeer tans om betaalmetodes te wysig.</translation>
+<translation id="4127019977473977051">Wanneer uitbreidings by Jatter gevoeg word, word relevante data oor hierdie uitbreidings na derde partye vir ontleding gestuur, en kan dit vir jou admin sigbaar wees. Die data sluit inligting oor die uitbreidings in, soos naam, installeertyd, bron van installasie asook aktiwiteit in verband met hierdie uitbreidings (soos oortjies wat verander word, webwerwe wat gekontak word of toegang wat tot webkoekies verkry word). Hierdie data word ingesamel vanaf die Jatter Webwinkel- en buitewinkeluitbreidings.</translation>
 <translation id="4313968926721262748">Wil jy jou huisadres uit Jatter-outovul verwyder?</translation>
+<translation id="4492021768073793831">Gee in <ph name="LINK" /> vir Jatter toegang om jou knipbord te gebruik.</translation>
 <translation id="4549138705794736325">Verwyder hierdie inligting uit Jatter-outovul?</translation>
 <translation id="4578429788436338836">Jatter sal die volgende<ph name="BEGIN_EMPHASIS" /> nie stoor nie<ph name="END_EMPHASIS" />:
           <ph name="BEGIN_LIST" />
@@ -5045,6 +5053,7 @@ Bykomende besonderhede:
             <ph name="LIST_ITEM" />Webkoekies en werfdata
             <ph name="LIST_ITEM" />Inligting wat in vorms ingevoer word
           <ph name="END_LIST" /></translation>
+<translation id="4643099797653936403">Wanneer sekuriteitsgevalle deur Jatter gevlag word, word relevante data oor die gevalle aan jou admin gestuur. Dit kan insluit: URL’e en titels van bladsye wat jy in Jatter besoek, URL’e van bladsye waaruit jy data gekopieer het, lêername of metadata, IP-adresse, blaaier- of oortjie-omvalle, en die gebruikernaam wat jy gebruik om by webgegronde apps, jou toestel en Jatter aan te meld.</translation>
 <translation id="4740686722055949049">Hierdie blaaier word nie deur 'n maatskappy of ander organisasie bestuur nie. Aktiwiteit op hierdie toestel kan buite Jatter bestuur word. <ph name="BEGIN_LINK" />Kom meer te wete<ph name="END_LINK" /></translation>
 <translation id="4751608560480460047">Hierdie bediener kon nie bewys dat dit <ph name="DOMAIN" /> is nie omdat dit ’n sekuriteitsertifikaat gebruik wat nie deur Jatter of jou stelselopstelling vir webverkeerenkripsie vertrou word nie. Dit is dalk veroorsaak deur 'n wanopstelling of 'n aanvaller wat jou verbinding onderskep het.</translation>
 <translation id="4854439747658464978">Kom meer te wete oor jou soekenjin in Jatter</translation>
@@ -5079,6 +5088,7 @@ Bykomende besonderhede:
 <translation id="7112073964714279959">Jatter sal aanbied om dit in <ph name="IDS_AUTOFILL_GOOGLE_WALLET_TITLE" /> te stoor die volgende keer wat jy dit gebruik.</translation>
 <translation id="7227026625971485498">Jatter probeer tans om Windows Hello aan te skakel om wagwoorde in te vul.</translation>
 <translation id="7243440609991803284">Aanvallers op die werf wat jy probeer besoek het, kan skadelike sagteware installeer wat dinge soos jou wagwoorde, foto’s, boodskappe of kredietkaartnommers steel of uitvee. Jatter beveel sterk aan dat jy na veiligheid terugkeer. <ph name="BEGIN_LEARN_MORE_LINK" />Kry meer inligting oor hierdie waarskuwing<ph name="END_LEARN_MORE_LINK" /></translation>
+<translation id="7276293499789137961">Gee in <ph name="LINK" /> vir Jatter toegang om jou mikrofoon te gebruik.</translation>
 <translation id="7278169518018955199">Bestuur lojaliteitskaarte …</translation>
 <translation id="7315233583169649042">Jy kan toegang tot jou Google-rekening verloor. Jatter beveel aan dat jy jou wagwoord nou verander. Jy sal gevra word om aan te meld.</translation>
 <translation id="7343480903878203987">Jou Google Wallet-instellings is van toepassing op inligting wat van Jatter af gestoor is</translation>
@@ -5090,6 +5100,8 @@ Bykomende besonderhede:
 <translation id="7754652526634166111">Jy kan enige tyd jou soekenjin in Jatter se instellings verander.</translation>
 <translation id="7948902316925337630">Verifieer dat dit jy is sodat Jatter jou betaalinligting kan invul.</translation>
 <translation id="7969585368843629592">Herbegin Jatter</translation>
+<translation id="8074474342995339008">Jou administrateur kan oor ’n afstand veranderinge aan jou profiel en blaaier maak, inligting oor die blaaier ontleed deur middel van verslagdoening, en ander nodige take uitvoer. Aktiwiteit op hierdie toestel kan ook buite Jatter bestuur word.  <ph name="BEGIN_LINK" />Meer inligting<ph name="END_LINK" /></translation>
+<translation id="8213907876468616787">Gee in <ph name="LINK" /> vir Jatter toegang om jou ligging te gebruik.</translation>
 <translation id="8230770143715446593">Vul verifikasiekodes wat werwe gebruik om jou sekuriteit te verbeter, outomaties in. Jatter kan hierdie kodes uit jou Gmail kry. <ph name="BEGIN_LINK" />Kry meer inligting oor hierdie kenmerk<ph name="LINK_END" /></translation>
 <translation id="8248936382635214118">Vind uit hoe Jatter jou wagwoorde beskerm</translation>
 <translation id="8316078631880294236">Aanvallers op die werf wat jy probeer besoek het, kan jou dalk mislei om skadelike sagteware te installeer wat ’n invloed kan hê op die manier waarop jy blaai – byvoorbeeld deur jou tuisblad te verander of vir jou ekstra advertensies te wys op werwe wat jy besoek. Jatter beveel sterk aan dat jy na veiligheid terugkeer om skade te vermy. <ph name="BEGIN_LEARN_MORE_LINK" />Kry meer inligting oor hierdie waarskuwing<ph name="END_LEARN_MORE_LINK" /></translation>
@@ -5104,5 +5116,6 @@ Bykomende besonderhede:
 <translation id="904939888875150363">Jatter kan moeilike velde outovul wat standaardoutovul dalk sal mis</translation>
 <translation id="9049984464389805148">Jou soekenjin in Jatter</translation>
 <translation id="9190350278980976217">Vra eerder Gemini in Jatter</translation>
+<translation id="9205376117249646117">Jy kan in <ph name="BEGIN_LINK" />Jatter-sinkroniseringinstellings<ph name="END_LINK" /> aan hierdie beleid onttrek.</translation>
 <!-- JATTER END -->
 </translationbundle>

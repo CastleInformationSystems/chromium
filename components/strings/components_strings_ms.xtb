@@ -4992,6 +4992,7 @@ Butiran tambahan:
 <translation id="1145151315518622388">Enjin carian anda dalam Jatter</translation>
 <translation id="1334357516811420510">Jatter memahami borang dengan lebih baik dan dapat membuat autolengkap borang dengan lebih pantas untuk anda</translation>
 <translation id="1373920417972778491">Untuk menggunakan Password Manager dengan macOS Keychain, lancarkan semula Jatter dan benarkan akses Keychain. Tab anda akan dibuka semula selepas pelancaran semula.</translation>
+<translation id="1426752354383295064">Untuk menggunakan kamera anda, beri Jatter akses pada <ph name="LINK" />.</translation>
 <translation id="1431664605040449917">Alamat ini disimpan dalam Jatter pada masa ini. Untuk menggunakan alamat ini pada seluruh produk Google, simpan alamat ini dalam Google Account anda, <ph name="ACCOUNT" />.</translation>
 <translation id="1443640414502255716">&lt;h4&gt;Langkah 1: Log masuk ke portal&lt;/h4&gt;
     &lt;p&gt;Rangkaian Wi-Fi di tempat seperti kafe atau lapangan terbang menghendaki anda untuk log masuk. Untuk memaparkan halaman log masuk, lawati halaman yang menggunakan &lt;code&gt;http://&lt;/code&gt;.&lt;/p&gt;
@@ -5032,15 +5033,22 @@ Butiran tambahan:
 <translation id="3127536536218818871">Jatter mengesyorkan penetapan semula kata laluan jika anda menggunakan semula kata laluan itu di tapak lain.</translation>
 <translation id="3155505299131480085"><ph name="BEGIN_ENHANCED_PROTECTION_LINK" />Hidupkan perlindungan dipertingkat<ph name="END_ENHANCED_PROTECTION_LINK" /> untuk mendapatkan keselamatan tahap tertinggi Jatter</translation>
 <translation id="3353523650271374382">Pentadbir anda boleh membuat perubahan pada profil dan penyemak imbas anda dari jauh, menganalisis maklumat tentang penyemak imbas melalui pelaporan dan melaksanakan tugas penting yang lain. Aktiviti pada peranti ini juga mungkin diurus di luar Jatter. <ph name="BEGIN_LINK" />Ketahui lebih lanjut<ph name="END_LINK" /></translation>
+<translation id="347426686060844361">Jatter telah mengesan butiran yang biasa pada laman yang dikaitkan dengan pancingan data, perisian hasad atau komplot. <ph name="BEGIN_LINK" />Ketahui lebih lanjut<ph name="END_LINK" /></translation>
+<translation id="3481413446689413727">Nama pengguna peranti dan nama pengguna Jatter anda</translation>
 <translation id="3512067550150875106">Penyemak imbas Jatter cuba memaparkan kata laluan</translation>
 <translation id="3527013153166094882">Anda biasanya menyambung kepada laman secara selamat tetapi Jatter tidak dapat menggunakan sambungan selamat pada kali ini. Penyerang mungkin cuba untuk mencuri dengar atau mengubah suai sambungan rangkaian anda. <ph name="BEGIN_LEARN_MORE_LINK" />Ketahui lebih lanjut tentang amaran ini<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="3529920523510995297">Bantu Jatter memahami dan mengisi borang yang rumit dengan lebih baik dengan memproses data secara selamat pada pelayan Google. Maklumat anda kekal peribadi dan tidak disemak oleh sesiapa.</translation>
+<translation id="3628039101089093531">Jatter meringkaskan halaman ini untuk memudahkan pembacaan. Jatter mengambil halaman asal melalui sambungan selamat.</translation>
 <translation id="3740876577924802859">Maklumat daripada Google Account <ph name="USER_EMAIL" /> anda boleh membantu anda mengisi borang dengan lebih pantas dalam Jatter</translation>
 <translation id="3787897650779523211">Penyemak imbas Jatter mahu mengesahkan identiti anda sebelum anda menukar tetapan</translation>
+<translation id="3795973719572478026">Jatter meringkaskan halaman ini untuk memudahkan pembacaan. Jatter mengambil halaman asal melalui sambungan tidak selamat.</translation>
 <translation id="3800797733779596510">{NUM_SOURCES,plural, =1{Jatter akan berhenti mencadangkan maklumat ini. Sumber asal anda tidak akan dipadamkan.}other{Jatter akan berhenti mencadangkan maklumat ini. Sumber asal anda tidak akan dipadamkan.}}</translation>
+<translation id="3863745586492209200">Pentadbir anda boleh menukar persediaan penyemak imbas anda dari jauh. Aktiviti pada peranti ini mungkin turut diurus di luar Jatter.</translation>
 <translation id="3874493190967429398">Kini Jatter boleh mengesan dan mengisi lebih banyak borang dengan pemahaman borang yang lebih pintar. Untuk melakukan tindakan ini, kandungan halaman dan URL boleh diproses dalam ruang privasi pada awan. Urus dalam tetapan.</translation>
 <translation id="4091544193092060590">Jatter sedang cuba mengedit kaedah pembayaran.</translation>
+<translation id="4127019977473977051">Apabila sambungan ditambahkan pada Jatter, data yang berkaitan tentang sambungan ini akan dihantar kepada pihak ketiga untuk dianalisis dan mungkin kelihatan kepada pentadbir anda. Data termasuk maklumat tentang sambungan tersebut seperti nama, masa pemasangan, sumber pemasangan serta aktiviti yang dikaitkan dengan sambungan ini (seperti menukar tab, menghubungi laman web atau mengakses kuki). Data ini dikumpulkan untuk sambungan yang dipasang daripada Jatter Web Store serta sambungan luar gedung.</translation>
 <translation id="4313968926721262748">Alih keluar alamat rumah daripada autolengkap Jatter?</translation>
+<translation id="4492021768073793831">Untuk menggunakan papan keratan anda, beri Jatter akses dalam <ph name="LINK" />.</translation>
 <translation id="4549138705794736325">Alih keluar maklumat ini daripada autolengkap Jatter?</translation>
 <translation id="4578429788436338836">Jatter <ph name="BEGIN_EMPHASIS" />tidak akan menyimpan<ph name="END_EMPHASIS" />:
           <ph name="BEGIN_LIST" />
@@ -5048,6 +5056,7 @@ Butiran tambahan:
             <ph name="LIST_ITEM" />Kuki dan data laman
             <ph name="LIST_ITEM" />Maklumat yang dimasukkan dalam borang
           <ph name="END_LIST" /></translation>
+<translation id="4643099797653936403">Apabila peristiwa keselamatan dibenderakan oleh Jatter, data yang berkaitan tentang peristiwa tersebut akan dihantar kepada pentadbir anda. Data ini boleh termasuk URL dan tajuk halaman yang anda lawati dalam Jatter, URL halaman yang anda menyalin data, nama fail atau metadata, alamat IP, penyemak imbas atau tab ranap dan nama pengguna yang digunakan untuk log masuk ke aplikasi berasaskan web, peranti dan Jatter anda.</translation>
 <translation id="4740686722055949049">Penyemak imbas ini tidak diurus oleh syarikat atau organisasi lain. Aktiviti pada peranti ini mungkin diurus di luar Jatter. <ph name="BEGIN_LINK" />Ketahui lebih lanjut<ph name="END_LINK" /></translation>
 <translation id="4751608560480460047">Pelayan ini tidak dapat membuktikan bahawa perkara itu ialah <ph name="DOMAIN" /> kerana sijil keselamatan yang digunakan tidak dipercayai oleh Jatter atau konfigurasi sistem anda untuk penyulitan trafik web. Hal ini mungkin disebabkan oleh kesilapan konfigurasi atau penyerang memintas sambungan anda.</translation>
 <translation id="4854439747658464978">Ketahui lebih lanjut tentang enjin carian anda dalam Jatter</translation>
@@ -5082,6 +5091,7 @@ Butiran tambahan:
 <translation id="7112073964714279959">Jatter akan menawarkan untuk menyimpan kad tersebut pada <ph name="IDS_AUTOFILL_GOOGLE_WALLET_TITLE" /> apabila anda menggunakan kad tersebut pada masa hadapan</translation>
 <translation id="7227026625971485498">Jatter cuba menghidupkan Windows Hello untuk mengisikan kata laluan.</translation>
 <translation id="7243440609991803284">Penyerang pada laman yang cuba anda lawati mungkin memasang perisian berbahaya yang mencuri atau memadamkan perkara seperti kata laluan, foto, mesej atau nombor kad kredit anda. Jatter amat mengesyorkan untuk kembali ke tempat selamat. <ph name="BEGIN_LEARN_MORE_LINK" />Ketahui lebih lanjut tentang amaran ini<ph name="END_LEARN_MORE_LINK" /></translation>
+<translation id="7276293499789137961">Untuk menggunakan mikrofon anda, beri Jatter akses pada <ph name="LINK" />.</translation>
 <translation id="7278169518018955199">Urus Kad Kesetiaan...</translation>
 <translation id="7315233583169649042">Anda mungkin akan kehilangan akses kepada Google Account anda. Jatter mengesyorkan supaya anda menukar kata laluan sekarang. Anda akan diminta untuk log masuk.</translation>
 <translation id="7343480903878203987">Tetapan Google Wallet anda digunakan pada maklumat yang disimpan daripada Jatter</translation>
@@ -5093,6 +5103,8 @@ Butiran tambahan:
 <translation id="7754652526634166111">Anda boleh menukar enjin carian anda pada bila-bila masa dalam tetapan Jatter.</translation>
 <translation id="7948902316925337630">Sahkan identiti anda supaya maklumat pembayaran anda boleh diisikan oleh Jatter.</translation>
 <translation id="7969585368843629592">Lancarkan semula Jatter</translation>
+<translation id="8074474342995339008">Pentadbir anda boleh membuat perubahan pada profil dan penyemak imbas anda dari jauh, menganalisis maklumat tentang penyemak imbas melalui pelaporan dan melaksanakan tugas penting yang lain. Aktiviti pada peranti ini mungkin turut diurus di luar Jatter.  <ph name="BEGIN_LINK" />Ketahui lebih lanjut<ph name="END_LINK" /></translation>
+<translation id="8213907876468616787">Untuk menggunakan lokasi anda, beri Jatter akses dalam <ph name="LINK" />.</translation>
 <translation id="8230770143715446593">Buat autolengkap kod pengesahan yang digunakan oleh laman untuk meningkatkan keselamatan anda. Jatter boleh mendapatkan kod ini daripada Gmail anda. <ph name="BEGIN_LINK" />Ketahui perihal ciri ini dengan lebih lanjut<ph name="LINK_END" /></translation>
 <translation id="8248936382635214118">Ketahui tentang cara Jatter melindungi kata laluan anda</translation>
 <translation id="8316078631880294236">Penyerang pada laman yang cuba anda lawati mungkin memperdaya anda untuk memasang perisian berbahaya yang menjejaskan cara anda menyemak imbas – contohnya, dengan menukar halaman utama atau menunjukkan iklan tambahan pada laman yang anda lawati. Jatter amat mengesyorkan untuk kembali kepada laman selamat untuk mengelakkan bahaya. <ph name="BEGIN_LEARN_MORE_LINK" />Ketahui lebih lanjut tentang amaran ini<ph name="END_LEARN_MORE_LINK" /></translation>
@@ -5107,5 +5119,6 @@ Butiran tambahan:
 <translation id="904939888875150363">Jatter boleh membuat autolengkap medan sukar yang mungkin terlepas daripada autolengkap standard</translation>
 <translation id="9049984464389805148">Enjin Carian anda dalam Jatter</translation>
 <translation id="9190350278980976217">Minta Gemini dalam Jatter</translation>
+<translation id="9205376117249646117">Anda boleh menarik diri daripada dasar ini dalam <ph name="BEGIN_LINK" />tetapan Penyegerakan Jatter<ph name="END_LINK" />.</translation>
 <!-- JATTER END -->
 </translationbundle>

@@ -4989,6 +4989,7 @@ Dodatkowe informacje:
 <translation id="1145151315518622388">Twoja wyszukiwarka w Jatter</translation>
 <translation id="1334357516811420510">Jatter lepiej rozumie formularze i szybciej je uzupełnia</translation>
 <translation id="1373920417972778491">Aby używać Menedżera haseł z pękiem kluczy macOS, uruchom ponownie Jatter i zezwól na dostęp do pęku kluczy. Po ponownym uruchomieniu karty zostaną otwarte.</translation>
+<translation id="1426752354383295064">Aby używać kamery, otwórz <ph name="LINK" /> i zezwól Jatter na dostęp.</translation>
 <translation id="1431664605040449917">Ten adres jest obecnie zapisany w Jatter. Aby używać go w różnych usługach Google, zapisz go na swoim koncie Google <ph name="ACCOUNT" />.</translation>
 <translation id="1443640414502255716">&lt;h4&gt;Krok 1. Zaloguj się w portalu&lt;/h4&gt;
     &lt;p&gt;Aby w miejscach takich jak kawiarnie czy lotniska korzystać z sieci Wi-Fi, trzeba się w nich zalogować. Aby pojawiła się strona logowania, otwórz stronę rozpoczynającą się od &lt;code&gt;http://&lt;/code&gt;.&lt;/p&gt;
@@ -5029,15 +5030,22 @@ Dodatkowe informacje:
 <translation id="3127536536218818871">Jatter zaleca zresetowanie hasła, jeśli zostało użyte na innej stronie.</translation>
 <translation id="3155505299131480085"><ph name="BEGIN_ENHANCED_PROTECTION_LINK" />Włącz silniejszą ochronę<ph name="END_ENHANCED_PROTECTION_LINK" />, aby korzystać z najwyższego poziomu zabezpieczeń Jatter</translation>
 <translation id="3353523650271374382">Administrator może zdalnie wprowadzać zmiany w Twoim profilu i przeglądarce, analizować informacje o przeglądarce za pomocą raportów i wykonywać inne niezbędne zadania. Aktywność na tym urządzeniu może być zarządzana również poza Jatter. <ph name="BEGIN_LINK" />Więcej informacji<ph name="END_LINK" /></translation>
+<translation id="347426686060844361">Jatter wykrył elementy, które często występują na stronach związanych z wyłudzaniem informacji, złośliwym oprogramowaniem lub oszustwami. <ph name="BEGIN_LINK" />Więcej informacji<ph name="END_LINK" /></translation>
+<translation id="3481413446689413727">Twoja nazwa użytkownika na urządzeniu i w Jatter</translation>
 <translation id="3512067550150875106">Przeglądarka Jatter próbuje wyświetlić hasła</translation>
 <translation id="3527013153166094882">Zazwyczaj łączysz się z witrynami w bezpieczny sposób, ale tym razem w Jatter nie udało się użyć bezpiecznego połączenia. Osoba przeprowadzająca atak może próbować podsłuchać lub zmodyfikować Twoje połączenie sieciowe. <ph name="BEGIN_LEARN_MORE_LINK" />Więcej informacji o tym ostrzeżeniu<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="3529920523510995297">Pomóż Jatter lepiej rozumieć i wypełniać złożone formularze z bezpiecznym przetwarzaniem danych na serwerach Google. Twoje informacje pozostaną prywatne i nikt ich nie zobaczy.</translation>
+<translation id="3628039101089093531">Strona została uproszczona przez Jatter, by było ją łatwiej przeczytać. Przeglądarka Jatter pobrała oryginalną stronę przez zabezpieczone połączenie.</translation>
 <translation id="3740876577924802859">Informacje z Twojego konta Google <ph name="USER_EMAIL" /> mogą pomóc Ci szybciej wypełniać formularze w Jatter</translation>
 <translation id="3787897650779523211">Przeglądarka Jatter chce sprawdzić, czy to Ty, zanim zmienisz ustawienia</translation>
+<translation id="3795973719572478026">Strona została uproszczona przez Jatter, by było ją łatwiej przeczytać. Przeglądarka Jatter pobrała oryginalną stronę przez niezabezpieczone połączenie.</translation>
 <translation id="3800797733779596510">{NUM_SOURCES,plural, =1{Jatter przestanie sugerować te informacje. Oryginalne źródło nie zostanie usunięte.}few{Jatter przestanie sugerować te informacje. Oryginalne źródła nie zostaną usunięte.}many{Jatter przestanie sugerować te informacje. Oryginalne źródła nie zostaną usunięte.}other{Jatter przestanie sugerować te informacje. Oryginalne źródła nie zostaną usunięte.}}</translation>
+<translation id="3863745586492209200">Administrator może zdalnie zmienić konfigurację przeglądarki. Aktywność na tym urządzeniu może być zarządzana również poza Jatter.</translation>
 <translation id="3874493190967429398">Jatter może teraz wykrywać i wypełniać więcej formularzy dzięki inteligentniejszemu rozpoznawaniu formularzy. W tym celu zawartość i adresy URL stron mogą być przetwarzane w przestrzeni prywatnej w chmurze. Zarządzaj w ustawieniach.</translation>
 <translation id="4091544193092060590">Jatter próbuje edytować formy płatności.</translation>
+<translation id="4127019977473977051">Gdy do Jatter są dodawane rozszerzenia, odpowiednie dane o nich są wysyłane do innych firm w celu przeanalizowania i mogą być widoczne dla administratora. Dane obejmują informacje o rozszerzeniach, takie jak nazwa, czas instalacji i źródło instalacji, a także o aktywności z nimi związanej (np. o zmianie kart, kontaktowaniu się z witrynami lub uzyskiwaniu dostępu do plików cookie). Te dane są zbierane zarówno w przypadku rozszerzeń zainstalowanych ze sklepu Jatter Web Store, jak i tych pobieranych z innych źródeł.</translation>
 <translation id="4313968926721262748">Usunąć adres domowy z autouzupełniania w Jatter?</translation>
+<translation id="4492021768073793831">Aby używać schowka, otwórz <ph name="LINK" /> i zezwól Jatter na dostęp.</translation>
 <translation id="4549138705794736325">Usunąć te informacje z autouzupełniania w Jatter?</translation>
 <translation id="4578429788436338836">Jatter <ph name="BEGIN_EMPHASIS" />nie zapisuje<ph name="END_EMPHASIS" />:
           <ph name="BEGIN_LIST" />
@@ -5045,6 +5053,7 @@ Dodatkowe informacje:
             <ph name="LIST_ITEM" />plików cookie ani danych witryn,
             <ph name="LIST_ITEM" />informacji podanych w formularzach.
           <ph name="END_LIST" /></translation>
+<translation id="4643099797653936403">Gdy Jatter oznacza zdarzenia związane z bezpieczeństwem, odpowiednie dane o nich są wysyłane do administratora. Mogą one obejmować adresy URL i tytuły stron odwiedzanych w Jatter, adresy URL stron, z których skopiowano dane, nazwy plików lub metadane, adresy IP, awarie przeglądarki lub kart oraz nazwę użytkownika, pod którą logujesz się w aplikacjach internetowych, na danym urządzeniu i w Jatter.</translation>
 <translation id="4740686722055949049">Ta przeglądarka nie jest zarządzana przez firmę ani inną organizację. Aktywność na tym urządzeniu może być zarządzana poza Jatter. <ph name="BEGIN_LINK" />Więcej informacji<ph name="END_LINK" /></translation>
 <translation id="4751608560480460047">Ten serwer nie może udowodnić, że należy do domeny <ph name="DOMAIN" />, ponieważ używa certyfikatu bezpieczeństwa, który nie jest zaufany przez Jatter ani konfigurację systemu do szyfrowania ruchu internetowego. Może to wynikać z błędnej konfiguracji lub przechwycenia połączenia.</translation>
 <translation id="4854439747658464978">Więcej informacji o wyszukiwarce w Jatter</translation>
@@ -5079,6 +5088,7 @@ Dodatkowe informacje:
 <translation id="7112073964714279959">Jatter zaproponuje zapisanie tego elementu w usłudze <ph name="IDS_AUTOFILL_GOOGLE_WALLET_TITLE" /> przy następnym użyciu</translation>
 <translation id="7227026625971485498">Jatter próbuje włączyć Windows Hello, aby wypełniać hasła.</translation>
 <translation id="7243440609991803284">Osoby przeprowadzające atak na stronę, którą próbujesz otworzyć, mogą zainstalować szkodliwe oprogramowanie, które kradnie lub usuwa takie dane jak hasła, zdjęcia, wiadomości czy numery kart kredytowych. Jatter zdecydowanie zaleca powrót do bezpieczeństwa. <ph name="BEGIN_LEARN_MORE_LINK" />Więcej informacji o tym ostrzeżeniu<ph name="END_LEARN_MORE_LINK" /></translation>
+<translation id="7276293499789137961">Aby używać mikrofonu, otwórz <ph name="LINK" /> i zezwól Jatter na dostęp.</translation>
 <translation id="7278169518018955199">Zarządzaj kartami lojalnościowymi…</translation>
 <translation id="7315233583169649042">Możesz stracić dostęp do swojego konta Google. Jatter zaleca natychmiastową zmianę hasła. Zobaczysz prośbę, by się zalogować.</translation>
 <translation id="7343480903878203987">Ustawienia Portfela Google mają zastosowanie do zapisywanych informacji z Jatter</translation>
@@ -5090,6 +5100,8 @@ Dodatkowe informacje:
 <translation id="7754652526634166111">W każdej chwili możesz zmienić wyszukiwarkę w Jatter.</translation>
 <translation id="7948902316925337630">Potwierdź swoją tożsamość, aby przeglądarka Jatter mogła uzupełnić dane do płatności.</translation>
 <translation id="7969585368843629592">Uruchom Jatter ponownie</translation>
+<translation id="8074474342995339008">Administrator może zdalnie wprowadzać zmiany w Twoim profilu i przeglądarce, analizować informacje o przeglądarce za pomocą raportów i wykonywać inne niezbędne zadania. Aktywność na tym urządzeniu może być zarządzana również poza Jatter.  <ph name="BEGIN_LINK" />Więcej informacji<ph name="END_LINK" /></translation>
+<translation id="8213907876468616787">Aby używać lokalizacji, otwórz <ph name="LINK" /> i zezwól Jatter na dostęp.</translation>
 <translation id="8230770143715446593">Autouzupełnianie kodów weryfikacyjnych używanych przez witryny w celu poprawy bezpieczeństwa. Jatter może pobierać te kody z Gmaila. <ph name="BEGIN_LINK" />Dowiedz się więcej o tej funkcji<ph name="LINK_END" /></translation>
 <translation id="8248936382635214118">Jak Jatter chroni Twoje hasła</translation>
 <translation id="8316078631880294236">Osoby przeprowadzające atak na stronę, którą próbujesz odwiedzić, mogą podstępem nakłonić Cię do zainstalowania szkodliwego oprogramowania wpływającego na sposób korzystania z internetu. Na przykład może ono zmienić stronę główną lub wyświetlać na odwiedzanych stronach dodatkowe reklamy. Jatter zdecydowanie zaleca powrót do zabezpieczeń, które pozwolą uniknąć szkód. <ph name="BEGIN_LEARN_MORE_LINK" />Więcej informacji o tym ostrzeżeniu<ph name="END_LEARN_MORE_LINK" /></translation>
@@ -5104,5 +5116,6 @@ Dodatkowe informacje:
 <translation id="904939888875150363">Jatter może automatycznie uzupełniać trudne pola, które standardowe autouzupełnianie mogłoby pominąć</translation>
 <translation id="9049984464389805148">Twoja wyszukiwarka w Jatter</translation>
 <translation id="9190350278980976217">Zapytaj Gemini w Jatter</translation>
+<translation id="9205376117249646117">Możesz zrezygnować z tej zasady w <ph name="BEGIN_LINK" />ustawieniach Synchronizacji Jatter<ph name="END_LINK" />.</translation>
 <!-- JATTER END -->
 </translationbundle>

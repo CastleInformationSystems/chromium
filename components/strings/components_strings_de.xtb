@@ -4989,6 +4989,7 @@ Weitere Details:
 <translation id="1145151315518622388">Deine Suchmaschine in Jatter</translation>
 <translation id="1334357516811420510">Jatter erkennt den Inhalt von Formularen besser und kann sie schneller automatisch ausfüllen</translation>
 <translation id="1373920417972778491">Wenn du den Passwortmanager mit dem macOS-Schlüsselbund verwenden möchtest, starte Jatter neu und erlaube den Zugriff auf den Schlüsselbund. Deine Tabs werden nach dem Neustart wieder geöffnet.</translation>
+<translation id="1426752354383295064">Wenn du deine Kamera verwenden möchtest, erlaube Jatter über die <ph name="LINK" /> den Zugriff darauf.</translation>
 <translation id="1431664605040449917">Diese Adresse ist derzeit in Jatter gespeichert. Wenn du sie in allen Google-Produkten verwenden möchtest, speichere sie in deinem Google-Konto (<ph name="ACCOUNT" />).</translation>
 <translation id="1443640414502255716">&lt;h4&gt;Schritt 1: Beim Portal anmelden&lt;/h4&gt;
     &lt;p&gt;An manchen Orten wie in Cafés oder auf Flughäfen ist in WLANs eine Anmeldung erforderlich. Um zur Anmeldeseite zu gelangen, besuche eine Seite, die mit &lt;code&gt;http://&lt;/code&gt; beginnt.&lt;/p&gt;
@@ -5029,15 +5030,22 @@ Weitere Details:
 <translation id="3127536536218818871">Jatter empfiehlt, dein Passwort zurückzusetzen, wenn du es auf anderen Websites verwendet hast.</translation>
 <translation id="3155505299131480085"><ph name="BEGIN_ENHANCED_PROTECTION_LINK" />Aktiviere den erweiterten Schutz<ph name="END_ENHANCED_PROTECTION_LINK" />, um für ein Höchstmaß an Sicherheit zu sorgen</translation>
 <translation id="3353523650271374382">Dein Administrator kann Änderungen an deinem Profil und Browser per Fernzugriff vornehmen, Informationen über den Browser durch Berichte analysieren und andere notwendige Aufgaben ausführen. Aktivitäten auf diesem Gerät können auch außerhalb von Jatter verwaltet werden. <ph name="BEGIN_LINK" />Weitere Informationen<ph name="END_LINK" /></translation>
+<translation id="347426686060844361">Jatter hat Details erkannt, die häufig auf Websites vorkommen, die mit Phishing, Malware oder Betrug in Verbindung gebracht werden. <ph name="BEGIN_LINK" />Weitere Informationen<ph name="END_LINK" /></translation>
+<translation id="3481413446689413727">Deine Nutzernamen auf dem Gerät und in Jatter</translation>
 <translation id="3512067550150875106">Der Jatter-Browser versucht, Passwörter anzuzeigen</translation>
 <translation id="3527013153166094882">Normalerweise verbindest du dich auf sichere Weise mit Websites, aber Jatter konnte dieses Mal keine verschlüsselte Verbindung herstellen. Möglicherweise versucht ein Angreifer, deine Onlineaktivitäten zu beobachten oder deine Netzwerkverbindung zu modifizieren. <ph name="BEGIN_LEARN_MORE_LINK" />Weitere Informationen zu dieser Warnung<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="3529920523510995297">Hilf Jatter, komplexe Formulare besser zu verstehen und auszufüllen, indem Daten sicher auf Google-Servern verarbeitet werden. Deine Informationen bleiben privat und werden von niemandem überprüft.</translation>
+<translation id="3628039101089093531">Diese Seite wird in Jatter vereinfacht dargestellt, damit sie leichter zu lesen ist. Die Originalseite hat Jatter über eine sichere Verbindung abgerufen.</translation>
 <translation id="3740876577924802859">Mit den Informationen aus deinem Google-Konto <ph name="USER_EMAIL" /> kannst du Formulare in Jatter schneller ausfüllen</translation>
 <translation id="3787897650779523211">Der Jatter-Browser möchte deine Identität bestätigen, bevor du Einstellungen änderst</translation>
+<translation id="3795973719572478026">Diese Seite wird in Jatter vereinfacht dargestellt, damit sie leichter zu lesen ist. Die Originalseite hat Jatter über eine unsichere Verbindung abgerufen.</translation>
 <translation id="3800797733779596510">{NUM_SOURCES,plural, =1{Jatter schlägt diese Informationen nicht mehr vor. Die ursprüngliche Quelle wird nicht gelöscht.}other{Jatter schlägt diese Informationen nicht mehr vor. Die ursprünglichen Quellen werden nicht gelöscht.}}</translation>
+<translation id="3863745586492209200">Dein Administrator kann die Browsereinstellungen per Remote-Zugriff ändern. Aktivitäten auf diesem Gerät können auch außerhalb von Jatter verwaltet werden.</translation>
 <translation id="3874493190967429398">Jatter kann jetzt dank der optimierten Formularbearbeitung noch mehr Formulare erkennen und ausfüllen. Dazu können Seiteninhalte und URLs in einem vertraulichen Profil in der Cloud verarbeitet werden. Du kannst diese Funktion in den Einstellungen verwalten.</translation>
 <translation id="4091544193092060590">Jatter versucht, Zahlungsmethoden zu bearbeiten.</translation>
+<translation id="4127019977473977051">Wenn Erweiterungen zu Jatter hinzugefügt werden, werden relevante Daten zu diesen Erweiterungen zur Analyse an Dritte gesendet und können für deinen Administrator sichtbar sei. Die Daten umfassen Informationen zu den Erweiterungen wie Name, Installationszeit, Installationsquelle sowie Aktivitäten, die mit diesen Erweiterungen verknüpft sind (z. B. das Wechseln von Tabs, das Kontaktieren von Websites oder der Zugriff auf Cookies). Diese Daten werden für Erweiterungen erhoben, die aus dem Jatter Web Store und von Quellen außerhalb des Stores stammen.</translation>
 <translation id="4313968926721262748">Privatadresse aus Jatter Autofill entfernen?</translation>
+<translation id="4492021768073793831">Wenn du deine Zwischenablage verwenden möchtest, erlaube Jatter über die <ph name="LINK" /> den Zugriff darauf.</translation>
 <translation id="4549138705794736325">Diese Informationen aus Jatter Autofill entfernen?</translation>
 <translation id="4578429788436338836">Jatter speichert folgende Daten <ph name="BEGIN_EMPHASIS" />nicht<ph name="END_EMPHASIS" />:
           <ph name="BEGIN_LIST" />
@@ -5045,6 +5053,7 @@ Weitere Details:
             <ph name="LIST_ITEM" />Cookies und Websitedaten
             <ph name="LIST_ITEM" />In Formulare eingegebene Informationen
           <ph name="END_LIST" /></translation>
+<translation id="4643099797653936403">Wenn Jatter Sicherheitshinweise meldet, werden relevante Informationen an deinen Administrator gesendet. Dazu gehören z. B. URLs und Titel der von dir in Jatter besuchten Seiten, URLs von Seiten, von denen du Daten kopiert hast, Dateinamen oder Metadaten, IP-Adressen, Browser- oder Tab-Abstürze sowie der Nutzername, den du zum Anmelden in Webanwendungen, auf deinem Gerät und in Jatter verwendest.</translation>
 <translation id="4740686722055949049">Dieser Browser wird nicht von einem Unternehmen oder einer anderen Organisation verwaltet. Aktivitäten auf diesem Gerät können außerhalb von Jatter verwaltet werden. <ph name="BEGIN_LINK" />Weitere Informationen<ph name="END_LINK" /></translation>
 <translation id="4751608560480460047">Dieser Server konnte nicht beweisen, dass er <ph name="DOMAIN" /> ist, da er ein Sicherheitszertifikat verwendet, das von Jatter oder deiner Systemkonfiguration für die Verschlüsselung von Web-Traffic nicht als vertrauenswürdig eingestuft wird. Mögliche Gründe sind eine fehlerhafte Konfiguration oder ein Angreifer, der deine Verbindung abfängt.</translation>
 <translation id="4854439747658464978">Weitere Informationen zu deiner Suchmaschine in Jatter</translation>
@@ -5079,6 +5088,7 @@ Weitere Details:
 <translation id="7112073964714279959">Wenn du das nächste Mal auf die Daten zugreifst, wirst du von Jatter gefragt, ob sie in <ph name="IDS_AUTOFILL_GOOGLE_WALLET_TITLE" /> gespeichert werden sollen</translation>
 <translation id="7227026625971485498">Jatter versucht, Windows Hello zum Ausfüllen von Passwörtern zu aktivieren.</translation>
 <translation id="7243440609991803284">Auf dieser Website besteht die Gefahr, dass Angreifer Schadsoftware installieren, mit der beispielsweise Passwörter, Fotos, Nachrichten oder Kreditkartennummern gestohlen oder gelöscht werden können. Jatter rät dringend dazu, auf den Button „Zurück zu sicherer Website“ zu klicken. <ph name="BEGIN_LEARN_MORE_LINK" />Weitere Informationen zu dieser Warnung<ph name="END_LEARN_MORE_LINK" /></translation>
+<translation id="7276293499789137961">Wenn du dein Mikrofon verwenden möchtest, erlaube Jatter über die <ph name="LINK" /> den Zugriff darauf.</translation>
 <translation id="7278169518018955199">Kundenkarten verwalten…</translation>
 <translation id="7315233583169649042">Du könntest den Zugriff auf dein Google-Konto verlieren. Jatter empfiehlt dir, dein Passwort jetzt zu ändern. Du wirst dazu aufgefordert, dich anzumelden.</translation>
 <translation id="7343480903878203987">Deine Google Wallet-Einstellungen gelten für Informationen, die in Jatter gespeichert wurden</translation>
@@ -5090,6 +5100,8 @@ Weitere Details:
 <translation id="7754652526634166111">Du kannst deine Suchmaschine jederzeit in den Einstellungen von Jatter ändern.</translation>
 <translation id="7948902316925337630">Bestätige deine Identität, damit Jatter deine Zahlungsinformationen eingeben kann.</translation>
 <translation id="7969585368843629592">Jatter neu starten</translation>
+<translation id="8074474342995339008">Dein Administrator kann Änderungen an deinem Profil und Browser per Fernzugriff vornehmen, Informationen über den Browser durch Berichte analysieren und andere notwendige Aufgaben ausführen. Aktivitäten auf diesem Gerät können auch außerhalb von Jatter verwaltet werden.  <ph name="BEGIN_LINK" />Weitere Informationen<ph name="END_LINK" /></translation>
+<translation id="8213907876468616787">Wenn du deinen Standort verwenden möchtest, erlaube Jatter über die <ph name="LINK" /> den Zugriff darauf.</translation>
 <translation id="8230770143715446593">Bestätigungscodes, die Websites verwenden, um die Sicherheit zu erhöhen, automatisch ausfügen. Jatter kann diese Codes aus deinem Gmail-Konto abrufen. <ph name="BEGIN_LINK" />Weitere Informationen zu dieser Funktion<ph name="LINK_END" /></translation>
 <translation id="8248936382635214118">Informationen dazu, wie du deine Passwörter mit Jatter schützen kannst</translation>
 <translation id="8316078631880294236">Auf dieser Website besteht die Gefahr, dass Angreifer dich zur Installation von Schadsoftware verleiten möchten, die deine Internetnutzung beeinträchtigt. Solche Software könnte zum Beispiel deine Startseite ändern oder auf Websites zusätzliche Werbung einblenden. Jatter rät dringend dazu, auf den Button „Zurück zu sicherer Website“ zu klicken. <ph name="BEGIN_LEARN_MORE_LINK" />Weitere Informationen zu dieser Warnung<ph name="END_LEARN_MORE_LINK" /></translation>
@@ -5104,5 +5116,6 @@ Weitere Details:
 <translation id="904939888875150363">Jatter kann auch Felder automatisch ausfüllen, die von der Standard-Autofill-Funktion möglicherweise nicht erkannt werden</translation>
 <translation id="9049984464389805148">Deine Suchmaschine in Jatter</translation>
 <translation id="9190350278980976217">Stattdessen Gemini in Jatter fragen</translation>
+<translation id="9205376117249646117">Du kannst diese Richtlinie in den <ph name="BEGIN_LINK" />Einstellungen für die Jatter-Synchronisierung<ph name="END_LINK" /> deaktivieren.</translation>
 <!-- JATTER END -->
 </translationbundle>

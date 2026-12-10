@@ -4984,6 +4984,7 @@ Imininingwane engeziwe:
 <translation id="1099483944941400651">I-Jatter izama ukuvala i-Windows Hello yokugcwalisa amaphasiwedi.</translation>
 <translation id="1145151315518622388">Injini yakho yokusesha ku-Jatter</translation>
 <translation id="1334357516811420510">IJatter iwaqonda kangcono amafomu futhi ingakugcwalisela wona ngokuzenzekelayo ngokushesha</translation>
+<translation id="1426752354383295064">Ukuze usebenzise ikhamera yakho, nikeza i-Jatter ukufinyelela ku-<ph name="LINK" />.</translation>
 <translation id="1431664605040449917">Leli kheli okwamanje lilondolozwa ku-Jatter. Ukuze uyisebenzise emikhiqizweni ye-Google, yilondoloze ku-Google Account yakho, <ph name="ACCOUNT" />.</translation>
 <translation id="1443640414502255716">&lt;h4&gt;Isinyathelo 1: Ngena ngemvume kuphothali&lt;/h4&gt;
     &lt;p&gt;Amanethiwekhi e-Wi-Fi endaweni efana namakhefi noma izikhumulo zezindiza adinga ukuthi ungene ngemvume. Ukuze ubone ikhasi lokungena ngemvume, vakashela ikhasi elisebenzisa &lt;code&gt;http://&lt;/code&gt;.&lt;/p&gt;
@@ -5021,15 +5022,23 @@ Imininingwane engeziwe:
 <translation id="3127536536218818871">I-Jatter incoma ukusetha kabusha iphasiwedi yakho uma uphinde wayisebenzisa kwamanye amasayithi.</translation>
 <translation id="3155505299131480085"><ph name="BEGIN_ENHANCED_PROTECTION_LINK" />Vula ukuvikela okuthuthukisiwe<ph name="END_ENHANCED_PROTECTION_LINK" /> ukuze uthole izinga eliphakeme lokuvikeleka kwe-Jatter</translation>
 <translation id="3353523650271374382">Umlawuli wakho angenza izinguquko kuphrofayela yakho nebhrawuza ekude, ahlaziye ulwazi mayelana nebhrawuza ngokubika, futhi enze eminye imisebenzi edingekayo. Umsebenzi okule divayisi ungaphinda uphathwe ngaphandle kwe-Jatter. <ph name="BEGIN_LINK" />Funda kabanzi<ph name="END_LINK" /></translation>
+<translation id="347426686060844361">I-Jatter ithole imininingwane evamile kumasayithi ahlotshaniswa nobugebengu bokweba imininingwane ebucayi, uhlelo olungayilungele ikhompyutha, noma imikhonyovu. <ph name="BEGIN_LINK" />Funda kabanzi<ph name="END_LINK" /></translation>
+<translation id="3481413446689413727">Igama lomsebenzisi ledivayisi yakho negama lomsebenzisi le-Jatter</translation>
 <translation id="3527013153166094882">Ngokuvamile uxhuma kumasayithi ngokuphephile, kodwa i-Jatter ayikwazanga ukuvikela uxhumo kulokhu. Umhlaseli kungenzeka ukuthi uzama ukulalela noma ukuguqula uxhumo lwakho lwenethiwekhi. <ph name="BEGIN_LEARN_MORE_LINK" />Funda kabanzi mayelana nalesi sixwayiso<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="3529920523510995297">Siza iJatter iqonde kangcono futhi igcwalise amafomu ayinkimbinkimbi ngokucubungula ngokuphephile idatha kumaseva eGoogle. Imininingwane yakho ihlala iyimfihlo futhi ayibuyekezwa yinoma ngubani.</translation>
+<translation id="3628039101089093531">I-Jatter yenze leli khasi laba lula okwenza kube lula ukufunda. I-Jatter ibuyise ikhasi langempela ngaphezulu kokuxhumeka okuphephile.</translation>
+<translation id="3795973719572478026">I-Jatter yenze leli khasi laba lula okwenza kube lula ukufunda. I-Jatter ibuyise ikhasi langempela ngaphezulu kokuxhumeka okungaphephile.</translation>
+<translation id="3863745586492209200">Umlawuli wakho angaguqula ukusethwa kwesiphequluli sakho akude. Umsebenzi kule divayisi ungaphinda aphathwe ngaphandle kwe-Jatter.</translation>
 <translation id="4091544193092060590">I-Jatter izama ukuhlela izindlela zokukhokha.</translation>
+<translation id="4127019977473977051">Uma izandiso zifakwa kuChrome, idatha ehambisanayo emayelana nalezi zandiso ithunyelwa ezinkampanini ezingahlangene ngqo ukuze ihlaziywe futhi ingase ibonakale kumlawuli wakho. Idatha ibandakanya imininingwane emayelana nezandiso ezinjengegama, isikhathi sokufaka, umthombo wokufaka kanye nomsebenzi ohlobene nalezi zandiso (njengokushintsha amathebhu, ukuthintana namawebhusayithi, noma ukufinyelela amakhukhi). Le datha iqoqelwa izandiso ezifakwa ngeChrome Web Store kanye nezandiso ezingaphandle kwesitolo.</translation>
+<translation id="4492021768073793831">Ukuze usebenzise ibhodi yokunamathisela, nikeza ukufinyelela kuChrome kokuthi <ph name="LINK" />.</translation>
 <translation id="4578429788436338836">I-Jatter <ph name="BEGIN_EMPHASIS" />ngeke ilondoloze<ph name="END_EMPHASIS" />:
           <ph name="BEGIN_LIST" />
             <ph name="LIST_ITEM" />Umlando wakho wokuphequlula
             <ph name="LIST_ITEM" />Idatha yamakhukhi neyesayithi
             <ph name="LIST_ITEM" />Ulwazi olufakwe ngamafomu
           <ph name="END_LIST" /></translation>
+<translation id="4643099797653936403">Uma imicimbi yokuphepha imakwe yiChrome, idatha efanele yaleyo micimbi ithunyelwa kumlawuli wakho. Lokhu kungabandakanya ama-URL nezihloko zamakhasi owavakashelayo kuChrome, ama-URL amakhasi okopishe idatha kuwo, amagama amafayela noma imethadatha, amakheli e-IP, ukuphahlazeka kwebhrawuza noma kwethebhu, kanye negama lomsebenzisi olisebenzisayo ukungena ngemvume kuma-app asuselwe kuwebhu, kudivayisi yakho nakuChrome.</translation>
 <translation id="4740686722055949049">Lesi siphequluli asiphethwe inkampani noma enye inhlangano. Umsebenzi okule divayisi ungaphathwa ngaphandle kwe-Jatter. <ph name="BEGIN_LINK" />Funda kabanzi<ph name="END_LINK" /></translation>
 <translation id="4751608560480460047">Le seva ayikwazanga ukufakazela ukuthi iyi-<ph name="DOMAIN" /> ngoba isebenzisa isitifiketi sokuvikeleka esingathenjwa yiJatter noma ukulungiselelwa kwesistimu yakho yokubethela kwethrafikhi yewebhu. Lokhu kungase kubangelwe ukungalungiseki kahle, noma umhlaseli uhlangabeze ukuxhumeka kwakho.</translation>
 <translation id="4854439747658464978">Funda kabanzi mayelana nenjini yakho yokusesha ku-Jatter</translation>
@@ -5055,6 +5064,7 @@ Imininingwane engeziwe:
 <translation id="6998855880760840399">Gcwalisa ngokuzenzakalelayo leli khadi ngokuphathelene nokuthenga okwenziwe kuJatter lapho lilondolozelwe ukusetshenziswa neGoogle Pay</translation>
 <translation id="7227026625971485498">I-Jatter izama ukuvula i-Windows Hello ukuze igcwalise amaphasiwedi.</translation>
 <translation id="7243440609991803284">Abahlaseli esayithini ozame ukulivakashela bangase bafake isofthiwe eyingozi entshontsha noma esusa izinto ezifana namaphasiwedi wakho, izithombe, imilayezo, noma izinombolo zekhadi lesikweletu. IChrome incoma ngokuqinile ukuthi ubuyele endaweni ephephile. <ph name="BEGIN_LEARN_MORE_LINK" />Funda kabanzi mayelana nalesi sexwayiso<ph name="END_LEARN_MORE_LINK" /></translation>
+<translation id="7276293499789137961">Ukuze usebenzise imakrofoni yakho, nikeza i-Jatter ukufinyelela ku-<ph name="LINK" />.</translation>
 <translation id="7278169518018955199">Lawula Amakhadi Oboqotho...</translation>
 <translation id="7315233583169649042">Ungalahlekelwa wukufinyelela ku-akhawunti yakho ye-Google. I-Jatter incoma ukuthi ushintshe iphasiwedi yakho manje. Uzocelwa ukuthi ungene ngemvume.</translation>
 <translation id="7413403943200348112">Phatha izindlela zokukhokha...</translation>
@@ -5064,6 +5074,8 @@ Imininingwane engeziwe:
 <translation id="7754652526634166111">Ungashintsha injini yakho yokusesha nganoma isiphi isikhathi kumasethingi e-Jatter.</translation>
 <translation id="7948902316925337630">Qinisekisa ukuthi nguwe ukuze i-Jatter izokwazi ukugcwalisa ulwazi lwakho lokukhokha.</translation>
 <translation id="7969585368843629592">Phinda uqalise i-Jatter</translation>
+<translation id="8074474342995339008">Umlawuli wakho angenza izinguquko kuphrofayela yakho nebhrawuza ekude, ahlaziye ulwazi mayelana nebhrawuza ngokubika, futhi enze eminye imisebenzi edingekayo. Umsebenzi kule divayisi ungaphinda uphathwe ngaphandle kwe-Jatter.  <ph name="BEGIN_LINK" />Funda kabanzi<ph name="END_LINK" /></translation>
+<translation id="8213907876468616787">Ukuze usebenzise indawo yakho, nika iChrome ukufinyelela ku-<ph name="LINK" />.</translation>
 <translation id="8248936382635214118">Funda ngendlela iChrome evikela ngayo amaphasiwedi akho</translation>
 <translation id="8316078631880294236">Abahlaseli esayithini ozame ukuyivakashela bangase bakukhohlise bakwenze ufake isofthiwe elimazayo ethinta indlela obhrawuza ngayo — ngokwesibonelo, ngokushintsha ikhasi eliyisiqalo noma ngokubonisa izikhangiso ezengeziwe kumasayithi owavakashelayo. IChrome incoma ngokuqinile ukubuyela endaweni ephephile ukuze ugweme ukulimala. <ph name="BEGIN_LEARN_MORE_LINK" />Funda kabanzi mayelana nalesi sixwayiso<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="8365366153638540219">Ngokuvamile uxhuma kumasayithi ngokuphephile, kodwa iChrome ayikwazanga ukuvikela ukuxhuma okuvikelekile kulokhu. Umhlaseli kungenzeka ukuthi uzama ukulalela noma ukuguqula uxhumo lwakho lwenethiwekhi. <ph name="LEARN_MORE" /></translation>
@@ -5075,5 +5087,6 @@ Imininingwane engeziwe:
 <translation id="8950263190974688132">I-<ph name="SITE" /> ngokuvamile isebenzisa ukubethela ukuvikela ulwazi lwakho. Uma i-Jatter izame ukuxhuma ku-<ph name="SITE" /> ngalesi sikhathi, iwebhusayithi ithumele emuva imininingwane engavamile nengalungile. Lokhu kungenzeka uma umhlaseli ezama ukuzenza i-<ph name="SITE" />, noma isikrini sokungena se-Wi-Fi siphazamise uxhumo. Ulwazi lwakho lusaphephile ngoba i-Jatter imise uxhumo ngaphambi kokuthi idatha ishintshwe.</translation>
 <translation id="904939888875150363">IJatter ingagcwalisa ngokuzenzekela izinkambu ezinzima ukuthi ukuzigcwalisela okujwayelekile kungase kuziphuthe</translation>
 <translation id="9049984464389805148">Injini Yakho Yokusesha ku-Jatter</translation>
+<translation id="9205376117249646117">Ungakhetha ukuphuma kule nqubomgomo <ph name="BEGIN_LINK" />kumasethingi Okuvumelanisa kweJatter<ph name="END_LINK" />.</translation>
 <!-- JATTER END -->
 </translationbundle>
