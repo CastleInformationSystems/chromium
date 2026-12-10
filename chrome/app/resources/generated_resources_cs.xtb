@@ -9641,6 +9641,7 @@ Informace o tom, jaká data Google shromažďuje a proč je shromažďuje, naj
         <ph name="BREAK" />
         <ph name="BREAK" />
         Nastavení můžete spravovat v nabídce karty. Další možnosti zobrazíte v sekci Přizpůsobit Jatter.</translation>
+<translation id="3729745199295657360"><ph name="TASK_TITLE" />: Pracuji na vašem úkolu pro aplikaci Gemini v Chromu. Další aktuální informace sledujte v Chromu</translation>
 <translation id="3741702540113762399">Světlý</translation>
 <translation id="3755652399692327650">Otevřít Internetový obchod Jatter</translation>
 <translation id="3891596690443291021">Kalendář Outlook</translation>
@@ -9649,6 +9650,7 @@ Informace o tom, jaká data Google shromažďuje a proč je shromažďuje, naj
 <translation id="4040998952382332972">Navštívit Internetový obchod Jatter</translation>
 <translation id="4178660878880284473">Nástroje Jatter pro práci se soubory</translation>
 <translation id="4217592678652523517">Smluvní podmínky prohlížeče Jatter se 31. března změní</translation>
+<translation id="4240070449741833164">Pracuji na vašem úkolu pro aplikaci Gemini v Chromu. Další aktuální informace sledujte v Chromu</translation>
 <translation id="4300915758549632296">V nabídce Přizpůsobit Jatter můžete dát prohlížeči kdykoli nový vzhled</translation>
 <translation id="4365551071641391061">Spustit Jatter</translation>
 <translation id="4401124192655482085">Zobrazují se vám návrhy, jak si Jatter přizpůsobit, aby vám lépe pomáhal s každodenními potřebami.
@@ -9701,12 +9703,14 @@ Informace o tom, jaká data Google shromažďuje a proč je shromažďuje, naj
 <translation id="7254806808222796864">Soubor <ph name="FILENAME" /> může být nebezpečný. Pokud chcete, aby ho Jatter ověřil, zadejte heslo. Případně ho můžete stáhnou přímo.</translation>
 <translation id="7266534560956188919">Odešle obfuskovanou část adresy URL do Googlu prostřednictvím serveru pro ochranu soukromí, který skryje vaši IP adresu. Pokud se web pokusí odcizit vám heslo nebo když stáhnete škodlivý soubor, může Jatter do Googlu odeslat také adresy URL, včetně částí obsahu stránky</translation>
 <translation id="7310422217257945801">Staré verze aplikací pro Jatter se po prosinci 2022 neotevřou. Můžete si ověřit, zda není k dispozici nová verze.</translation>
+<translation id="7322380466054643822">Přejít do Chromu</translation>
 <translation id="7528018549059689388">Pokud obrázek nemá užitečný popis, Jatter se vám jej pokusí poskytnout. Za účelem vytváření popisů jsou obrázky odesílány do Googlu.</translation>
 <translation id="7928527766548593184">Gemini může na tomto zařízení používat automatické procházení, pouze pokud je zařízení probuzené a je spuštěný Jatter.</translation>
 <translation id="7969585368843629592">Znovu spustit Jatter</translation>
 <translation id="7978464354593862733">Jatter ověřuje instalační balíček</translation>
 <translation id="8219950517453934779">Po prosinci 2022 již na zařízeních s Linuxem nebude možné otevírat staré verze aplikací pro Jatter. Můžete si ověřit, zda není k dispozici nová verze.</translation>
 <translation id="8240702136157337461">Jatter resetoval některá nastavení</translation>
+<translation id="8252322237210474660"><ph name="TASK_TITLE" />: Gemini má úkol hotový. Můžete si ho prohlédnout v Chromu</translation>
 <translation id="8485347637183449228">Tmavý</translation>
 <translation id="8520281386849436045">Další informace o nepodporovaných aplikacích pro Jatter</translation>
 <translation id="8547533567637633709">Nechte Jatter procházet internet za vás</translation>

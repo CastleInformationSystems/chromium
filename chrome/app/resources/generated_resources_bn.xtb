@@ -9686,6 +9686,7 @@
         
 আপনি কার্ড মেনু থেকে সেটিংস ম্যানেজ করতে পারেন বা কাস্টমাইজ Jatter-এ আরও বিকল্প দেখতে পারেন।</translation>
 <translation id="3700812237843141254"><ph name="APP_NAME" />-এর জন্য পাসকী তৈরি করতে, Password Manager চালু থাকতে হবে</translation>
+<translation id="3729745199295657360"><ph name="TASK_TITLE" />: Jatter-এ আপনার Gemini অ্যাপ টাস্কে কাজ করা হচ্ছে। আরও আপডেটের জন্য Jatter চেক করুন</translation>
 <translation id="3741702540113762399">লাইট</translation>
 <translation id="3755652399692327650">Jatter ওয়েব স্টোর খুলুন</translation>
 <translation id="3760153688434998813"><ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" /> থেকে একই ধরনের এক্সটেনশন দিয়ে এটি সরান অথবা বদল করুন</translation>
@@ -9698,6 +9699,7 @@
 <translation id="4178660878880284473">Jatter ফাইল ইউটিলিটি</translation>
 <translation id="4217592678652523517">৩১ মার্চ থেকে Jatter-এর 'পরিষেবার শর্তাবলী'-তে পরিবর্তন হতে চলেছে</translation>
 <translation id="423689678028297989">এই সাইটের জন্য আপনার ব্যবহারকারীর নাম যোগ করুন, যাতে Password Manager আপনার সাইন-ইন সংক্রান্ত তথ্য সেভ করতে পারে</translation>
+<translation id="4240070449741833164">Jatter-এ আপনার Gemini অ্যাপ টাস্কে কাজ করা হচ্ছে। আরও আপডেটের জন্য Jatter চেক করুন</translation>
 <translation id="4275665927754740105"><ph name="ACCOUNT_NAME" />-এর জন্য আপনার পাসকী Password Manager-এ সেভ করা হবে। আপনাকে এটি শুধুমাত্র একবারই করতে হবে।</translation>
 <translation id="4300915758549632296">আপনি এখন 'Jatter কাস্টমাইজ করুন' মেনু থেকে যেকোনও সময় ব্রাউজারের একটি নতুন লুক দিতে পারবেন</translation>
 <translation id="4365551071641391061">Jatter খুলুন</translation>
@@ -9768,6 +9770,7 @@
 <translation id="7254806808222796864"><ph name="FILENAME" /> বিপজ্জনক হতে পারে। আপনি যদি চান যে, Jatter-এর মাধ্যমে যাচাই করা হোক, সেক্ষেত্রে কোনও পাসওয়ার্ড যোগ করুন বা আপনি এটি সরাসরি ডাউনলোড করতে পারবেন।</translation>
 <translation id="7266534560956188919">সেই সাইটের URL-এর অস্পষ্ট অংশ গোপনীয়তা সার্ভারের মাধ্যমে Google-এ পাঠায়। এই সার্ভার আপনার IP অ্যাড্রেস লুকিয়ে রাখে। যদি কোনও সাইট আপনার পাসওয়ার্ড চুরি করার চেষ্টা করে বা আপনি কোনও ক্ষতিকারক ফাইল ডাউনলোড করলে, Jatter, পৃষ্ঠার কিছু কন্টেন্ট সহ URL ও হয়ত Google-এ পাঠাতে পারে।</translation>
 <translation id="7310422217257945801">ডিসেম্বর ২০২২ এর পর থেকে Jatter অ্যাপের পুরনো ভার্সন আর খুলবে না। নতুন ভার্সন উপলভ্য আছে কিনা তা আপনি এই ভাবে দেখে নিতে পারেন।</translation>
+<translation id="7322380466054643822">Jatter এ যান</translation>
 <translation id="7445593567054550432">আপনি Password Manager-এ এটি অ্যাক্সেস করতে পারবেন</translation>
 <translation id="7470583050503067969">Jatter-এর আপডেট বজায় রাখা সম্পর্কে আরও জানুন</translation>
 <translation id="7528018549059689388">যদি ছবিতে প্রয়োজনীয় বিবরণ দেওয়া না থাকে, তাহলে Jatter আপনাকে একটি বিবরণ দেওয়ার চেষ্টা করবে। বিবরণ তৈরির জন্য, Google-এ ছবি পাঠানো হয়।</translation>
@@ -9781,6 +9784,7 @@
 <translation id="8067641145951735763">আপনার নিজস্ব <ph name="BEGIN_LINK" />সিঙ্ক পাসফ্রেজ<ph name="END_LINK" /> দিয়ে সিঙ্ক করা ডেটা এনক্রিপ্ট করুন। Google Pay থেকে পেমেন্ট পদ্ধতি এবং ঠিকানা এনক্রিপ্ট করা হবে না। Jatter থেকে ব্রাউজিং ইতিহাস সিঙ্ক হবে না।</translation>
 <translation id="8219950517453934779">ডিসেম্বর ২০২২-এর পরে, Linux ডিভাইসে Jatter অ্যাপের পুরনো ভার্সন আর খুলবে না। নতুন ভার্সন উপলভ্য আছে কিনা তা আপনি চেক করতে পারবেন।</translation>
 <translation id="8240702136157337461">Jatter এই সেটিংস রিসেট করেছে</translation>
+<translation id="8252322237210474660"><ph name="TASK_TITLE" />: Gemini আপনার টাস্ক সম্পূর্ণ করেছে, আপনি এটি Jatter-এ দেখতে পারবেন।</translation>
 <translation id="830937107352769022">আপনার Jatter প্রোফাইল</translation>
 <translation id="8418368777570987589">Jatter-এ AI</translation>
 <translation id="8485347637183449228">ডার্ক</translation>

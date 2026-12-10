@@ -9664,6 +9664,7 @@ To može da obuhvata informacije o instaliranom softveru, fajlovima, pregledaču
         <ph name="BREAK" />
         <ph name="BREAK" />
         Možete da upravljate podešavanjima iz  menija kartice ili da vidite još opcija u meniju Prilagodite Jatter.</translation>
+<translation id="3729745199295657360"><ph name="TASK_TITLE" />: Radimo na zadatku za aplikaciju Gemini u Jatter-u. Proverite da li ima još ažuriranja za Jatter</translation>
 <translation id="3741702540113762399">Svetla</translation>
 <translation id="3755652399692327650">Otvorite Jatter veb-prodavnicu</translation>
 <translation id="3868565427637623307">Kada ste prijavljeni u Jatter pomoću istog naloga, možete brzo da šaljete linkove između uređaja</translation>
@@ -9673,6 +9674,7 @@ To može da obuhvata informacije o instaliranom softveru, fajlovima, pregledaču
 <translation id="4040998952382332972">Posetite Jatter veb-prodavnicu</translation>
 <translation id="4178660878880284473">Jatter uslužni programi za datoteke</translation>
 <translation id="4217592678652523517">Jatter uslovi korišćenja usluge se menjaju 31. marta</translation>
+<translation id="4240070449741833164">Radimo na zadatku za aplikaciju Gemini u Jatter-u. Proverite da li ima još ažuriranja za Jatter</translation>
 <translation id="4300915758549632296">Sada možete da pređete na nov izgled u bilo kom trenutku iz menija Prilagodite Jatter</translation>
 <translation id="4365551071641391061">Otvori Jatter</translation>
 <translation id="4401124192655482085">Prikazuju vam se predlozi za personalizaciju Jatter-a i kako da ga učinite moćnijim za svakodnevne potrebe.
@@ -9738,6 +9740,7 @@ To može da obuhvata informacije o instaliranom softveru, fajlovima, pregledaču
 <translation id="7254806808222796864">Fajl <ph name="FILENAME" /> može da bude opasan. Dodajte lozinku ako želite da ga Jatter verifikuje ili možete direktno da ga preuzmete.</translation>
 <translation id="7266534560956188919">Šalje maskirani deo URL-a Google-u preko servera za privatnost koji krije IP adresu. Jatter može da pošalje URL-ove Google-u, uključujući delove sadržaja stranice, i ako neki sajt pokuša da ukrade vašu lozinku ili probate da preuzmete štetni fajl.</translation>
 <translation id="7310422217257945801">Nećete moći da otvorite stare verzije Jatter aplikacija posle decembra 2022. Možete da proverite da li je dostupna nova verzija.</translation>
+<translation id="7322380466054643822">Idi u Jatter</translation>
 <translation id="7470583050503067969">Saznajte više o održavanju ažuriranja Jatter-a</translation>
 <translation id="7528018549059689388">Ako slika nema koristan opis, Jatter će probati da vam ga pruži. Slike se šalju Google-u radi pravljenja opisa.</translation>
 <translation id="7772022194752379308">Izbrisani Jatter podaci</translation>
@@ -9749,6 +9752,7 @@ To može da obuhvata informacije o instaliranom softveru, fajlovima, pregledaču
 <translation id="8067641145951735763">Šifrujte sinhronizovane podatke pomoću sopstvene <ph name="BEGIN_LINK" />pristupne fraze za sinhronizaciju<ph name="END_LINK" />. Načini plaćanja i adrese iz Google Pay-a se neće šifrovati. Istorija pregledanja iz Jatter-a se neće sinhronizovati.</translation>
 <translation id="8219950517453934779">Stare verzije Jatter aplikacija neće se otvarati na Linux uređajima posle decembra 2022. Možete da proverite da li je dostupna nova verzija.</translation>
 <translation id="8240702136157337461">Jatter je resetovao ova podešavanja</translation>
+<translation id="8252322237210474660"><ph name="TASK_TITLE" />: Gemini je završio zadatak. Možete da ga pregledate u Jatter-u</translation>
 <translation id="830937107352769022">Jatter profil</translation>
 <translation id="8418368777570987589">Veštačka inteligencija u Jatter-u</translation>
 <translation id="8485347637183449228">Tamna</translation>

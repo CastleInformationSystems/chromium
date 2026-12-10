@@ -9652,6 +9652,7 @@ Besteak beste, instalatutako softwareari, fitxategiei, arakatzaileari, sistema e
         <ph name="BREAK" />
         <ph name="BREAK" />
         Ezarpenak kudeatzeko, joan txartelaren menura edo ikusi aukera gehiago Pertsonalizatu Jatter atalean.</translation>
+<translation id="3729745199295657360"><ph name="TASK_TITLE" />: Gemini aplikazioko zereginean lanean ari gara Jatter-n. Informazio eguneratu gehiago lortzeko, joan Jatter-ra.</translation>
 <translation id="3741702540113762399">Argia</translation>
 <translation id="3755652399692327650">Ireki Jatter Web Store</translation>
 <translation id="3760153688434998813">Ken ezazu edo ordez ezazu <ph name="BEGIN_LINK" />Web Store-ko<ph name="END_LINK" /> antzeko luzapenekin</translation>
@@ -9664,6 +9665,7 @@ Besteak beste, instalatutako softwareari, fitxategiei, arakatzaileari, sistema e
 <translation id="4178660878880284473">Jatter-ren fitxategietarako zerbitzu-aplikazioak</translation>
 <translation id="4206852577678288113">Luzapena erabiltzeko, aktibatu garatzaile modua, baina luzapena fidagarria bada soilik. Agian eginbide esperimentalak ditu eta Web Store-k ez du berrikusi.</translation>
 <translation id="4217592678652523517">Jatter-ren Zerbitzu-baldintzak martxoaren 31n aldatuko dira</translation>
+<translation id="4240070449741833164">Gemini aplikazioko zereginean lanean ari gara Jatter-n. Informazio eguneratu gehiago lortzeko, joan Jatter-ra.</translation>
 <translation id="4300915758549632296">Orain, nahi duzunean eman diezaiokezu itxura berria arakatzaileari, Jatter pertsonalizatzeko menutik</translation>
 <translation id="4365551071641391061">Ireki Jatter</translation>
 <translation id="4401124192655482085">Jatter pertsonalizatzeko eta eguneroko beharretarako baliagarriago bihurtzeko iradokizunak dira hauek.
@@ -9732,6 +9734,7 @@ Besteak beste, instalatutako softwareari, fitxategiei, arakatzaileari, sistema e
 <translation id="7266534560956188919">URLaren zati nahasi bat bidaltzen dio Google-ri, zure IP helbidea ezkutatzen duen pribatutasun-zerbitzari baten bidez. Webguneren bat pasahitza lapurtzen saiatzen bada edo fitxategi kaltegarriren bat deskargatzen baduzu, baliteke Jatter-k URLak ere bidaltzea (orriko edukiaren zati batzuk barne) Google-ri.</translation>
 <translation id="7301533237762923855">Desaktibatuta • Luzapenak Web Store-ren gidalerroak urratzen ditu</translation>
 <translation id="7310422217257945801">2022ko abendutik aurrera, Jatter-ren aplikazioen bertsio zaharrak ez dira irekiko. Bertsio berririk dagoen ikus dezakezu.</translation>
+<translation id="7322380466054643822">Joan Jatter-ra</translation>
 <translation id="7470583050503067969">Lortu Jatter eguneratuta mantentzeari buruzko informazio gehiago</translation>
 <translation id="7528018549059689388">Irudiren batek ez badu azalpen lagungarririk, halako bat lortzen ahaleginduko da Jatter. Azalpen horiek sortzeko, irudiak Google-ri bidaltzen zaizkio.</translation>
 <translation id="7759126329265642843">Luzapena erabiltzeko, aktibatu garatzaile modua. Web Store-k ezin du berrikusi luzapena.</translation>
@@ -9745,6 +9748,7 @@ Besteak beste, instalatutako softwareari, fitxategiei, arakatzaileari, sistema e
 <translation id="8067641145951735763">Enkriptatu sinkronizatutako datuak <ph name="BEGIN_LINK" />sinkronizazio-pasaesaldiarekin<ph name="END_LINK" />. Google Pay-ko ordainketa-metodoak eta helbideak ez dira enkriptatuko. Jatter-ko arakatze-historia ez da sinkronizatuko.</translation>
 <translation id="8219950517453934779">2022ko abendutik aurrera, Jatter-ren aplikazioen bertsio zaharrak ez dira irekiko Linux darabilten gailuetan. Bertsio berririk dagoen ikus dezakezu.</translation>
 <translation id="8240702136157337461">Jatter-k ezarpen hauek berrezarri ditu</translation>
+<translation id="8252322237210474660"><ph name="TASK_TITLE" />: Gemini-k zeregina osatu du. Jatter-n ikus dezakezu.</translation>
 <translation id="830937107352769022">Zure Jatter-ko profila</translation>
 <translation id="8418368777570987589">Jatter-ko AA</translation>
 <translation id="8485347637183449228">Iluna</translation>

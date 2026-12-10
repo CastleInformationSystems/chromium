@@ -9678,6 +9678,7 @@
         <ph name="BREAK" />
         <ph name="BREAK" />
         ניתן לנהל את ההגדרות דרך התפריט בכרטיס או לראות עוד אפשרויות ב'התאמה אישית של Jatter'.</translation>
+<translation id="3729745199295657360">‏‫<ph name="TASK_TITLE" />: ‏Gemini עובד על המשימה שלך ב-Jatter. אפשר לבדוק ב-Jatter אם יש עדכונים.</translation>
 <translation id="3741702540113762399">בהיר</translation>
 <translation id="3755652399692327650">‏פתיחת חנות האינטרנט של Jatter</translation>
 <translation id="3868565427637623307">‏כשמתחברים ל-Jatter עם אותו חשבון, אפשר לשלוח קישורים במהירות בין כל המכשירים</translation>
@@ -9687,6 +9688,7 @@
 <translation id="4040998952382332972">‏לחנות האינטרנט של Jatter</translation>
 <translation id="4178660878880284473">‏תוכניות שירות של Jatter לקבצים</translation>
 <translation id="4217592678652523517">‏התנאים וההגבלות של Jatter ישתנו ב-31 במרץ</translation>
+<translation id="4240070449741833164">‏‫Gemini עובד על המשימה שלך ב-Jatter. אפשר לבדוק ב-Jatter אם יש עדכונים.</translation>
 <translation id="4300915758549632296">‏עכשיו אפשר לשנות את המראה של הדפדפן בכל שלב דרך התפריט "התאמה אישית של Jatter"</translation>
 <translation id="4365551071641391061">‏פתיחת Jatter</translation>
 <translation id="4401124192655482085">‏מוצגות לך הצעות להתאמה אישית של Jatter כדי שיהיה לך קל יותר להשתמש בו לצרכים היומיומיים.
@@ -9752,6 +9754,7 @@
 <translation id="7254806808222796864">‏הקובץ <ph name="FILENAME" /> עלול להיות מסוכן. כדאי להוסיף סיסמה אם רוצים ש-Jatter יאמת את הקובץ, או שאפשר להוריד אותו ישירות.</translation>
 <translation id="7266534560956188919">‏שליחת קטע קוד מעורפל מכתובת ה-URL ל-Google דרך שרת פרטיות שמסתיר את כתובת ה-IP. אם באתר כלשהו מתבצע ניסיון לגנוב את הסיסמה שלך, או אם המערכת מזהה הורדה של קובץ מזיק, Jatter עשוי גם לשלוח כתובות URL לבדיקה באמצעות 'גלישה בטוחה'. הנתונים שנשלחים לבדיקה כוללים קטעי תוכן מדפים.</translation>
 <translation id="7310422217257945801">‏גרסאות ישנות של אפליקציות Jatter לא ייפתחו אחרי דצמבר 2022. ניתן לבדוק אם יש גרסה חדשה להורדה.</translation>
+<translation id="7322380466054643822">‏אל Jatter</translation>
 <translation id="7470583050503067969">‏מידע נוסף לגבי שמירה על עדכוני Jatter</translation>
 <translation id="7528018549059689388">‏אם אין לתמונה תיאור מועיל, Jatter ינסה לספק לך תיאור. כדי ליצור תיאורים, התמונות נשלחות אל Google.</translation>
 <translation id="7772022194752379308">‏הנתונים של Jatter נמחקו</translation>
@@ -9763,6 +9766,7 @@
 <translation id="8067641145951735763">‏הצפנת נתונים מסונכרנים בעזרת <ph name="BEGIN_LINK" />ביטוי סיסמה אישי לסנכרון<ph name="END_LINK" />. אמצעי תשלום וכתובות שנשמרו ב-Google Pay לא יוצפנו. היסטוריית הגלישה ב-Jatter לא תסונכרן.</translation>
 <translation id="8219950517453934779">‏גרסאות ישנות של אפליקציות Jatter לא ייפתחו במכשירי Linux אחרי דצמבר 2022. ניתן לבדוק אם יש גרסה חדשה להורדה.</translation>
 <translation id="8240702136157337461">‏‫Jatter איפס את ההגדרות האלה</translation>
+<translation id="8252322237210474660">‏‫<ph name="TASK_TITLE" />: ‏Gemini השלים את המשימה ואפשר לראות אותה ב-Jatter</translation>
 <translation id="830937107352769022">‏הפרופיל שלך ב-Jatter</translation>
 <translation id="8418368777570987589">‏‫AI ב-Jatter</translation>
 <translation id="8485347637183449228">כהה</translation>

@@ -9674,6 +9674,7 @@ Thông tin này có thể bao gồm thông tin về phần mềm đã cài đặ
         <ph name="BREAK" />
         <ph name="BREAK" />
         Bạn có thể quản lý chế độ cài đặt qua trình đơn thẻ hoặc xem tuỳ chọn khác trong phần Tuỳ chỉnh Jatter.</translation>
+<translation id="3729745199295657360"><ph name="TASK_TITLE" />: Tác vụ bạn tạo trên Ứng dụng Gemini đang được thực hiện trong Jatter. Hãy kiểm tra Jatter để biết các thông tin cập nhật khác</translation>
 <translation id="3741702540113762399">Sáng</translation>
 <translation id="3755652399692327650">Mở cửa hàng Jatter trực tuyến</translation>
 <translation id="3868565427637623307">Khi đăng nhập vào Jatter bằng cùng một tài khoản, bạn có thể nhanh chóng gửi đường liên kết giữa các thiết bị</translation>
@@ -9683,6 +9684,7 @@ Thông tin này có thể bao gồm thông tin về phần mềm đã cài đặ
 <translation id="4040998952382332972">Truy cập Cửa hàng Jatter trực tuyến</translation>
 <translation id="4178660878880284473">Tiện ích tệp của Jatter</translation>
 <translation id="4217592678652523517">Điều khoản dịch vụ của Jatter sẽ thay đổi từ ngày 31 tháng 3</translation>
+<translation id="4240070449741833164">Tác vụ bạn tạo trên Ứng dụng Gemini đang được thực hiện trong Jatter. Hãy kiểm tra Jatter để biết các thông tin cập nhật khác</translation>
 <translation id="4300915758549632296">Giờ đây, bạn có thể thay đổi giao diện của trình duyệt bất cứ lúc nào thông qua trình đơn Tuỳ chỉnh Jatter</translation>
 <translation id="4365551071641391061">Mở Jatter</translation>
 <translation id="4401124192655482085">Đây chính là các đề xuất về cách cá nhân hoá Jatter, giúp Jatter hữu ích hơn để đáp ứng nhu cầu hằng ngày của bạn.
@@ -9748,6 +9750,7 @@ Thông tin này có thể bao gồm thông tin về phần mềm đã cài đặ
 <translation id="7254806808222796864"><ph name="FILENAME" /> có thể nguy hiểm. Hãy thêm mật khẩu nếu bạn muốn Jatter xác minh tệp hoặc bạn có thể trực tiếp tải tệp xuống.</translation>
 <translation id="7266534560956188919">Gửi một phần URL đã làm rối mã nguồn đến Google thông qua một máy chủ đảm bảo quyền riêng tư giúp ẩn địa chỉ IP của bạn. Nếu một trang web tìm cách đánh cắp mật khẩu của bạn hoặc nếu bạn tải một tệp gây hại xuống, thì Jatter cũng có thể gửi các URL (bao gồm cả các đoạn nội dung trên trang) cho Google.</translation>
 <translation id="7310422217257945801">Các phiên bản cũ của Ứng dụng Jatter sẽ không mở sau tháng Mười hai năm 2022. Bạn có thể kiểm tra xem liệu đã có phiên bản mới hay chưa theo các bước sau.</translation>
+<translation id="7322380466054643822">Chuyển đến Jatter</translation>
 <translation id="7470583050503067969">Tìm hiểu thêm về cách duy trì các bản cập nhật Jatter</translation>
 <translation id="7528018549059689388">Jatter sẽ cố gắng mô tả cho bạn những hình ảnh không có nội dung mô tả hữu ích. Để tạo nội dung mô tả, các hình ảnh sẽ được gửi đến Google.</translation>
 <translation id="7772022194752379308">Đã xoá dữ liệu Jatter</translation>
@@ -9759,6 +9762,7 @@ Thông tin này có thể bao gồm thông tin về phần mềm đã cài đặ
 <translation id="8067641145951735763">Mã hoá dữ liệu đã đồng bộ hoá bằng <ph name="BEGIN_LINK" />cụm mật khẩu đồng bộ hoá<ph name="END_LINK" /> của riêng bạn. Các địa chỉ và phương thức thanh toán từ Google Pay sẽ không được mã hoá. Nhật ký duyệt web trên Jatter sẽ không đồng bộ hoá.</translation>
 <translation id="8219950517453934779">Sau tháng 12 năm 2022, các phiên bản cũ của ứng dụng Jatter sẽ không mở trên các thiết bị Linux. Bạn có thể kiểm tra xem liệu đã có phiên bản mới hay chưa theo các bước sau.</translation>
 <translation id="8240702136157337461">Jatter đặt lại những chế độ cài đặt này</translation>
+<translation id="8252322237210474660"><ph name="TASK_TITLE" />: Gemini đã hoàn thành việc cần làm và bạn có thể xem trong Jatter</translation>
 <translation id="830937107352769022">Hồ sơ của bạn trên Jatter</translation>
 <translation id="8418368777570987589">AI trong Jatter</translation>
 <translation id="8485347637183449228">Tối</translation>

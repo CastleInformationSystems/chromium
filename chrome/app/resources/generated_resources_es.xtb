@@ -9659,6 +9659,7 @@ Puede tratarse de información sobre el software instalado, los archivos, el nav
         <ph name="BREAK" />
         <ph name="BREAK" />
         Puedes gestionar los ajustes en el menú de la tarjeta, o ver más opciones en Personalizar Jatter.</translation>
+<translation id="3729745199295657360"><ph name="TASK_TITLE" />: trabajando en tu tarea de la aplicación Gemini en Jatter. Comprueba si hay novedades en Jatter.</translation>
 <translation id="3741702540113762399">Claro</translation>
 <translation id="3755652399692327650">Abre Jatter Web Store</translation>
 <translation id="3760153688434998813">Quítala o sustitúyela por extensiones similares de <ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" /></translation>
@@ -9670,6 +9671,7 @@ Puede tratarse de información sobre el software instalado, los archivos, el nav
 <translation id="4178660878880284473">Utilidades de los archivos de Jatter</translation>
 <translation id="4206852577678288113">Activa el modo Desarrollador para usar esta extensión, pero solo si confías en ella. Puede que contenga funciones experimentales, y no ha sido revisada por Web Store.</translation>
 <translation id="4217592678652523517">Los Términos del Servicio de Jatter cambiarán el 31 de marzo</translation>
+<translation id="4240070449741833164">Trabajando en tu tarea de la aplicación Gemini en Jatter. Comprueba si hay novedades en Jatter.</translation>
 <translation id="4300915758549632296">Ahora puedes renovar el aspecto de tu navegador en cualquier momento desde el menú Personalizar Jatter</translation>
 <translation id="4365551071641391061">Abrir Jatter</translation>
 <translation id="4401124192655482085">Estás viendo sugerencias sobre cómo personalizar Jatter y hacerlo más potente para tus necesidades diarias.
@@ -9738,6 +9740,7 @@ Puede tratarse de información sobre el software instalado, los archivos, el nav
 <translation id="7266534560956188919">Envía una parte ofuscada de la URL a Google a través de un servidor de privacidad que oculta tu dirección IP. Si un sitio intenta robarte tu contraseña o si descargas un archivo dañino, es posible que Jatter también envíe URLs, incluidos fragmentos de contenido de la página, a Google.</translation>
 <translation id="7301533237762923855">Desactivada • Esta extensión infringe la política de Web Store</translation>
 <translation id="7310422217257945801">Las versiones antiguas de las aplicaciones de Jatter no se abrirán después de diciembre del 2022. Puedes comprobar si hay una versión nueva disponible.</translation>
+<translation id="7322380466054643822">Ir a Jatter</translation>
 <translation id="7470583050503067969">Más información sobre cómo mantener las actualizaciones de Jatter</translation>
 <translation id="7528018549059689388">Si una imagen no tiene ninguna descripción útil, Jatter intentará proporcionártela. Para crear las descripciones, las imágenes se envían a Google.</translation>
 <translation id="7759126329265642843">Activa el modo Desarrollador para usar esta extensión, que Web Store no puede revisar.</translation>
@@ -9751,6 +9754,7 @@ Puede tratarse de información sobre el software instalado, los archivos, el nav
 <translation id="8067641145951735763">Cifra los datos sincronizados con tu propia <ph name="BEGIN_LINK" />frase de contraseña de sincronización<ph name="END_LINK" />. Los métodos de pago y las direcciones de Google Pay no se cifrarán. El historial de navegación de Jatter no se sincronizará.</translation>
 <translation id="8219950517453934779">Las versiones antiguas de las aplicaciones de Jatter no se abrirán en dispositivos Linux después de diciembre del 2022. Puedes comprobar si hay una versión nueva disponible.</translation>
 <translation id="8240702136157337461">Jatter ha restablecido estos ajustes</translation>
+<translation id="8252322237210474660"><ph name="TASK_TITLE" />: Gemini ha completado tu tarea. Puedes verla en Jatter.</translation>
 <translation id="830937107352769022">Tu perfil de Jatter</translation>
 <translation id="8418368777570987589">IA en Jatter</translation>
 <translation id="8485347637183449228">Oscuro</translation>

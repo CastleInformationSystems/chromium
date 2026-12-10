@@ -9661,6 +9661,7 @@ Vous pouvez gérer les paramètres à partir du menu de la carte ou afficher plu
         <ph name="BREAK" />
         <ph name="BREAK" />
         Vous pouvez gérer les paramètres à partir du menu de la carte ou voir plus d'options dans Personnaliser Jatter.</translation>
+<translation id="3729745199295657360"><ph name="TASK_TITLE" /> : travail sur votre tâche de l'appli Gemini dans Jatter en cours… Vérifier si d'autres mises à jour sont proposées pour Jatter</translation>
 <translation id="3741702540113762399">Clair</translation>
 <translation id="3755652399692327650">Ouvrir la boutique en ligne Jatter Web Store</translation>
 <translation id="3760153688434998813">Retirez-la ou remplacez-la par une extension semblable de la <ph name="BEGIN_LINK" />boutique en ligne Web Store<ph name="END_LINK" /></translation>
@@ -9673,6 +9674,7 @@ Vous pouvez gérer les paramètres à partir du menu de la carte ou afficher plu
 <translation id="4178660878880284473">Utilitaires de fichiers Jatter</translation>
 <translation id="4206852577678288113">Activez le mode Développeur pour utiliser cette extension, mais seulement si vous faites confiance à l'extension. Elle peut contenir des fonctionnalités expérimentales et n'a pas été examinée par la boutique en ligne Web Store.</translation>
 <translation id="4217592678652523517">Les conditions d'utilisation de Jatter changeront le 31 mars</translation>
+<translation id="4240070449741833164">Travail sur votre tâche de l'appli Gemini dans Jatter en cours… Vérifier si d'autres mises à jour sont proposées pour Jatter</translation>
 <translation id="4300915758549632296">Vous pouvez désormais modifier le style de votre navigateur à tout moment à partir du menu Personnaliser Jatter</translation>
 <translation id="4365551071641391061">Ouvrir Jatter</translation>
 <translation id="4401124192655482085">Vous voyez des suggestions sur la façon de personnaliser Jatter et de le rendre plus puissant pour vos besoins quotidiens.
@@ -9741,6 +9743,7 @@ Vous pouvez gérer les paramètres à partir du menu de la carte ou voir plus d'
 <translation id="7266534560956188919">Envoie une partie brouillée de l'URL à Google à l'aide d'un serveur confidentiel qui masque votre adresse IP. Si un site tente de voler votre mot de passe ou si vous téléchargez un fichier dangereux, Jatter peut aussi envoyer les URL concernées, y compris des extraits du contenu de pages, à Google.</translation>
 <translation id="7301533237762923855">Désactivée • Cette extension ne respecte pas la politique de la boutique en ligne Web Store</translation>
 <translation id="7310422217257945801">Les anciennes versions des applications Jatter ne s'ouvriront plus après décembre 2022. Vous pouvez vérifier si une nouvelle version est proposée.</translation>
+<translation id="7322380466054643822">Accéder à Jatter</translation>
 <translation id="7470583050503067969">En savoir plus sur la gestion des mises à jour de Jatter</translation>
 <translation id="7528018549059689388">Si une image n'est pas accompagnée d'une description utile, Jatter essaiera de vous en proposer une. Pour créer des descriptions, les images sont envoyées à Google.</translation>
 <translation id="7759126329265642843">Activez le mode Développeur pour utiliser cette extension, qui ne peut pas être examinée par la boutique en ligne Web Store.</translation>
@@ -9754,6 +9757,7 @@ Vous pouvez gérer les paramètres à partir du menu de la carte ou voir plus d'
 <translation id="8067641145951735763">Chiffrer les données synchronisées avec votre propre <ph name="BEGIN_LINK" />phrase de passe de synchronisation<ph name="END_LINK" />. Les modes de paiement et les adresses de Google Pay ne seront pas chiffrés. L'historique de navigation de Jatter ne se synchronisera pas.</translation>
 <translation id="8219950517453934779">Les anciennes versions des applications Jatter ne s'ouvriront plus sur les appareils Linux après décembre 2022. Vous pouvez vérifier si une nouvelle version est proposée.</translation>
 <translation id="8240702136157337461">Jatter a réinitialisé ces paramètres</translation>
+<translation id="8252322237210474660"><ph name="TASK_TITLE" /> : Gemini a terminé votre tâche; vous pouvez la consulter dans Jatter</translation>
 <translation id="830937107352769022">Votre profil Jatter</translation>
 <translation id="8418368777570987589">IA dans Jatter</translation>
 <translation id="8485347637183449228">Sombre</translation>

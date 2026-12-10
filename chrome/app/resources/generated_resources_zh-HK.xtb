@@ -9662,6 +9662,7 @@
         <ph name="BREAK" />
         <ph name="BREAK" />
         您可透過資訊卡選單管理設定，或前往「自訂 Jatter」查看更多選項。</translation>
+<translation id="3729745199295657360"><ph name="TASK_TITLE" />：正在 Jatter 處理 Gemini 應用程式工作。你可前往 Jatter 查看更多更新資訊</translation>
 <translation id="3741702540113762399">淺色</translation>
 <translation id="3755652399692327650">開啟 Jatter 網上應用程式商店</translation>
 <translation id="3868565427637623307">使用同一帳戶登入 Jatter 後，你便可在任何裝置之間快速傳送連結</translation>
@@ -9671,6 +9672,7 @@
 <translation id="4040998952382332972">前往「Jatter 網上應用程式商店」</translation>
 <translation id="4178660878880284473">Jatter 檔案公用處理程序</translation>
 <translation id="4217592678652523517">Jatter 的《服務條款》將於 3 月 31 日變更</translation>
+<translation id="4240070449741833164">正在 Jatter 處理 Gemini 應用程式工作。你可前往 Jatter 查看更多更新資訊</translation>
 <translation id="4300915758549632296">你現在可以隨時透過「自訂 Jatter」選單為瀏覽器換上新風格</translation>
 <translation id="4365551071641391061">開啟 Jatter</translation>
 <translation id="4401124192655482085">系統會根據你的日常需要，顯示將 Jatter 個人化和提升效益的建議。
@@ -9736,6 +9738,7 @@
 <translation id="7254806808222796864"><ph name="FILENAME" /> 可能唔安全。如果要 Jatter 驗證檔案，可以加個密碼。你亦可以直接下載檔案。</translation>
 <translation id="7266534560956188919">透過私隱伺服器隱藏你的 IP 位址，再傳送經編碼隱匿的部分網址傳送給 Google。如果有網站試圖盜取你的密碼，或當你下載有害檔案時，Jatter 亦可能將網址 (包括部分網頁內容) 傳送至 Google。</translation>
 <translation id="7310422217257945801">舊版 Jatter 應用程式在 2022 年 12 月後將無法開啟。您也可檢查是否有可用的新版本。</translation>
+<translation id="7322380466054643822">前往 Jatter</translation>
 <translation id="7470583050503067969">進一步瞭解如何確保 Jatter 持續更新</translation>
 <translation id="7528018549059689388">如果圖片並無有用的說明，Jatter 會嘗試為您提供說明。因此，圖片將傳送至 Google 以建立說明。</translation>
 <translation id="7772022194752379308">已刪除 Jatter 資料</translation>
@@ -9747,6 +9750,7 @@
 <translation id="8067641145951735763">使用您的<ph name="BEGIN_LINK" />同步密碼短語<ph name="END_LINK" />，加密已同步處理的資料。Google Pay 上的付款方法和地址將不會加密。Jatter 上的瀏覽記錄將不會同步。</translation>
 <translation id="8219950517453934779">舊版 Jatter 應用程式在 2022 年 12 月後將無法在 Linux 裝置上開啟。您亦可檢查是否有可用的新版本。</translation>
 <translation id="8240702136157337461">Jatter 已重設這些設定</translation>
+<translation id="8252322237210474660"><ph name="TASK_TITLE" />：Gemini 已完成你的工作，你可以在 Jatter 查看</translation>
 <translation id="830937107352769022">你的 Jatter 個人檔案</translation>
 <translation id="8418368777570987589">Jatter AI</translation>
 <translation id="8485347637183449228">深色</translation>

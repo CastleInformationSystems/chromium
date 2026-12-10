@@ -9661,6 +9661,7 @@ Esto puede incluir información sobre el software instalado, los archivos, el na
         <ph name="BREAK" />
         <ph name="BREAK" />
         Puedes administrar la configuración desde el menú de la tarjeta o ver más opciones en la sección Personalizar Jatter.</translation>
+<translation id="3729745199295657360"><ph name="TASK_TITLE" />: Trabajando en tu tarea de la app de Gemini en Jatter. Busca más actualizaciones de Jatter</translation>
 <translation id="3741702540113762399">Claro</translation>
 <translation id="3755652399692327650">Abrir Jatter Web Store</translation>
 <translation id="3760153688434998813">Quítala o reemplázala por extensiones similares de <ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" /></translation>
@@ -9672,6 +9673,7 @@ Esto puede incluir información sobre el software instalado, los archivos, el na
 <translation id="4178660878880284473">Utilidades de archivos de Jatter</translation>
 <translation id="4206852577678288113">Activa el modo de desarrollador para usar esta extensión, pero solo si confías en ella. Es posible que contenga funciones experimentales y que Web Store no la haya revisado.</translation>
 <translation id="4217592678652523517">El 31 de marzo, cambiarán las Condiciones del Servicio de Jatter</translation>
+<translation id="4240070449741833164">Trabajando en tu tarea de la app de Gemini en Jatter. Busca más actualizaciones de Jatter</translation>
 <translation id="4300915758549632296">Ahora puedes darle un nuevo aspecto a tu navegador en cualquier momento desde el menú Personalizar Jatter</translation>
 <translation id="4365551071641391061">Abrir Jatter</translation>
 <translation id="4401124192655482085">Estás viendo sugerencias sobre cómo personalizar Jatter y hacerlo más potente para tus necesidades diarias.
@@ -9740,6 +9742,7 @@ Esto puede incluir información sobre el software instalado, los archivos, el na
 <translation id="7266534560956188919">Envía una parte ofuscada de la URL a Google con un servidor de privacidad que oculta la dirección IP. Si un sitio intenta robar tu contraseña, o cuando descargas un archivo dañino, Jatter también puede enviar las URLs, con partes del contenido de la página, a Google.</translation>
 <translation id="7301533237762923855">Desactivada • Esta extensión incumple la política de Web Store</translation>
 <translation id="7310422217257945801">Las versiones anteriores de las Apps de Jatter dejarán de funcionar después de diciembre de 2022. Puedes comprobar si hay una nueva versión disponible.</translation>
+<translation id="7322380466054643822">Ir a Jatter</translation>
 <translation id="7470583050503067969">Más información sobre mantener las actualizaciones de Jatter</translation>
 <translation id="7528018549059689388">Si una imagen no tiene una descripción útil, Jatter intentará proporcionarte una. Para crear descripciones, se envían las imágenes a Google.</translation>
 <translation id="7759126329265642843">Activa el modo de desarrollador para usar esta extensión, que no puede revisarse en Web Store.</translation>
@@ -9753,6 +9756,7 @@ Esto puede incluir información sobre el software instalado, los archivos, el na
 <translation id="8067641145951735763">Encripta los datos sincronizados con tu propia <ph name="BEGIN_LINK" />frase de contraseña de sincronización<ph name="END_LINK" />. No se encriptarán las formas de pago ni las direcciones de Google Pay. No se sincronizará el historial de navegación de Jatter.</translation>
 <translation id="8219950517453934779">Las versiones anteriores de las Apps de Jatter dejarán de funcionar en dispositivos con Linux después de diciembre de 2022. Puedes comprobar si hay una nueva versión disponible.</translation>
 <translation id="8240702136157337461">Jatter restableció estos parámetros de configuración</translation>
+<translation id="8252322237210474660"><ph name="TASK_TITLE" />: Gemini completó la tarea; puedes verla en Jatter</translation>
 <translation id="830937107352769022">Tu perfil de Jatter</translation>
 <translation id="8418368777570987589">IA en Jatter</translation>
 <translation id="8485347637183449228">Oscuro</translation>

@@ -9690,6 +9690,7 @@ You have # more compromised passwords. Password Manager recommends checking thes
         <ph name="BREAK" />
         You can manage settings from the card menu or see more options in Customise Jatter.</translation>
 <translation id="3700812237843141254">To create a passkey for <ph name="APP_NAME" />, Password Manager must be on</translation>
+<translation id="3729745199295657360"><ph name="TASK_TITLE" />: Working on your Gemini App task in Jatter. Check Jatter for more updates</translation>
 <translation id="3741702540113762399">Light</translation>
 <translation id="3755652399692327650">Open Jatter Web Store</translation>
 <translation id="3760153688434998813">Remove or replace it with similar extensions from the <ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" /></translation>
@@ -9704,6 +9705,7 @@ You have # more compromised passwords. Password Manager recommends checking thes
 <translation id="4206852577678288113">Turn on developer mode to use this extension, but only if you trust the extension. It may contain experimental features and hasn't been reviewed by the Web Store.</translation>
 <translation id="4217592678652523517">Jatter's Terms of Service are changing on 31 March</translation>
 <translation id="423689678028297989">To help Password Manager save your sign-in info, add your username for this site</translation>
+<translation id="4240070449741833164">Working on your Gemini app task in Jatter. Check Jatter for more updates</translation>
 <translation id="4275665927754740105">Your passkey will be saved to Password Manager for <ph name="ACCOUNT_NAME" />. You'll only have to do this once.</translation>
 <translation id="4300915758549632296">You can now give your browser a new look at any time from the Customise Jatter menu</translation>
 <translation id="4365551071641391061">Open Jatter</translation>
@@ -9777,6 +9779,7 @@ You have # more compromised passwords. Password Manager recommends checking thes
 <translation id="7266534560956188919">Sends an obfuscated portion of the URL to Google through a privacy server that hides your IP address. If a site tries to steal your password, or when you download a harmful file, Jatter may also send URLs, including bits of page content, to Google.</translation>
 <translation id="7301533237762923855">Off • This extension violates the Web Store policy</translation>
 <translation id="7310422217257945801">Old versions of Jatter Apps won't open after December 2022. You can check if there's a new version available.</translation>
+<translation id="7322380466054643822">Go to Jatter</translation>
 <translation id="7445593567054550432">You can access it on Password Manager</translation>
 <translation id="7470583050503067969">Learn more about keeping Jatter up to date</translation>
 <translation id="7528018549059689388">If an image doesn’t have a useful description, Jatter will try to provide one for you. To create descriptions, images are sent to Google.</translation>
@@ -9792,6 +9795,7 @@ You have # more compromised passwords. Password Manager recommends checking thes
 <translation id="8067641145951735763">Encrypt synced data with your own <ph name="BEGIN_LINK" />sync passphrase<ph name="END_LINK" />. Payment methods and addresses from Google Pay won’t be encrypted. Browsing history from Jatter won’t sync.</translation>
 <translation id="8219950517453934779">Old versions of Jatter apps won't open on Linux devices after December 2022. You can check if there's a new version available.</translation>
 <translation id="8240702136157337461">Jatter reset these settings</translation>
+<translation id="8252322237210474660"><ph name="TASK_TITLE" />: Gemini completed your task, you can view it in Jatter</translation>
 <translation id="830937107352769022">Your Jatter profile</translation>
 <translation id="8418368777570987589">AI in Jatter</translation>
 <translation id="8485347637183449228">Dark</translation>

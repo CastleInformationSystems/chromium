@@ -9657,6 +9657,7 @@ Kjo mund të përfshijë informacione për softuerët e instaluar, skedarët, sh
         <ph name="BREAK" />
         <ph name="BREAK" />
         Mund t'i menaxhosh cilësimet nga menyja e kartave ose të shikosh opsione të tjera te "Personalizimi i Jatter".</translation>
+<translation id="3729745199295657360"><ph name="TASK_TITLE" />: Po punon për detyrën tënde të aplikacionit Gemini në Jatter. Kontrollo Jatter për më shumë përditësime</translation>
 <translation id="3741702540113762399">I ndriçuar</translation>
 <translation id="3755652399692327650">Hap "Dyqanin e uebit të Jatter"</translation>
 <translation id="3868565427637623307">Kur je i identifikuar në Jatter me të njëjtën llogari, mund të dërgosh me shpejtësi lidhje mes çdo pajisjeje</translation>
@@ -9666,6 +9667,7 @@ Kjo mund të përfshijë informacione për softuerët e instaluar, skedarët, sh
 <translation id="4040998952382332972">Vizito "Dyqanin e uebit të Jatter"</translation>
 <translation id="4178660878880284473">Programet ndihmëse të skedarëve të Jatter</translation>
 <translation id="4217592678652523517">Kushtet e shërbimit të Jatter ndryshojnë më 31 mars</translation>
+<translation id="4240070449741833164">Po punon për detyrën tënde të aplikacionit Gemini në Jatter. Kontrollo Jatter për më shumë përditësime</translation>
 <translation id="4300915758549632296">Tani mund t'i japësh në çdo kohë një pamje të re shfletuesit tënd nga menyja "Personalizo Jatter"</translation>
 <translation id="4365551071641391061">Hap Jatter</translation>
 <translation id="4401124192655482085">Po sheh sugjerime se si të personalizosh Jatter dhe ta bësh atë më të fuqishme për nevojat e tua të përditshme.
@@ -9730,6 +9732,7 @@ Kjo mund të përfshijë informacione për softuerët e instaluar, skedarët, sh
 <translation id="7254806808222796864"><ph name="FILENAME" /> mund të jetë i rrezikshëm. Shto një fjalëkalim nëse dëshiron që Jatter të verifikojë që je ti ose mund ta shkarkosh drejtpërdrejt.</translation>
 <translation id="7266534560956188919">Dërgon një pjesë të pakuptueshme të URL-së te Google nëpërmjet një serveri të privatësisë që e fsheh adresën tënde IP. Nëse një sajt përpiqet të vjedhë fjalëkalimin tënd ose kur shkarkon një skedar të dëmshëm, Jatter mund t'i dërgojë gjithashtu URL-të, duke përfshirë pjesë të përmbajtjes së faqeve, te Google.</translation>
 <translation id="7310422217257945801">Versionet e vjetra të aplikacioneve të Jatter nuk do të hapen pas dhjetorit 2022. Mund të kontrollosh nëse ofrohet një version i ri.</translation>
+<translation id="7322380466054643822">Shko te Jatter</translation>
 <translation id="7470583050503067969">Mëso më shumë rreth mirëmbajtjes së përditësimeve të Jatter</translation>
 <translation id="7528018549059689388">Nëse një imazh nuk ka një përshkrim të dobishëm, Jatter do të përpiqet të të japë një përshkrim. Për të krijuar përshkrime, imazhet dërgohen te Google.</translation>
 <translation id="7772022194752379308">Të dhënat e Jatter u fshinë</translation>
@@ -9741,6 +9744,7 @@ Kjo mund të përfshijë informacione për softuerët e instaluar, skedarët, sh
 <translation id="8067641145951735763">Enkripto të gjitha të dhënat e sinkronizuara me <ph name="BEGIN_LINK" />frazën tënde të kalimit për sinkronizimin<ph name="END_LINK" />. Mënyrat e pagesës dhe adresat nga Google Pay nuk do të enkriptohen. Historiku i shfletimit nga Jatter nuk do të sinkronizohet.</translation>
 <translation id="8219950517453934779">Versionet e vjetra të aplikacioneve të Jatter nuk do të hapen në pajisjet me Linux pas dhjetorit 2022. Mund të kontrollosh nëse ofrohet një version i ri.</translation>
 <translation id="8240702136157337461">Jatter i rivendosi këto cilësime</translation>
+<translation id="8252322237210474660"><ph name="TASK_TITLE" />: Gemini e përfundoi detyrën tënde, mund ta shikosh atë në Jatter</translation>
 <translation id="830937107352769022">Profili yt i Jatter</translation>
 <translation id="8418368777570987589">IA-ja në Jatter</translation>
 <translation id="8485347637183449228">I errët</translation>

@@ -9640,6 +9640,7 @@ Mogą one obejmować informacje o zainstalowanym oprogramowaniu, plikach, przeg
         <ph name="BREAK" />
         <ph name="BREAK" />
         Możesz zarządzać ustawieniami w menu karty lub zobaczyć więcej opcji w sekcji dostosowania Jatter.</translation>
+<translation id="3729745199295657360"><ph name="TASK_TITLE" />: pracuję nad Twoim zadaniem w aplikacji Gemini w Jatter. Sprawdź, czy są dostępne kolejne aktualizacje Jatter</translation>
 <translation id="3741702540113762399">Jasny</translation>
 <translation id="3755652399692327650">Otwórz Jatter Web Store</translation>
 <translation id="3760153688434998813">Usuń je lub zastąp podobnymi rozszerzeniami z <ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" /></translation>
@@ -9652,6 +9653,7 @@ Mogą one obejmować informacje o zainstalowanym oprogramowaniu, plikach, przeg
 <translation id="4178660878880284473">Narzędzia do plików w Jatter</translation>
 <translation id="4206852577678288113">Aby używać tego rozszerzenia, włącz tryb programisty. Upewnij się jednak, że masz zaufanie do tego rozszerzenia. Może ono zawierać funkcje eksperymentalne i nie zostało sprawdzone przez Web Store.</translation>
 <translation id="4217592678652523517">31 marca zmienią się Warunki korzystania z Jatter</translation>
+<translation id="4240070449741833164">Pracuję nad Twoim zadaniem w aplikacji Gemini w Jatter. Sprawdź, czy są dostępne kolejne aktualizacje Jatter</translation>
 <translation id="4300915758549632296">Teraz możesz w każdej chwili zmienić wygląd przeglądarki w menu Dostosuj Jatter</translation>
 <translation id="4365551071641391061">Otwórz Jatter</translation>
 <translation id="4401124192655482085">Wyświetlamy sugestie dotyczące personalizacji Jatter i zwiększenia jego możliwości, aby lepiej odpowiadał na Twoje codzienne potrzeby.
@@ -9714,6 +9716,7 @@ Mogą one obejmować informacje o zainstalowanym oprogramowaniu, plikach, przeg
 <translation id="7266534560956188919">Wysyła zaciemnioną część adresu URL do Google przez serwer prywatności, który ukrywa Twój adres IP. Jeśli strona próbuje wykraść Twoje hasło lub pobierasz szkodliwy plik, Jatter może też wysłać adresy URL wraz z fragmentami zawartości strony do Google.</translation>
 <translation id="7301533237762923855">Wyłączone • To rozszerzenie narusza zasady Web Store</translation>
 <translation id="7310422217257945801">Z końcem grudnia 2022 r. stare wersje aplikacji Jatter przestaną działać. Możesz sprawdzić, czy jest dostępna nowa wersja.</translation>
+<translation id="7322380466054643822">Otwórz Jatter</translation>
 <translation id="7470583050503067969">Więcej informacji o zarządzaniu aktualizacjami Jatter</translation>
 <translation id="7528018549059689388">Jeśli obraz nie ma przydatnego opisu, Jatter spróbuje go dla Ciebie stworzyć. W tym celu obrazy zostaną wysłane do Google.</translation>
 <translation id="7759126329265642843">Aby używać tego rozszerzenia, którego Web Store nie może sprawdzić, włącz tryb programisty.</translation>
@@ -9727,6 +9730,7 @@ Mogą one obejmować informacje o zainstalowanym oprogramowaniu, plikach, przeg
 <translation id="8067641145951735763">Szyfruj synchronizowane dane własnym <ph name="BEGIN_LINK" />hasłem wielowyrazowym do synchronizacji<ph name="END_LINK" />. Formy płatności ani adresy z Google Pay nie będą szyfrowane. Historia przeglądania z Jatter nie będzie synchronizowana.</translation>
 <translation id="8219950517453934779">Z końcem grudnia 2022 r. stare wersje aplikacji Jatter przestaną działać na urządzeniach z Linuksem. Możesz sprawdzić, czy jest dostępna nowa wersja.</translation>
 <translation id="8240702136157337461">Te ustawienia zostały zresetowane przez Jatter</translation>
+<translation id="8252322237210474660"><ph name="TASK_TITLE" />: Gemini wykonał Twoje zadanie. Możesz je wyświetlić w Jatter</translation>
 <translation id="830937107352769022">Twój profil Jatter</translation>
 <translation id="8418368777570987589">AI w Jatter</translation>
 <translation id="8485347637183449228">Ciemny</translation>

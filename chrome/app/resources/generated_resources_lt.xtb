@@ -9681,6 +9681,7 @@ Tai gali būti informacija apie įdiegtą programinę įrangą, failus, naršykl
         <ph name="BREAK" />
         <ph name="BREAK" />
         Galite tvarkyti nustatymus kortelės meniu arba peržiūrėti daugiau parinkčių skiltyje „Jatter“ tinkinimas“.</translation>
+<translation id="3729745199295657360"><ph name="TASK_TITLE" />: „Gemini“ programos užduotis vykdoma naršyklėje „Jatter“. Patikrinkite, ar yra daugiau „Jatter“ naujinių</translation>
 <translation id="3741702540113762399">Šviesu</translation>
 <translation id="3755652399692327650">Atidarykite „Jatter“ internetinę parduotuvę</translation>
 <translation id="3868565427637623307">Kai esate prisijungę prie „Jatter“ naudodami tą pačią paskyrą, galite greitai siųsti nuorodas iš vieno įrenginio į kitą</translation>
@@ -9690,6 +9691,7 @@ Tai gali būti informacija apie įdiegtą programinę įrangą, failus, naršykl
 <translation id="4040998952382332972">Apsilankykite „Jatter“ internetinėje parduotuvėje</translation>
 <translation id="4178660878880284473">„Jatter“ failų paslaugų programos</translation>
 <translation id="4217592678652523517">Kovo 31 d. bus pakeistos „Jatter“ paslaugų teikimo sąlygos</translation>
+<translation id="4240070449741833164">Vykdoma „Gemini“ programos užduotis naršyklėje „Jatter“. Patikrinkite, ar yra daugiau „Jatter“ naujinių</translation>
 <translation id="4300915758549632296">Dabar galite bet kuriuo metu pakeisti naršyklės išvaizdą iš tinkinimo meniu „Tinkinti „Jatter“</translation>
 <translation id="4365551071641391061">Atidaryti „Jatter“</translation>
 <translation id="4401124192655482085">Matote pasiūlymus, kaip suasmeninti „Jatter“ ir ją dar labiau pritaikyti, kad atitiktų jūsų kasdienius poreikius.
@@ -9755,6 +9757,7 @@ Tai gali būti informacija apie įdiegtą programinę įrangą, failus, naršykl
 <translation id="7254806808222796864">Failas „<ph name="FILENAME" />“ gali būti pavojingas. Pridėkite slaptažodį, jei norite, kad „Jatter“ jį patvirtintų, arba galite atsisiųsti jį tiesiogiai.</translation>
 <translation id="7266534560956188919">Siunčiama klaidinanti URL dalis „Google“ per privatumo serverį, slepiantį jūsų IP adresą. Jei svetainė bando pavogti slaptažodį ar atsisiuntėte žalingą failą, „Jatter“ taip pat gali siųsti URL, įskaitant puslapio turinio dalis, „Google“.</translation>
 <translation id="7310422217257945801">Senų versijų „Jatter“ programos nebebus atidaromos po 2022 m. gruodžio mėn. Galite patikrinti, ar pasiekiama nauja versija.</translation>
+<translation id="7322380466054643822">Eiti į „Jatter</translation>
 <translation id="7470583050503067969">Sužinokite daugiau apie „Jatter“ naujinių palaikymą</translation>
 <translation id="7528018549059689388">Jei nebus naudingo vaizdo aprašo, „Jatter“ bandys jums jį pateikti. Kad būtų galima kurti aprašus, vaizdai siunčiami į sistemą „Google“.</translation>
 <translation id="7772022194752379308">Ištrinti „Jatter“ duomenys</translation>
@@ -9766,6 +9769,7 @@ Tai gali būti informacija apie įdiegtą programinę įrangą, failus, naršykl
 <translation id="8067641145951735763">Šifruokite sinchronizuojamus duomenis taikydami savo <ph name="BEGIN_LINK" />sinchronizavimo slaptafrazę<ph name="END_LINK" />. „Google Pay“ mokėjimo metodai ir adresai nebus šifruojami. Naršymo istorija iš „Jatter“ nebus sinchronizuojama.</translation>
 <translation id="8219950517453934779">Senų versijų „Jatter“ programos nebus atidaromos „Linux“ įrenginiuose po 2022 m. gruodžio mėn. Galite patikrinti, ar pasiekiama nauja versija.</translation>
 <translation id="8240702136157337461">„Jatter“ nustato šiuos nustatymus iš naujo</translation>
+<translation id="8252322237210474660"><ph name="TASK_TITLE" />: „Gemini“ atliko jūsų užduotį, galite ją peržiūrėti naršyklėje „Jatter“</translation>
 <translation id="830937107352769022">Jūsų „Jatter“ profilis</translation>
 <translation id="8418368777570987589">DI naršyklėje „Jatter“</translation>
 <translation id="8485347637183449228">Tamsu</translation>

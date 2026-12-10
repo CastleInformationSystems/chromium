@@ -9662,6 +9662,7 @@ Pode incluir informações sobre o software instalado, os ficheiros, o navegador
         <ph name="BREAK" />
         <ph name="BREAK" />
         Pode gerir definições no menu do cartão ou ver mais opções em Personalizar o Jatter.</translation>
+<translation id="3729745199295657360"><ph name="TASK_TITLE" />: a trabalhar na sua tarefa da app Gemini no Jatter. Verifique se existem mais atualizações do Jatter</translation>
 <translation id="3741702540113762399">Claro</translation>
 <translation id="3755652399692327650">Abrir a Web Store do Jatter</translation>
 <translation id="3868565427637623307">Quando tem sessão iniciada no Jatter com a mesma conta, pode enviar rapidamente links entre quaisquer dispositivos</translation>
@@ -9671,6 +9672,7 @@ Pode incluir informações sobre o software instalado, os ficheiros, o navegador
 <translation id="4040998952382332972">Visite a Web Store do Jatter</translation>
 <translation id="4178660878880284473">Utilitários de ficheiros do Jatter</translation>
 <translation id="4217592678652523517">Os Termos de Utilização do Jatter vão ser alterados a 31 de março</translation>
+<translation id="4240070449741833164">A trabalhar na sua tarefa da app Gemini no Jatter. Verifique se existem mais atualizações do Jatter</translation>
 <translation id="4300915758549632296">Agora, pode dar ao seu navegador um novo aspeto em qualquer altura a partir do menu Personalizar o Jatter</translation>
 <translation id="4365551071641391061">Abrir o Jatter</translation>
 <translation id="4401124192655482085">Está a ver sugestões sobre como personalizar o Jatter e torná-lo mais eficaz para as suas necessidades diárias.
@@ -9736,6 +9738,7 @@ Pode incluir informações sobre o software instalado, os ficheiros, o navegador
 <translation id="7254806808222796864"><ph name="FILENAME" /> pode ser perigoso. Adicione uma palavra-passe se quiser que o Jatter o valide, ou pode transferi-lo diretamente.</translation>
 <translation id="7266534560956188919">Envia uma parte oculta do URL para a Google através de um servidor de privacidade que oculta o seu endereço IP. Se um site tentar roubar a sua palavra-passe, ou quando transferir um ficheiro prejudicial, o Jatter também pode enviar URLs, incluindo bits de conteúdo das páginas, para a Google</translation>
 <translation id="7310422217257945801">As versões antigas das Apps do Jatter não vão abrir depois de dezembro de 2022. Pode verificar se está disponível uma nova versão.</translation>
+<translation id="7322380466054643822">Aceder ao Jatter</translation>
 <translation id="7470583050503067969">Saiba como manter as atualizações do Jatter</translation>
 <translation id="7528018549059689388">Se uma imagem não tiver uma descrição útil, o Jatter tenta fornecer uma. Para criar as descrições, são enviadas imagens para a Google.</translation>
 <translation id="7772022194752379308">Dados do Jatter eliminados</translation>
@@ -9747,6 +9750,7 @@ Pode incluir informações sobre o software instalado, os ficheiros, o navegador
 <translation id="8067641145951735763">Encriptar dados sincronizados com a sua própria <ph name="BEGIN_LINK" />frase de acesso de sincronização<ph name="END_LINK" />. Os métodos de pagamento e as moradas do Google Pay não são encriptados. O histórico de navegação do Jatter não é sincronizado.</translation>
 <translation id="8219950517453934779">As versões antigas das Apps do Jatter não vão abrir nos dispositivos Linux depois de dezembro de 2022. Pode verificar se está disponível uma nova versão.</translation>
 <translation id="8240702136157337461">O Jatter repôs estas definições</translation>
+<translation id="8252322237210474660"><ph name="TASK_TITLE" />: O Gemini concluiu a sua tarefa. Pode vê-la no Jatter</translation>
 <translation id="830937107352769022">O seu perfil do Jatter</translation>
 <translation id="8418368777570987589">IA no Jatter</translation>
 <translation id="8485347637183449228">Escuro</translation>

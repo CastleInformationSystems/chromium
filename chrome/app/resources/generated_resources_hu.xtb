@@ -9672,6 +9672,7 @@ Ide tartozhatnak a telepített szoftverekkel, valamint a fájlokkal, a böngész
         <ph name="BREAK" />
         <ph name="BREAK" />
         A beállításokat a kártyamenüben kezelheti, illetve megtekinthet további lehetőségeket A Jatter személyre szabása szakaszban.</translation>
+<translation id="3729745199295657360"><ph name="TASK_TITLE" />: A Gemini-app feladatának végrehajtása a Jatter-ban. A további frissítéseket a Jatter-ban találja</translation>
 <translation id="3741702540113762399">Világos</translation>
 <translation id="3755652399692327650">A Jatter Webáruház megnyitása</translation>
 <translation id="3868565427637623307">Ha ugyanazzal a fiókkal van bejelentkezve a Jatter-ba, gyorsan küldhet linkeket az eszközei között.</translation>
@@ -9681,6 +9682,7 @@ Ide tartozhatnak a telepített szoftverekkel, valamint a fájlokkal, a böngész
 <translation id="4040998952382332972">Keresse fel a Jatter Webáruházat.</translation>
 <translation id="4178660878880284473">Jatter-fájlokkal kapcsolatos segédprogramok</translation>
 <translation id="4217592678652523517">A Jatter Általános Szerződési Feltételei március 31-én módosulnak</translation>
+<translation id="4240070449741833164">A Gemini-app feladatának feldolgozása folyamatban van a Jatter-ban. A további frissítéseket a Jatter-ban találja</translation>
 <translation id="4300915758549632296">Mostantól bármikor új megjelenést adhat a böngészőjének a Jatter személyre szabása menüben</translation>
 <translation id="4365551071641391061">A Jatter megnyitása</translation>
 <translation id="4401124192655482085">Jelenleg megjelennek Önnek javaslatok a Jatter személyre szabásáról és a mindennapi igényeinek megfelelő hatékonyabbá tételéről.
@@ -9746,6 +9748,7 @@ Ide tartozhatnak a telepített szoftverekkel, valamint a fájlokkal, a böngész
 <translation id="7254806808222796864">A következő fájl veszélyes lehet: <ph name="FILENAME" />. Adjon meg egy jelszót, ha azt szeretné, hogy a Jatter ellenőrizze, de közvetlenül is letöltheti.</translation>
 <translation id="7266534560956188919">Elküldi az URL obfuszkált részét a Google-nak egy adatvédelmi szerveren keresztül, amely elrejti az Ön IP-címét. Ha egy webhely megpróbálja ellopni az Ön jelszavát, illetve ha Ön ártalmas fájlt tölt le, akkor a Jatter elküldheti az URL-eket is (az oldaltartalmak részleteivel együtt) a Google-nak.</translation>
 <translation id="7310422217257945801">A Jatter-alkalmazások régi verziói 2022 decembere után nem nyílnak majd meg. Ellenőrizheti, hogy rendelkezésre áll-e újabb verzió.</translation>
+<translation id="7322380466054643822">Ugrás a Jatter-ba</translation>
 <translation id="7470583050503067969">További információ a Jatter-frissítések karbantartásáról</translation>
 <translation id="7528018549059689388">Ha valamelyik kép nem rendelkezik hasznos leírással, akkor a Jatter igyekszik leírást adni róla. A Google automatikusan megkapja a leírások létrehozásához szükséges képeket.</translation>
 <translation id="7772022194752379308">Törölt Jatter-adatok</translation>
@@ -9757,6 +9760,7 @@ Ide tartozhatnak a telepített szoftverekkel, valamint a fájlokkal, a böngész
 <translation id="8067641145951735763">A szinkronizált adatok titkosítása saját <ph name="BEGIN_LINK" />összetett szinkronizálási jelszóval<ph name="END_LINK" />. A Google Payből származó fizetési módok és címek nem lesznek titkosítva. A Jatter böngészési előzményei nem lesznek szinkronizálva.</translation>
 <translation id="8219950517453934779">A Jatter-alkalmazások régi verziói 2022 decembere után nem nyílnak majd meg Linux rendszerű eszközökön. Ellenőrizheti, hogy rendelkezésre áll-e újabb verzió.</translation>
 <translation id="8240702136157337461">A Jatter visszaállította ezeket a beállításokat</translation>
+<translation id="8252322237210474660"><ph name="TASK_TITLE" />: A Gemini elvégezte a feladatot, amelyet a Jatter-ban tekinthet meg.</translation>
 <translation id="830937107352769022">Az Ön Jatter-profilja</translation>
 <translation id="8418368777570987589">AI a Jatter-ban</translation>
 <translation id="8485347637183449228">Sötét</translation>

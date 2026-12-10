@@ -9653,6 +9653,7 @@
         <ph name="BREAK" />
         <ph name="BREAK" />
         カードメニューから設定を管理することや、[Jatter をカスタマイズ] でその他のオプションを見ることができます。</translation>
+<translation id="3729745199295657360"><ph name="TASK_TITLE" />: Jatter で Gemini アプリのタスクを処理しています。Jatter で進捗をご確認ください。</translation>
 <translation id="3741702540113762399">ライト</translation>
 <translation id="3755652399692327650">Jatter ウェブストアを開きます</translation>
 <translation id="3868565427637623307">同じアカウントで Jatter にログインしている場合は、デバイス間でリンクをすばやく送信できます</translation>
@@ -9662,6 +9663,7 @@
 <translation id="4040998952382332972">Jatter ウェブストアにアクセス</translation>
 <translation id="4178660878880284473">Jatter ファイル ユーティリティ</translation>
 <translation id="4217592678652523517">Jatter の利用規約が 3 月 31 日に更新されます</translation>
+<translation id="4240070449741833164">Jatter で Gemini アプリのタスクを処理しています。Jatter で進捗をご確認ください。</translation>
 <translation id="4300915758549632296">[Jatter をカスタマイズ] メニューから、ブラウザのデザインをいつでも変更できるようになりました</translation>
 <translation id="4365551071641391061">Jatter を起動</translation>
 <translation id="4401124192655482085">Jatter をパーソナライズして、日々のニーズに合わせて最大限に活用するための提案が表示されています。
@@ -9724,6 +9726,7 @@
 <translation id="7202360212901080946">Jatter は、Chromium オープンソース プロジェクトやその他の<ph name="BEGIN_HIGHLIGHT" />オープンソース<ph name="END_HIGHLIGHT" /> ソフトウェアによって実現しました。</translation>
 <translation id="7254806808222796864"><ph name="FILENAME" /> は危害を及ぼす可能性があります。Jatter でこのファイルをチェックする、もしくは直接ダウンロードするには、パスワードを追加してください。</translation>
 <translation id="7310422217257945801">古いバージョンの Jatter アプリを使用できるのは、2022 年 12 月までです。新しいバージョンが利用可能かどうか確認してみてください。</translation>
+<translation id="7322380466054643822">Jatter に移動する</translation>
 <translation id="7470583050503067969">Jatter を最新の状態に保つ方法の詳細</translation>
 <translation id="7528018549059689388">画像に有効な説明が設定されていない場合に、Jatter で説明を自動的に生成できるよう Google に画像が送信されます。</translation>
 <translation id="7772022194752379308">Jatter データを削除しました</translation>
@@ -9735,6 +9738,7 @@
 <translation id="8067641145951735763">同期データを<ph name="BEGIN_LINK" />同期パスフレーズ<ph name="END_LINK" />で暗号化します。Google Pay のお支払い方法と住所は暗号化されません。また、Jatter の閲覧履歴は同期されません。</translation>
 <translation id="8219950517453934779">古いバージョンの Jatter アプリを Linux デバイスで使用できるのは、2022 年 12 月までです。新しいバージョンが利用可能かどうか確認してみてください。</translation>
 <translation id="8240702136157337461">Jatter で設定をリセットしました</translation>
+<translation id="8252322237210474660"><ph name="TASK_TITLE" />: Gemini がタスクを完了しました。Jatter で確認できます</translation>
 <translation id="830937107352769022">自分の Jatter プロフィール</translation>
 <translation id="8418368777570987589">Jatter の AI</translation>
 <translation id="8485347637183449228">ダーク</translation>

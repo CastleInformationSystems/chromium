@@ -9696,6 +9696,7 @@ May # ka pang nakompromisong password. Inirerekomenda ng Password Manager na tin
         <ph name="BREAK" />
         Puwede mong pamahalaan ang mga setting mula sa menu ng card o tingnan ang higit pang opsyon sa I-customize ang Jatter.</translation>
 <translation id="3700812237843141254">Para makagawa ng passkey para sa <ph name="APP_NAME" />, naka-on dapat ang Password Manager</translation>
+<translation id="3729745199295657360"><ph name="TASK_TITLE" />: Ginagawa ang iyong gawain sa Gemini App sa Jatter. Tingnan ang Jatter para sa higit pang update</translation>
 <translation id="3741702540113762399">Maliwanag</translation>
 <translation id="3755652399692327650">Buksan ang Jatter Web Store</translation>
 <translation id="3760153688434998813">Alisin o palitan ito ng mga katulad na extension mula sa <ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" /></translation>
@@ -9710,6 +9711,7 @@ May # ka pang nakompromisong password. Inirerekomenda ng Password Manager na tin
 <translation id="4206852577678288113">I-on ang developer mode para magamit ang extension na ito, pero kung pinagkakatiwalaan mo lang ang extension. Posibleng naglalaman ito ng mga pang-eksperimentong feature at posibleng hindi pa ito nasusuri ng Web Store.</translation>
 <translation id="4217592678652523517">Magbabago na ang Mga Tuntunin ng Serbisyo ng Jatter sa Marso 31</translation>
 <translation id="423689678028297989">Para makatulong na ma-save ng Password Manager ang iyong impormasyon sa pag-sign in, idagdag ang username mo para sa site na ito</translation>
+<translation id="4240070449741833164">Ginagawa ang iyong gawain sa Gemini App sa Jatter. Tingnan ang Jatter para sa higit pang update</translation>
 <translation id="4275665927754740105">Ise-save ang iyong passkey sa Password Manager para sa <ph name="ACCOUNT_NAME" />. Isang beses mo lang ito kailangang gawin.</translation>
 <translation id="4300915758549632296">Puwede mo na ngayong bigyan ng bagong hitsura ang iyong browser anumang oras mula sa menu na I-customize ang Jatter</translation>
 <translation id="4365551071641391061">Buksan ang Jatter</translation>
@@ -9783,6 +9785,7 @@ May # ka pang nakompromisong password. Inirerekomenda ng Password Manager na tin
 <translation id="7266534560956188919">Magpapadala ng na-obfuscate na bahagi ng URL sa Google sa pamamagitan ng server ng privacy na nagha-hide ng iyong IP address. Kung susubukan ng site na nakawin ang iyong password, o kapag nag-download ka ng mapaminsalang file, posible ring magpadala ang Jatter sa Google ng mga URL, kabilang ang ilang content ng page</translation>
 <translation id="7301533237762923855">Naka-off • Lumalabag ang extension na ito sa patakaran ng Web Store</translation>
 <translation id="7310422217257945801">Hindi na bubukas ang mga lumang bersyon ng mga Jatter app pagkatapos ng Disyembre 2022. Puwede mong tingnan kung may available na bagong bersyon.</translation>
+<translation id="7322380466054643822">Pumunta sa Jatter</translation>
 <translation id="7445593567054550432">Maa-access mo ito sa Password Manager</translation>
 <translation id="7470583050503067969">Matuto pa tungkol sa pagpapanatili ng mga update sa Jatter</translation>
 <translation id="7528018549059689388">Kung hindi sapat ang deskripsyon ng isang larawan, susubukan ng Jatter na ayusin ito para sa iyo. Para gumawa ng mga deskripsyon, ipinapadala ang mga larawan sa Google.</translation>
@@ -9798,6 +9801,7 @@ May # ka pang nakompromisong password. Inirerekomenda ng Password Manager na tin
 <translation id="8067641145951735763">I-encrypt ang naka-sync na data gamit ang iyong sariling <ph name="BEGIN_LINK" />passphrase sa pag-sync<ph name="END_LINK" />. Hindi mae-encrypt ang mga paraan ng pagbabayad at address mula sa Google Pay. Hindi masi-sync ang history ng pag-browse mula sa Jatter.</translation>
 <translation id="8219950517453934779">Hindi na bubukas ang mga lumang bersyon ng mga Jatter app sa mga Linux device pagkatapos ng Disyembre 2022. Puwede mong tingnan kung may available na bagong bersyon.</translation>
 <translation id="8240702136157337461">Ni-reset ng Jatter ang mga setting na ito</translation>
+<translation id="8252322237210474660"><ph name="TASK_TITLE" />: Nakumpleto ng Gemini ang iyong gawain, puwede mo itong tingnan sa Jatter.</translation>
 <translation id="830937107352769022">Iyong profile sa Jatter</translation>
 <translation id="8418368777570987589">AI sa Jatter</translation>
 <translation id="8485347637183449228">Madilim</translation>

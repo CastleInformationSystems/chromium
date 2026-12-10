@@ -9660,6 +9660,7 @@ Cela peut inclure des informations sur les logiciels installés, les fichiers, v
         <ph name="BREAK" />
         <ph name="BREAK" />
         Vous pouvez gérer les paramètres dans le menu de la carte ou voir plus d'options dans "Personnaliser Jatter".</translation>
+<translation id="3729745199295657360"><ph name="TASK_TITLE" /> : traitement de votre tâche de l'appli Gemini dans Jatter… Ouvrez Jatter pour en savoir plus.</translation>
 <translation id="3741702540113762399">Clair</translation>
 <translation id="3755652399692327650">Ouvrir le Jatter Web Store</translation>
 <translation id="3868565427637623307">Lorsque vous êtes connecté à Jatter avec le même compte, vous pouvez envoyer rapidement des liens d'un appareil à l'autre</translation>
@@ -9669,6 +9670,7 @@ Cela peut inclure des informations sur les logiciels installés, les fichiers, v
 <translation id="4040998952382332972">Accéder au Jatter Web Store</translation>
 <translation id="4178660878880284473">Utilitaires de fichiers Jatter</translation>
 <translation id="4217592678652523517">Les conditions d'utilisation de Jatter vont changer le 31 mars</translation>
+<translation id="4240070449741833164">Traitement de votre tâche de l'appli Gemini dans Jatter… Ouvrez Jatter pour en savoir plus.</translation>
 <translation id="4300915758549632296">Vous pouvez maintenant modifier l'apparence de votre navigateur à tout moment depuis le menu "Personnaliser Jatter"</translation>
 <translation id="4365551071641391061">Ouvrir Jatter</translation>
 <translation id="4401124192655482085">Des suggestions pour personnaliser Jatter et le rendre plus performant pour vos besoins quotidiens s'affichent.
@@ -9734,6 +9736,7 @@ Cela peut inclure des informations sur les logiciels installés, les fichiers, v
 <translation id="7254806808222796864"><ph name="FILENAME" /> est peut-être dangereux. Vous pouvez télécharger ce fichier directement ou ajouter un mot de passe si vous souhaitez que Jatter le valide.</translation>
 <translation id="7266534560956188919">Envoie une partie obscurcie de l'URL à Google via un serveur de confidentialité qui masque votre adresse IP. Si un site tente de voler votre mot de passe ou si vous téléchargez un fichier dangereux, Jatter peut également envoyer les URL concernées, y compris des extraits du contenu des pages, à Google.</translation>
 <translation id="7310422217257945801">Les anciennes versions des applis Jatter ne s'ouvriront plus après décembre 2022. Vous pouvez vérifier si une nouvelle version est disponible.</translation>
+<translation id="7322380466054643822">Accéder à Jatter</translation>
 <translation id="7470583050503067969">En savoir plus sur la gestion des mises à jour de Jatter</translation>
 <translation id="7528018549059689388">Si une image n'est pas accompagnée d'une description utile, Jatter essaiera de vous en proposer une. Pour nous permettre de créer des descriptions, les images sont envoyées à Google.</translation>
 <translation id="7772022194752379308">Données Jatter supprimées</translation>
@@ -9745,6 +9748,7 @@ Cela peut inclure des informations sur les logiciels installés, les fichiers, v
 <translation id="8067641145951735763">Chiffrer les données synchronisées avec votre propre <ph name="BEGIN_LINK" />phrase secrète de synchronisation<ph name="END_LINK" />. Les adresses et les modes de paiement Google Pay ne seront pas chiffrés. L'historique de navigation de Jatter ne sera pas synchronisé.</translation>
 <translation id="8219950517453934779">Les anciennes versions des applis Jatter ne s'ouvriront plus sur les appareils Linux après décembre 2022. Vous pouvez vérifier si une nouvelle version est disponible.</translation>
 <translation id="8240702136157337461">Jatter a réinitialisé ces paramètres</translation>
+<translation id="8252322237210474660"><ph name="TASK_TITLE" /> : Gemini a terminé votre tâche, et vous pouvez la consulter dans Jatter</translation>
 <translation id="830937107352769022">Votre profil Jatter</translation>
 <translation id="8418368777570987589">IA dans Jatter</translation>
 <translation id="8485347637183449228">Sombre</translation>

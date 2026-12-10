@@ -9688,6 +9688,7 @@ Anda mempunyai # lagi kata laluan yang terjejas. Password Manager mengesyorkan s
         <ph name="BREAK" />
         Anda boleh mengurus tetapan daripada menu kad atau melihat lebih banyak pilihan dalam Sesuaikan Jatter.</translation>
 <translation id="3700812237843141254">Untuk membuat kunci laluan untuk <ph name="APP_NAME" />, Password Manager perlu dihidupkan</translation>
+<translation id="3729745199295657360"><ph name="TASK_TITLE" />: Sedang mengusahakan tugas Apl Gemini anda dalam Jatter. Semak Jatter untuk mendapatkan kemaskinian lanjut</translation>
 <translation id="3741702540113762399">Sedikit</translation>
 <translation id="3755652399692327650">Buka Gedung Web Jatter</translation>
 <translation id="3760153688434998813">Alih keluar atau gantikan dengan sambungan yang serupa daripada <ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" /></translation>
@@ -9701,6 +9702,7 @@ Anda mempunyai # lagi kata laluan yang terjejas. Password Manager mengesyorkan s
 <translation id="4206852577678288113">Hidupkan mod pembangun untuk menggunakan sambungan ini tetapi hanya jika anda mempercayai sambungan tersebut. Sambungan ini mungkin mengandungi ciri percubaan dan belum disemak oleh Web Store.</translation>
 <translation id="4217592678652523517">Syarat Perkhidmatan Jatter akan berubah pada 31 Mac</translation>
 <translation id="423689678028297989">Untuk membantu Password Manager menyimpan maklumat log masuk anda, tambahkan nama pengguna anda untuk laman ini</translation>
+<translation id="4240070449741833164">Sedang mengusahakan tugas Apl Gemini anda dalam Jatter. Semak Jatter untuk mendapatkan kemaskinian lanjut</translation>
 <translation id="4275665927754740105">Kunci laluan anda akan disimpan pada Password Manager untuk <ph name="ACCOUNT_NAME" />. Anda hanya perlu melakukan tindakan ini sekali.</translation>
 <translation id="4300915758549632296">Kini anda boleh memberi penyemak imbas anda rupa baharu pada bila-bila masa melalui menu Sesuaikan Jatter</translation>
 <translation id="4365551071641391061">Buka Jatter</translation>
@@ -9771,6 +9773,7 @@ Anda mempunyai # lagi kata laluan yang terjejas. Password Manager mengesyorkan s
 <translation id="7254806808222796864"><ph name="FILENAME" /> mungkin berbahaya. Tambahkan kata laluan jika anda mahu Jatter mengesahkan fail tersebut atau anda boleh memuat turun terus fail itu.</translation>
 <translation id="7266534560956188919">Menghantar bahagian pengeliruan URL kepada Google melalui pelayan privasi yang menyembunyikan alamat IP anda. Jika laman cuba mencuri kata laluan anda atau apabila anda memuat turun fail yang berbahaya, Jatter juga mungkin menghantar URL, termasuk sedikit kandungan halaman, kepada Google.</translation>
 <translation id="7310422217257945801">Versi lama apl Jatter tidak akan dibuka selepas Disember 2022. Anda boleh menyemak jika terdapat versi baharu.</translation>
+<translation id="7322380466054643822">Akses Jatter</translation>
 <translation id="7445593567054550432">Anda boleh mengakses kata laluan pada Password Manager</translation>
 <translation id="7470583050503067969">Ketahui cara mengekalkan kemaskinian Jatter dengan lebih lanjut</translation>
 <translation id="7528018549059689388">Jika imej tiada perihalan yang berguna, Jatter akan cuba memberikan perihalan untuk anda. Untuk membuat perihalan, imej dihantar kepada Google.</translation>
@@ -9785,6 +9788,7 @@ Anda mempunyai # lagi kata laluan yang terjejas. Password Manager mengesyorkan s
 <translation id="8067641145951735763">Sulitkan data yang disegerakkan dengan <ph name="BEGIN_LINK" />ungkapan laluan penyegerakan<ph name="END_LINK" /> anda sendiri. Kaedah pembayaran dan alamat daripada Google Pay tidak akan disulitkan. Sejarah penyemakan imbas daripada Jatter tidak akan disegerakkan.</translation>
 <translation id="8219950517453934779">Versi lama Apl Jatter tidak akan dibuka pada peranti Linux selepas Disember 2022. Anda boleh menyemak jika terdapat versi baharu.</translation>
 <translation id="8240702136157337461">Jatter menetapkan semula tetapan ini</translation>
+<translation id="8252322237210474660"><ph name="TASK_TITLE" />: Gemini telah menyelesaikan tugasan anda, anda boleh melihat tugasan tersebut dalam Jatter</translation>
 <translation id="830937107352769022">Profil Jatter anda</translation>
 <translation id="8418368777570987589">AI dalam Jatter</translation>
 <translation id="8485347637183449228">Gelap</translation>

@@ -9655,6 +9655,7 @@ Obtén informació sobre les dades que Google recull i sobre el motiu pel qual h
         <ph name="BREAK" />
         <ph name="BREAK" />
         Pots gestionar la configuració des del menú de la targeta o veure més opcions a Personalitza Jatter.</translation>
+<translation id="3729745199295657360"><ph name="TASK_TITLE" />: s'està processant a Jatter la teva sol·licitud de l'aplicació Gemini. Comprova si hi ha més actualitzacions a Jatter</translation>
 <translation id="3741702540113762399">Clar</translation>
 <translation id="3755652399692327650">Obre Jatter Web Store</translation>
 <translation id="3760153688434998813">Suprimeix-la o substitueix-la per una extensió similar de <ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" /></translation>
@@ -9666,6 +9667,7 @@ Obtén informació sobre les dades que Google recull i sobre el motiu pel qual h
 <translation id="4178660878880284473">Utilitats per a fitxers de Jatter</translation>
 <translation id="4206852577678288113">Activa el mode de desenvolupador per utilitzar aquesta extensió, però només si hi confies. És possible que contingui funcions experimentals i que Web Store no les hagi revisat.</translation>
 <translation id="4217592678652523517">Les condicions del servei de Jatter canviaran el 31 de març</translation>
+<translation id="4240070449741833164">S'està gestionant a Jatter la teva sol·licitud de l'aplicació Gemini Comprova si hi ha més actualitzacions a Jatter</translation>
 <translation id="4300915758549632296">Ara pots donar un aspecte nou al navegador en qualsevol moment des del menú Personalitza Jatter</translation>
 <translation id="4365551071641391061">Obre Jatter</translation>
 <translation id="4401124192655482085">Veus suggeriments sobre com pots personalitzar Jatter i fer-lo més potent per a les teves necessitats diàries.
@@ -9734,6 +9736,7 @@ Obtén informació sobre les dades que Google recull i sobre el motiu pel qual h
 <translation id="7266534560956188919">Envia una part ofuscada de l'URL a Google mitjançant un servidor de privadesa que amaga la teva adreça IP. Si un lloc web prova de robar-te la contrasenya o si baixes un fitxer maliciós, és possible que Jatter també n'enviï els URL, inclosos fragments de contingut de les pàgines, a Google.</translation>
 <translation id="7301533237762923855">Desactivada • Aquesta extensió infringeix la política de Web Store</translation>
 <translation id="7310422217257945801">Passat desembre de 2022, les versions anteriors d'aplicacions de Jatter no s'obriran. Pots comprovar si hi ha una nova versió disponible.</translation>
+<translation id="7322380466054643822">Ves a Jatter</translation>
 <translation id="7470583050503067969">Més informació sobre com pots mantenir les actualitzacions de Jatter</translation>
 <translation id="7528018549059689388">Si una imatge no té una descripció útil, Jatter provarà d'oferir-te'n una. Per crear les descripcions, les imatges s'envien a Google.</translation>
 <translation id="7759126329265642843">Activa el mode de desenvolupador per utilitzar aquesta extensió, que Web Store no pot revisar.</translation>
@@ -9747,6 +9750,7 @@ Obtén informació sobre les dades que Google recull i sobre el motiu pel qual h
 <translation id="8067641145951735763">Encripta les dades sincronitzades amb la teva <ph name="BEGIN_LINK" />frase de contrasenya de sincronització<ph name="END_LINK" />. Les formes de pagament i les adreces de Google Pay no s'encriptaran. L'historial de navegació de Jatter no se sincronitzarà.</translation>
 <translation id="8219950517453934779">Passat desembre de 2022, les versions anteriors de les aplicacions de Jatter no s'obriran en dispositius Linux. Pots comprovar si hi ha una nova versió disponible.</translation>
 <translation id="8240702136157337461">Jatter ha restablert aquestes opcions de configuració</translation>
+<translation id="8252322237210474660"><ph name="TASK_TITLE" />: Gemini ha completat la tasca. Pots consultar-ho a Jatter.</translation>
 <translation id="830937107352769022">El teu perfil de Jatter</translation>
 <translation id="8418368777570987589">IA a Jatter</translation>
 <translation id="8485347637183449228">Fosc</translation>

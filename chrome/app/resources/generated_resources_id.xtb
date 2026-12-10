@@ -9673,6 +9673,7 @@ Informasi ini dapat mencakup informasi tentang software yang diinstal, file, bro
         <ph name="BREAK" />
         <ph name="BREAK" />
         Anda dapat mengelola setelan dari menu kartu atau melihat opsi lainnya di Sesuaikan Jatter.</translation>
+<translation id="3729745199295657360"><ph name="TASK_TITLE" />: Sedang mengerjakan tugas Aplikasi Gemini Anda di Jatter. Periksa Jatter untuk melihat update lainnya</translation>
 <translation id="3741702540113762399">Terang</translation>
 <translation id="3755652399692327650">Buka Jatter Webstore</translation>
 <translation id="3760153688434998813">Hapus atau ganti dengan ekstensi serupa dari <ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" /></translation>
@@ -9685,6 +9686,7 @@ Informasi ini dapat mencakup informasi tentang software yang diinstal, file, bro
 <translation id="4178660878880284473">Utilitas File Jatter</translation>
 <translation id="4206852577678288113">Aktifkan mode developer untuk menggunakan ekstensi ini, tetapi hanya jika Anda memercayai ekstensi tersebut. Ekstensi ini mungkin berisi fitur eksperimental dan belum ditinjau oleh Web Store.</translation>
 <translation id="4217592678652523517">Persyaratan Layanan Jatter akan berubah pada 31 Maret</translation>
+<translation id="4240070449741833164">Sedang mengerjakan tugas Aplikasi Gemini Anda di Jatter. Periksa Jatter untuk melihat update lainnya</translation>
 <translation id="4300915758549632296">Anda kini dapat memberikan tampilan baru ke browser kapan saja dari menu Sesuaikan Jatter</translation>
 <translation id="4365551071641391061">Buka Jatter</translation>
 <translation id="4401124192655482085">Anda melihat saran cara mempersonalisasi Jatter dan menjadikannya lebih canggih untuk kebutuhan sehari-hari Anda.
@@ -9753,6 +9755,7 @@ Informasi ini dapat mencakup informasi tentang software yang diinstal, file, bro
 <translation id="7266534560956188919">Mengirim bagian URL yang di-obfuscate ke Google melalui server privasi yang menyembunyikan alamat IP Anda. Jika situs berusaha mencuri sandi Anda, atau jika Anda mendownload file berbahaya, Jatter mungkin juga mengirimkan URL, termasuk bit konten halaman, ke Google.</translation>
 <translation id="7301533237762923855">Nonaktif • Ekstensi ini melanggar kebijakan Web Store</translation>
 <translation id="7310422217257945801">Aplikasi Jatter versi lama tidak dapat dibuka setelah Desember 2022. Anda dapat memeriksa apakah versi baru telah tersedia.</translation>
+<translation id="7322380466054643822">Buka Jatter</translation>
 <translation id="7470583050503067969">Pelajari lebih lanjut cara memastikan Jatter agar selalu diupdate</translation>
 <translation id="7528018549059689388">Jika gambar tidak memiliki deskripsi yang berguna, Jatter akan mencoba memberikan deskripsi untuk Anda. Untuk membuat deskripsi, gambar akan dikirim ke Google.</translation>
 <translation id="7759126329265642843">Aktifkan mode developer untuk menggunakan ekstensi ini, yang tidak dapat ditinjau oleh Web Store.</translation>
@@ -9766,6 +9769,7 @@ Informasi ini dapat mencakup informasi tentang software yang diinstal, file, bro
 <translation id="8067641145951735763">Enkripsikan data yang disinkronkan dengan <ph name="BEGIN_LINK" />frasa sandi sinkronisasi<ph name="END_LINK" /> Anda sendiri. Metode pembayaran dan alamat dari Google Pay tidak akan dienkripsi. Histori penjelajahan dari Jatter tidak akan disinkronkan.</translation>
 <translation id="8219950517453934779">Aplikasi Jatter versi lama tidak dapat dibuka di perangkat Linux setelah Desember 2022. Anda dapat memeriksa apakah versi baru telah tersedia.</translation>
 <translation id="8240702136157337461">Jatter mereset setelan ini</translation>
+<translation id="8252322237210474660"><ph name="TASK_TITLE" />: Gemini telah menyelesaikan tugas Anda, Anda dapat melihatnya di Jatter</translation>
 <translation id="830937107352769022">Profil Jatter Anda</translation>
 <translation id="8418368777570987589">AI di Jatter</translation>
 <translation id="8485347637183449228">Gelap</translation>

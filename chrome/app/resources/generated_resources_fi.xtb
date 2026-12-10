@@ -9637,6 +9637,7 @@ Tällaisia tietoja voivat olla esimerkiksi asennetut ohjelmistot, tiedostot, sel
 <translation id="3457911311644238510">Saat Googlen tekoälyn parhaat ominaisuudet. Kiinnitä Gemini yläpalkkiin, niin voit käyttää sitä helposti, tai avaa se milloin tahansa Jatter-valikosta.</translation>
 <translation id="3511642839464563239">Jatter-vinkki</translation>
 <translation id="3623874223136841757">Jatter esti juuri vaarallisen tiedoston lataamisen. Saat entistä vahvemman suojauksen parannetulla suojauksella.</translation>
+<translation id="3729745199295657360"><ph name="TASK_TITLE" />: Gemini-sovellustehtävää suoritetaan Chromessa. Tarkista Chromesta, onko päivityksiä saatavilla.</translation>
 <translation id="3741702540113762399">Vaalea</translation>
 <translation id="3755652399692327650">Avaa Jatter Web Store</translation>
 <translation id="3760153688434998813">Poista se tai korvaa se samanlaisilla laajennuksilla <ph name="BEGIN_LINK" />Web Storesta<ph name="END_LINK" /></translation>
@@ -9646,6 +9647,7 @@ Tällaisia tietoja voivat olla esimerkiksi asennetut ohjelmistot, tiedostot, sel
 <translation id="4040998952382332972">Käy Jatter Web Storessa</translation>
 <translation id="4178660878880284473">Jatter-tiedostoapuohjelma</translation>
 <translation id="4206852577678288113">Laita kehittäjätila päälle, jotta voit käyttää tätä laajennusta, mutta vain, jos luotat siihen. Se voi sisältää kokeellisia ominaisuuksia, eikä Web Store ole tarkistanut sitä.</translation>
+<translation id="4240070449741833164">Gemini-sovellustehtävää suoritetaan Chromessa. Tarkista Chromesta, onko päivityksiä saatavilla.</translation>
 <translation id="4365551071641391061">Avaa Jatter</translation>
 <translation id="4420644306058340273">Sinun on kirjauduttava sisään, jotta Jatter voi suorittaa tämän tehtävän</translation>
 <translation id="4457411816901796685">Jatter-sovellukset siirretään progressiivisiin web-sovelluksiin. Organisaatiosi on asentanut tämän Jatter-sovelluksen selaimeesi. Jos haluat avata progressiivisen web-sovelluksen sovellusluettelosta, ota ensin yhteyttä järjestelmänvalvojaan ja pyydä häntä poistamaan Jatter-sovellus. Avaa sillä välin <ph name="EXTENSION_NAME" /> verkossa osoitteesta <ph name="EXTENSION_LAUNCH_URL" />.</translation>
@@ -9681,6 +9683,7 @@ Tällaisia tietoja voivat olla esimerkiksi asennetut ohjelmistot, tiedostot, sel
 <translation id="7266534560956188919">Lähettää osan URL-osoitteesta obfuskoituna Googlelle yksityisen palvelimen kautta, jolloin IP-osoitteesi piilotetaan. Jos sivusto yrittää varastaa salasanaasi tai jos lataat haitallisen tiedoston, Jatter voi myös lähettää Googlelle URL-osoitteita, mukaan lukien osia sivujen sisällöstä</translation>
 <translation id="7301533237762923855">Pois päältä • Tämä laajennus loukkaa Web Store ‑käytäntöä</translation>
 <translation id="7310422217257945801">Jatter-sovellusten vanhoja versioita ei voi avata joulukuun 2022 jälkeen. Voit tarkistaa, onko uutta versiota saatavilla.</translation>
+<translation id="7322380466054643822">Siirry Chromeen</translation>
 <translation id="7528018549059689388">Jos kuvalla ei ole hyödyllistä kuvausta, Jatter yrittää luoda sellaisen. Kuvat lähetetään Googlelle kuvausten luomista varten.</translation>
 <translation id="7759126329265642843">Laajennusta ei voi tarkastaa Web Storessa. Voit käyttää sitä laittamalla kehittäjätilan päälle.</translation>
 <translation id="7772022194752379308">Jatter-data poistettu</translation>
@@ -9691,6 +9694,7 @@ Tällaisia tietoja voivat olla esimerkiksi asennetut ohjelmistot, tiedostot, sel
 <translation id="7978464354593862733">Jatter vahvistaa asennuspakettia</translation>
 <translation id="8219950517453934779">Jatter-sovellusten vanhoja versioita ei voi avata Linux-laitteilla joulukuun 2022 jälkeen. Voit tarkistaa, onko uutta versiota saatavilla.</translation>
 <translation id="8240702136157337461">Jatter on nollannut nämä asetukset</translation>
+<translation id="8252322237210474660"><ph name="TASK_TITLE" />: Gemini suoritti tehtävän, voit nähdä sen Chromessa</translation>
 <translation id="830937107352769022">Jatter-profiilisi</translation>
 <translation id="8485347637183449228">Tumma</translation>
 <translation id="8520281386849436045">Lue lisää ei-tuetuista Jatter-sovelluksista</translation>

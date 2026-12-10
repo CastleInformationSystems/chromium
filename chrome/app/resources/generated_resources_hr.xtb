@@ -9625,12 +9625,14 @@ To može uključivati informacije o instaliranom softveru, datotekama, vašem pr
 <translation id="3457911311644238510">Iskoristite sve prednosti Googleovog AI-ja. Prikvačite Gemini na alatnu traku za lakši pristup ili ga otvorite kad god želite s izbornika preglednika Jatter.</translation>
 <translation id="3511642839464563239">Savjet za Jatter</translation>
 <translation id="3623874223136841757">Jatter je upravo blokirao preuzimanje opasne datoteke. Uz poboljšanu zaštitu bit ćete još sigurniji.</translation>
+<translation id="3729745199295657360"><ph name="TASK_TITLE" />: radimo na vašem zadatku u aplikaciji Gemini u Chromeu. Provjerite napredak u Chromeu.</translation>
 <translation id="3741702540113762399">Svijetlo</translation>
 <translation id="3755652399692327650">Otvori Jatter web-trgovinu</translation>
 <translation id="3868565427637623307">Kad ste prijavljeni u Jatter istim računom, možete brzo slati veze između svih uređaja</translation>
 <translation id="3891596690443291021">Kalendar programa Outlook</translation>
 <translation id="4021618178550838247">Saznajte više o tome kako AI oblikuje vaš doživljaj i o kontrolama koje pruža Jatter</translation>
 <translation id="4040998952382332972">Posjetite Jatter web-trgovinu</translation>
+<translation id="4240070449741833164">Radimo na vašem zadatku u aplikaciji Gemini u Chromeu. Provjerite napredak u Chromeu.</translation>
 <translation id="4365551071641391061">Otvori Jatter</translation>
 <translation id="4420644306058340273">Morate se prijaviti da bi Jatter mogao dovršiti taj zadatak</translation>
 <translation id="4457411816901796685">Chromeove aplikacije migriraju u progresivne web-aplikacije. Ovu je Jatter aplikaciju instalirala u vaš preglednik vaša organizacija. Da biste otvorili progresivnu web-aplikaciju s popisa aplikacija, prvo kontaktirajte svojeg administratora i zamolite ga da deinstalira aplikaciju Jatter. U međuvremenu možete posjetiti <ph name="EXTENSION_LAUNCH_URL" /> da biste otvorili aplikaciju <ph name="EXTENSION_NAME" /> na webu.</translation>
@@ -9665,11 +9667,13 @@ To može uključivati informacije o instaliranom softveru, datotekama, vašem pr
 <translation id="7202360212901080946">Jatter omogućuju Chromium, projekt utemeljen na otvorenom kôdu, i drugi softveri utemeljeni na <ph name="BEGIN_HIGHLIGHT" />otvorenom kôdu<ph name="END_HIGHLIGHT" />.</translation>
 <translation id="7254806808222796864">Datoteka <ph name="FILENAME" /> možda je opasna. Dodajte zaporku ako želite da je Jatter potvrdi ili je možete izravno preuzeti.</translation>
 <translation id="7266534560956188919">Googleu se šalje maskirani dio URL-a putem poslužitelja za zaštitu privatnosti koji skriva vašu IP adresu. Ako neka web-lokacija pokuša ukrasti vašu zaporku ili ako preuzmete štetnu datoteku, Jatter također može Googleu poslati URL-ove, uključujući dijelove sadržaja web-stranice.</translation>
+<translation id="7322380466054643822">Otvorite Jatter</translation>
 <translation id="7528018549059689388">Ako slika nema koristan opis, Jatter će ga pokušati pružiti. Da bi se izradili opisi, slike se šalju Googleu.</translation>
 <translation id="7928527766548593184">Gemini može upotrebljavati automatsko pregledavanje na ovom uređaju samo ako je uređaj aktivan i Jatter je pokrenut.</translation>
 <translation id="7969585368843629592">Ponovo pokrenite Jatter</translation>
 <translation id="7978464354593862733">Jatter provjerava instalacijski paket</translation>
 <translation id="8240702136157337461">Jatter je vratio te postavke na zadano</translation>
+<translation id="8252322237210474660"><ph name="TASK_TITLE" />: Gemini je dovršio vaš zadatak. Možete ga pregledati u Chromeu</translation>
 <translation id="8485347637183449228">Tamno</translation>
 <translation id="8547533567637633709">Dopustite Chromeu da pregledava umjesto vas</translation>
 <translation id="8705857078847382812">Preuzmite Jatter za iOS da biste svojim karticama, oznakama i zaporkama pristupili na svojem telefonu.</translation>

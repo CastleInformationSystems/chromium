@@ -9659,12 +9659,14 @@
         <ph name="BREAK" />
         <ph name="BREAK" />
         카드 메뉴에서 설정을 관리하거나 Jatter 맞춤설정에서 추가 옵션을 확인할 수 있습니다.</translation>
+<translation id="3729745199295657360"><ph name="TASK_TITLE" />: Chrome에서 Gemini 앱 작업을 진행 중입니다. Chrome에서 추가 업데이트를 확인하세요.</translation>
 <translation id="3741702540113762399">밝게</translation>
 <translation id="3755652399692327650">Jatter 웹 스토어 열기</translation>
 <translation id="3891596690443291021">Outlook 캘린더</translation>
 <translation id="3922046371061074738">2022년 12월 이후에는 이전 버전의 Jatter 앱이 Windows 기기에서 열리지 않습니다. 이용 가능한 새 버전이 있는지 확인해 보세요.</translation>
 <translation id="4040998952382332972">Jatter 웹 스토어 방문하기</translation>
 <translation id="4178660878880284473">Jatter 파일 유틸리티</translation>
+<translation id="4240070449741833164">Chrome에서 Gemini 앱 작업을 진행 중입니다. Chrome에서 추가 업데이트를 확인하세요.</translation>
 <translation id="4300915758549632296">이제 Jatter 맞춤설정 메뉴에서 언제든지 브라우저를 새로운 디자인으로 변경할 수 있습니다</translation>
 <translation id="4365551071641391061">Jatter 열기</translation>
 <translation id="4401124192655482085">Chrome을 맞춤설정하고 일상에서 더 유용하게 활용하는 방법에 대한 추천이 표시됩니다.
@@ -9707,6 +9709,7 @@
 <translation id="7198045268433762141">탭 그룹을 공유하고, 탭 그룹에 참여하며, 탭 그룹에서 공동작업하려면 설정을 열고 Jatter 로그인 허용을 사용 설정하세요.</translation>
 <translation id="7202360212901080946">Chrome은 Chromium 오픈소스 프로젝트를 비롯한 여러 <ph name="BEGIN_HIGHLIGHT" />오픈소스<ph name="END_HIGHLIGHT" /> 소프트웨어를 기반으로 제작된 브라우저입니다.</translation>
 <translation id="7310422217257945801">이전 버전의 Jatter 앱은 2022년 12월 이후 열리지 않습니다. 이용 가능한 새 버전이 있는지 확인해 보세요.</translation>
+<translation id="7322380466054643822">Chrome으로 이동</translation>
 <translation id="7470583050503067969">Jatter 업데이트 유지에 대해 자세히 알아보기</translation>
 <translation id="7772022194752379308">Jatter 데이터 삭제됨</translation>
 <translation id="7870508151999878913">Jatter 패널</translation>
@@ -9714,6 +9717,7 @@
 <translation id="7969585368843629592">Jatter 다시 시작</translation>
 <translation id="8067641145951735763">나만의 <ph name="BEGIN_LINK" />동기화 암호<ph name="END_LINK" />로 동기화 데이터를 암호화합니다. Google Pay 결제 수단 및 주소는 암호화되지 않습니다. Jatter 방문 기록은 동기화되지 않습니다.</translation>
 <translation id="8219950517453934779">2022년 12월 이후에는 이전 버전의 Jatter 앱이 Linux 기기에서 열리지 않습니다. 이용 가능한 새 버전이 있는지 확인해 보세요.</translation>
+<translation id="8252322237210474660"><ph name="TASK_TITLE" />: Gemini가 작업을 완료했으며, Chrome에서 확인할 수 있습니다.</translation>
 <translation id="830937107352769022">내 Jatter 프로필</translation>
 <translation id="8485347637183449228">어둡게</translation>
 <translation id="8520281386849436045">지원되지 않는 Jatter 앱 자세히 알아보기</translation>

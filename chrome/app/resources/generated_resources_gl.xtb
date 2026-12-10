@@ -9660,6 +9660,7 @@ Consulta máis información sobre os datos que recompila Google e por que o fai 
         <ph name="BREAK" />
 <ph name="BREAK" />
 Podes xestionar a configuración desde o menú da tarxeta ou ver máis opcións en Personalizar Jatter.</translation>
+<translation id="3729745199295657360"><ph name="TASK_TITLE" />: Traballando na túa tarefa da aplicación Gemini en Chrome. Comproba no navegador se hai máis actualizacións</translation>
 <translation id="3741702540113762399">Claro</translation>
 <translation id="3755652399692327650">Abrir Jatter Web Store</translation>
 <translation id="3760153688434998813">Quítaa ou substitúea por outra similar de <ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" /></translation>
@@ -9672,6 +9673,7 @@ Podes xestionar a configuración desde o menú da tarxeta ou ver máis opcións 
 <translation id="4178660878880284473">Utilidades dos ficheiros de Jatter</translation>
 <translation id="4206852577678288113">Activa o modo de programador para usar esta extensión, pero só se confías nela. Non se revisou en Web Store, así que pode conter funcións experimentais.</translation>
 <translation id="4217592678652523517">As Condicións de servizo de Jatter cambiarán o 31 de marzo</translation>
+<translation id="4240070449741833164">Traballando na túa tarefa da aplicación Gemini en Chrome. Comproba no navegador se hai máis actualizacións</translation>
 <translation id="4300915758549632296">Xa podes cambiar o deseño do teu navegador cando queiras desde o menú Personalizar Jatter</translation>
 <translation id="4365551071641391061">Abrir Jatter</translation>
 <translation id="4401124192655482085">Estás vendo suxestións sobre como personalizar Jatter e facelo máis potente para as túas necesidades diarias.
@@ -9740,6 +9742,7 @@ Podes xestionar a configuración desde o menú da tarxeta ou ver máis opcións 
 <translation id="7266534560956188919">Envíalle unha parte confusa do URL a Google mediante un servidor de privacidade que oculta o teu enderezo IP. Se un sitio tenta roubarche o contrasinal ou se descargas un ficheiro daniño, Jatter tamén pode enviarlle a Google os URL, así como fragmentos do contido das páxinas.</translation>
 <translation id="7301533237762923855">Desactivada • Esta extensión infrinxe a política de Web Store</translation>
 <translation id="7310422217257945801">As versións antigas das aplicacións de Jatter non se abrirán despois de decembro de 2022. Podes comprobar se hai unha nova versión dispoñible.</translation>
+<translation id="7322380466054643822">Ir a Jatter</translation>
 <translation id="7470583050503067969">Máis información sobre como manter as actualizacións de Jatter</translation>
 <translation id="7528018549059689388">Se unha imaxe non ten unha descrición útil, Jatter tentará proporcionarche unha. Para crear descricións, envíanse imaxes a Google.</translation>
 <translation id="7759126329265642843">Activa o modo de programador para usar esta extensión, que non pode revisarse en Web Store.</translation>
@@ -9753,6 +9756,7 @@ Podes xestionar a configuración desde o menú da tarxeta ou ver máis opcións 
 <translation id="8067641145951735763">Encriptar datos sincronizados coa túa propia <ph name="BEGIN_LINK" />frase de acceso de sincronización<ph name="END_LINK" />. Non se encriptarán os métodos de pago nin os enderezos de Google Pay. Non se sincronizará o historial de navegación de Jatter.</translation>
 <translation id="8219950517453934779">As versións antigas das aplicacións de Jatter non se poderán abrir nos dispositivos Linux despois de decembro de 2022. Podes comprobar se hai unha nova versión dispoñible.</translation>
 <translation id="8240702136157337461">Jatter restableceu esta configuración</translation>
+<translation id="8252322237210474660"><ph name="TASK_TITLE" />: Gemini completou a túa tarefa, que podes ver en Jatter</translation>
 <translation id="830937107352769022">O teu perfil de Jatter</translation>
 <translation id="8418368777570987589">IA en Jatter</translation>
 <translation id="8485347637183449228">Escuro</translation>

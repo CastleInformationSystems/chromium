@@ -268,6 +268,11 @@ MANAGED_SINCE_M159 = [
     # Chromium open source project…": Chromium names the project there.
     ('chrome/app/glic_strings.grdp', SOURCE, CHROME_WORD_KEEP_GEMINI,
      FLAG_CHROME_KEEP_GEMINI),
+    # Gemini acting on pages for the user, off with Gemini in Chrome: its
+    # notifications ("Go to Jatter", "Gemini completed your task, you can view
+    # it in Jatter"). "Gemini in Chrome" stays.
+    ('chrome/app/actor_strings.grdp', SOURCE, CHROME_WORD_KEEP_GEMINI,
+     FLAG_CHROME_KEEP_GEMINI),
     # Shared tab groups: "Sign in to Jatter to share and join tab groups",
     # "Jatter is out of date", "Update Jatter", and "Allow Jatter sign-in" as
     # Jatter's settings name it.
@@ -288,7 +293,8 @@ KEEP_UPSTREAM_TRANSLATION = frozenset(
 # hold in the translations. `rekey` rebrands a translation of theirs only if
 # that replaces as many words as the English did and leaves as many "Chrom" as
 # the English has; otherwise it keeps upstream's translation unchanged.
-TRANSLATED_NAMES = frozenset({'chrome/app/glic_strings.grdp'})
+TRANSLATED_NAMES = frozenset(
+    {'chrome/app/actor_strings.grdp', 'chrome/app/glic_strings.grdp'})
 
 Family = collections.namedtuple('Family', 'kind steps flag')
 

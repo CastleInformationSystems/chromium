@@ -9653,6 +9653,7 @@ Je kunt instellingen beheren via het kaartmenu of meer opties bekijken in het ge
 <translation id="3624521913085799687">Je ziet voorgestelde bestanden om makkelijk terug te gaan naar je meest recente activiteit in Google Drive.
         <ph name="BREAK" /><ph name="BREAK" />
 Je kunt instellingen beheren via het kaartmenu of meer opties bekijken in het gedeelte Jatter aanpassen.</translation>
+<translation id="3729745199295657360"><ph name="TASK_TITLE" />: Werken aan je Gemini-app-taak in Jatter. Check Jatter voor meer updates</translation>
 <translation id="3741702540113762399">Licht</translation>
 <translation id="3755652399692327650">Open de Jatter Web Store</translation>
 <translation id="3760153688434998813">Verwijder de extensie of vervang deze door een vergelijkbare extensie uit de <ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" /></translation>
@@ -9665,6 +9666,7 @@ Je kunt instellingen beheren via het kaartmenu of meer opties bekijken in het ge
 <translation id="4178660878880284473">Jatter-bestandshulpprogramma's</translation>
 <translation id="4206852577678288113">Zet de ontwikkelaarsmodus aan om deze extensie te gebruiken, maar alleen als je de extensie vertrouwt. De extensie kan experimentele functies bevatten en is niet beoordeeld door de Web Store.</translation>
 <translation id="4217592678652523517">De Servicevoorwaarden van Jatter veranderen op 31 maart</translation>
+<translation id="4240070449741833164">Werken aan je Gemini-app-taak in Jatter. Check Jatter voor meer updates</translation>
 <translation id="4300915758549632296">Je kunt je browser nu op elk moment een nieuwe look geven via het menu Jatter aanpassen</translation>
 <translation id="4365551071641391061">Jatter openen</translation>
 <translation id="4401124192655482085">Je ziet suggesties om Jatter te personaliseren en het nog beter te maken voor je dagelijkse behoeften.
@@ -9733,6 +9735,7 @@ Je kunt instellingen op deze kaart altijd beheren of meer opties bekijken in het
 <translation id="7266534560956188919">Stuurt een geobfusceerd gedeelte van de URL naar Google via een privacyserver die je IP-adres verbergt. Als een site je wachtwoord probeert te stelen of als je een schadelijk bestand downloadt, kan Jatter ook URL's, inclusief delen van de paginacontent, naar Google sturen.</translation>
 <translation id="7301533237762923855">Uit • Deze extensie schendt het beleid voor de Web Store</translation>
 <translation id="7310422217257945801">Oude versies van Jatter-apps worden na december 2022 niet meer geopend. Je kunt checken of er een nieuwe versie beschikbaar is.</translation>
+<translation id="7322380466054643822">Ga naar Jatter</translation>
 <translation id="7470583050503067969">Meer informatie over hoe je Jatter-updates onderhoudt</translation>
 <translation id="7528018549059689388">Als een afbeelding geen nuttige beschrijving bevat, probeert Jatter je er een te geven. Afbeeldingen worden naar Google verzonden om beschrijvingen te maken.</translation>
 <translation id="7759126329265642843">Zet de ontwikkelaarsmodus aan om deze extensie te gebruiken. De extensie kan niet worden beoordeeld door de Web Store.</translation>
@@ -9746,6 +9749,7 @@ Je kunt instellingen op deze kaart altijd beheren of meer opties bekijken in het
 <translation id="8067641145951735763">Versleutel gesynchroniseerde gegevens met je eigen <ph name="BEGIN_LINK" />wachtwoordzin voor synchronisatie<ph name="END_LINK" />. Betaalmethoden en adressen van Google Pay worden niet versleuteld. De browsegeschiedenis in Jatter wordt niet gesynchroniseerd.</translation>
 <translation id="8219950517453934779">Oude versies van Jatter-apps kunnen na december 2022 niet meer worden geopend op Linux-apparaten. Je kunt checken of er een nieuwe versie beschikbaar is.</translation>
 <translation id="8240702136157337461">Jatter heeft deze instellingen gereset</translation>
+<translation id="8252322237210474660"><ph name="TASK_TITLE" />: Gemini heeft je taak afgerond. Je kunt deze bekijken in Jatter.</translation>
 <translation id="830937107352769022">Je Jatter-profiel</translation>
 <translation id="8418368777570987589">AI in Jatter</translation>
 <translation id="8485347637183449228">Donker</translation>

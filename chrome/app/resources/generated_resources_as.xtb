@@ -9662,6 +9662,7 @@
         <ph name="BREAK" />
         আপুনি কাৰ্ড মেনুৰ পৰা ছেটিং পৰিচালনা কৰিব পাৰে অথবা Jatter কাষ্টমাইজ কৰকত অধিক বিকল্প চাব পাৰে।</translation>
 <translation id="3700812237843141254"><ph name="APP_NAME" />ৰ বাবে পাছকী সৃষ্টি কৰিবলৈ, Password Manager অন থাকিবই লাগিব</translation>
+<translation id="3729745199295657360"><ph name="TASK_TITLE" />: Chromeত আপোনাৰ Gemini এপৰ কাৰ্যত কাম কৰি থকা হৈছে। অধিক আপডে’টৰ বাবে Chrome চাওক</translation>
 <translation id="3741702540113762399">পাতল</translation>
 <translation id="3755652399692327650">Jatter Web Store খোলক</translation>
 <translation id="3760153688434998813">এইটো আঁতৰাওক বা <ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" />ত পোৱা একেধৰণৰ এক্সটেনশ্বনৰ সৈতে এইটো সলনাসলনি কৰক</translation>
@@ -9674,6 +9675,7 @@
 <translation id="4178660878880284473">Jatter ফাইলৰ উপযোগিতা</translation>
 <translation id="4206852577678288113">এই এক্সটেনশ্বনটো যদি আপুনি বিশ্বাস কৰে, তেন্তে ইয়াক ব্যৱহাৰ কৰিবলৈ বিকাশকর্তাৰ ম’ডটো অন কৰক। ইয়াত পৰীক্ষামূলক সুবিধাসমূহ থাকিব পাৰে আৰু ইয়াক Web Storeএ পর্যালোচনা নকৰিব পাৰে।</translation>
 <translation id="423689678028297989">Password Managerক আপোনাৰ ছাইন ইনৰ তথ্য ছেভ কৰাত সহায় কৰিবলৈ, এই ছাইটটোৰ বাবে আপোনাৰ ব্যৱহাৰকাৰী নামটো যোগ দিয়ক</translation>
+<translation id="4240070449741833164">Chromeত আপোনাৰ Gemini এপৰ কাৰ্যত কাম কৰি থকা হৈছে। অধিক আপডে’টৰ বাবে Chrome চাওক</translation>
 <translation id="4275665927754740105">আপোনাৰ পাছকীটো <ph name="ACCOUNT_NAME" />ৰ বাবে Password Managerত ছেভ কৰা হ’ব। আপুনি এইটো মাত্ৰ এবাৰহে কৰিব লাগিব।</translation>
 <translation id="4300915758549632296">আপুনি এতিয়া Jatter কাষ্টমাইজ কৰক মেনুৰ পৰা যিকোনো সময়তে আপোনাৰ ব্ৰাউজাৰক এটা নতুন ৰূপ প্ৰদান কৰিব পাৰে</translation>
 <translation id="4365551071641391061">Jatter খোলক</translation>
@@ -9715,12 +9717,14 @@
 <translation id="7202360212901080946">Chromiumৰ মুক্ত উৎসৰ প্ৰ’জেক্ট আৰু অন্য <ph name="BEGIN_HIGHLIGHT" />মুক্ত উৎস<ph name="END_HIGHLIGHT" />ৰ ছফ্টৱেৰে Chromeক ব্যৱহাৰযোগ্য কৰি তুলিছে।</translation>
 <translation id="7301533237762923855">অফ আছে • এই এক্সটেনশ্বনটোৱে Web Storeৰ নীতি উলংঘন কৰে</translation>
 <translation id="7310422217257945801">Jatter এপৰ পুৰণি সংস্কৰণসমূহ ২০২২ চনৰ ডিচেম্বৰৰ পৰা নুখুলিব। নতুন সংস্কৰণ আছে নেকি সেয়া আপুনি চাব পাৰে।</translation>
+<translation id="7322380466054643822">Chromeলৈ যাওক</translation>
 <translation id="7445593567054550432">আপুনি এইটো Password Managerত এক্সেছ কৰিব পাৰে</translation>
 <translation id="7759126329265642843">এই এক্সটেনশ্বনটো ব্যৱহাৰ কৰিবলৈ বিকাশকর্তাৰ ম’ডটো অন কৰক, যিটো Web Storeএ পর্যালোচনা কৰিব নোৱাৰে।</translation>
 <translation id="7928527766548593184">Geminiএ এই ডিভাইচটোত স্বয়ংক্ৰিয় ব্ৰাউজৰ সুবিধা তেতিয়াহে ব্যৱহাৰ কৰিব পাৰে, যদিহে ডিভাইচটো সক্ৰিয় হৈ থকাৰ লগতে তাত Jatter চলি থাকে।</translation>
 <translation id="7969585368843629592">Jatter পুনৰ লঞ্চ কৰক</translation>
 <translation id="7970407206985139925">{NUM_EXTENSIONS,plural, =1{ইয়াক আঁতৰাওক অথবা <ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" />ত পৰা পোৱা একেধৰণৰ এক্সটেনশ্বনৰ সৈতে এইটোক সালসলনি কৰক।}one{সেইসমূহ আঁতৰাওক অথবা <ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" />ত পৰা পোৱা একেধৰণৰ এক্সটেনশ্বনৰ সৈতে সেইসমূহক সালসলনি কৰক}other{সেইসমূহ আঁতৰাওক অথবা <ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" />ত পৰা পোৱা একেধৰণৰ এক্সটেনশ্বনৰ সৈতে সেইসমূহক সালসলনি কৰক}}</translation>
 <translation id="8219950517453934779">২০২২ চনৰ ডিচেম্বৰৰ পাছত Linux ডিভাইচসমূহত Jatter এপৰ পুৰণি সংস্কৰণসমূহ খোল নাখাব। নতুন সংস্কৰণ উপলব্ধ আছে নে নাই সেয়া আপুনি চাব পাৰে।</translation>
+<translation id="8252322237210474660"><ph name="TASK_TITLE" />: Geminiএ আপোনাৰ কাৰ্যটো সম্পূৰ্ণ কৰিছে, আপুনি সেইটো Chromeত চাব পাৰে</translation>
 <translation id="8485347637183449228">গাঢ়</translation>
 <translation id="8547533567637633709">Chromeক আপোনাৰ বাবে ব্ৰাউজ কৰিবলৈ দিয়ক</translation>
 <translation id="8566528324820161129">আপুনি Microsoft SharePoint আৰু OneDriveত আপোনাৰ শেহতীয়া কাৰ্যকলাপলৈ সহজে ঘূৰি যোৱাত সহায় কৰিবলৈ পৰামৰ্শিত ফাইলসমূহ দেখিছে।

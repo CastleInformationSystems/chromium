@@ -9640,6 +9640,7 @@ Môže to zahŕňať informácie o nainštalovanom softvéri, súboroch, prehli
 <translation id="3483171970783747369">Jatter je ovládaný automatizovaným testovacím softvérom</translation>
 <translation id="3511642839464563239">Tip pre Jatter</translation>
 <translation id="3623874223136841757">Jatter práve zablokoval sťahovanie nebezpečného súboru. Získajte ešte lepšie zabezpečenie s rozšírenou ochranou.</translation>
+<translation id="3729745199295657360"><ph name="TASK_TITLE" />: Pracujem na vašej úlohe v aplikácii Gemini v Jatter. Ďalšie informácie nájdete v Jatter.</translation>
 <translation id="3741702540113762399">Svetlý</translation>
 <translation id="3755652399692327650">Otvoriť Internetový obchod Jatter</translation>
 <translation id="3891596690443291021">Kalendár Outlook</translation>
@@ -9647,6 +9648,7 @@ Môže to zahŕňať informácie o nainštalovanom softvéri, súboroch, prehli
 <translation id="4021618178550838247">Prečítajte si viac o tom, ako umelá inteligencia formuje vaše prostredie, a ovládacích prvkoch, ktoré Jatter poskytuje</translation>
 <translation id="4040998952382332972">Internetový obchod Jatter</translation>
 <translation id="4217592678652523517">Zmluvné podmienky prehliadača Jatter sa 31. marca zmenia</translation>
+<translation id="4240070449741833164">Pracujem na vašej úlohe v aplikácii Gemini v Jatter. Ďalšie informácie nájdete v Jatter.</translation>
 <translation id="4300915758549632296">Teraz môžete kedykoľvek dať svojmu prehliadaču nový vzhľad v ponuke Prispôsobiť Jatter</translation>
 <translation id="4365551071641391061">Otvoriť Jatter</translation>
 <translation id="4401124192655482085">Zobrazujú sa vám návrhy, ako prispôsobiť Jatter a zvýšiť jeho výkonnosť pre vaše každodenné potreby.
@@ -9688,6 +9690,7 @@ Môže to zahŕňať informácie o nainštalovanom softvéri, súboroch, prehli
 <translation id="7254806808222796864">Súbor <ph name="FILENAME" /> môže byť nebezpečný. Ak chcete, aby ho Jatter overil, pridajte heslo, prípadne ho môžete priamo stiahnuť.</translation>
 <translation id="7266534560956188919">Odošle znejasnenú časť webovej adresy Googlu prostredníctvom serveru chrániaceho súkromie, ktorý skryje vašu adresu IP. Ak sa vám určitý web pokúsi ukradnúť heslo alebo stiahnete škodlivý súbor, Jatter môže Googlu odoslať aj webové adresy vrátane častí obsahu stránok.</translation>
 <translation id="7310422217257945801">Staré verzie aplikácií pre Jatter sa od decembra 2022 nebudú otvárať. Môžete skontrolovať, či je dostupná nová verzia.</translation>
+<translation id="7322380466054643822">Prihlásiť sa do Chromu</translation>
 <translation id="7528018549059689388">Ak obrázok nemá užitočný popis, Jatter sa vám ho pokúsi poskytnúť. Obrázky sa odosielajú Googlu, aby bolo možné vytvoriť popisy.</translation>
 <translation id="7928527766548593184">Gemini môže používať automatickú navigáciu v tomto zariadení, iba keď je zariadenie aktívne a Jatter je spustený.</translation>
 <translation id="7969585368843629592">Znova spustiť prehliadač Jatter</translation>
@@ -9695,6 +9698,7 @@ Môže to zahŕňať informácie o nainštalovanom softvéri, súboroch, prehli
 <translation id="7978464354593862733">Jatter overuje inštalačný balík</translation>
 <translation id="8219950517453934779">Staré verzie aplikácií pre Jatter sa po decembri 2022 nebudú dať otvoriť v zariadeniach so systémom Linux. Môžete skontrolovať, či je k dispozícii nová verzia.</translation>
 <translation id="8240702136157337461">Jatter resetoval tieto nastavenia</translation>
+<translation id="8252322237210474660"><ph name="TASK_TITLE" />: Gemini dokončil vašu úlohu. Môžete si ju pozrieť v Jatter.</translation>
 <translation id="8418368777570987589">Umelá inteligencia v Jatter</translation>
 <translation id="8485347637183449228">Tmavý</translation>
 <translation id="8520281386849436045">Ďalšie informácie o nepodporovaných aplikáciách pre Jatter</translation>

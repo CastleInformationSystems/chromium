@@ -9660,6 +9660,7 @@ Aici pot fi incluse informații despre software-ul instalat, fișiere, browser, 
         <ph name="BREAK" />
         <ph name="BREAK" />
         Poți să gestionezi setările din meniul cardului sau să afișezi mai multe opțiuni în Personalizează Jatter.</translation>
+<translation id="3729745199295657360"><ph name="TASK_TITLE" />: Lucrează la activitatea ta din aplicația Gemini în Jatter. Verifică dacă există mai multe actualizări pentru Jatter</translation>
 <translation id="3741702540113762399">Luminos</translation>
 <translation id="3755652399692327650">Deschide Magazinul web Jatter</translation>
 <translation id="3868565427637623307">Când te conectezi la Jatter cu același cont, poți să trimiți rapid linkuri între dispozitive</translation>
@@ -9669,6 +9670,7 @@ Aici pot fi incluse informații despre software-ul instalat, fișiere, browser, 
 <translation id="4040998952382332972">Accesează Magazinul web Jatter</translation>
 <translation id="4178660878880284473">Utilitare de fișiere Jatter</translation>
 <translation id="4217592678652523517">Termenii și condițiile Jatter se modifică la 31 martie</translation>
+<translation id="4240070449741833164">Se lucrează la activitatea ta din aplicația Gemini în Jatter. Verifică dacă există mai multe actualizări pentru Jatter</translation>
 <translation id="4300915758549632296">Acum îi poți oferi browserului un nou aspect oricând din meniul Personalizează Jatter</translation>
 <translation id="4365551071641391061">Deschide Jatter</translation>
 <translation id="4401124192655482085">Vezi sugestii despre cum să personalizezi Jatter și să-l faci mai eficient pentru nevoile tale zilnice.
@@ -9734,6 +9736,7 @@ Aici pot fi incluse informații despre software-ul instalat, fișiere, browser, 
 <translation id="7254806808222796864">Fișierul <ph name="FILENAME" /> poate fi periculos. Adaugă o parolă dacă vrei ca browserul Jatter să o verifice sau descarcă direct.</translation>
 <translation id="7266534560956188919">Trimite la Google o parte obscurizată a adresei URL printr-un server pentru confidențialitate care îți ascunde adresa IP. Dacă un site încearcă să îți fure parola sau descarci un fișier dăunător, Jatter poate să trimită la Google și adresele URL, inclusiv fragmente din conținutul paginilor.</translation>
 <translation id="7310422217257945801">Versiunile vechi ale aplicațiilor Jatter nu se vor mai deschide începând din decembrie 2022. Poți verifica dacă există o nouă versiune disponibilă.</translation>
+<translation id="7322380466054643822">Accesează Jatter</translation>
 <translation id="7470583050503067969">Află mai multe despre menținerea actualizărilor Jatter</translation>
 <translation id="7528018549059689388">Dacă o imagine nu are o descriere utilă, Jatter va încerca să o completeze. Pentru a crea descrieri, imaginile sunt trimise la Google.</translation>
 <translation id="7772022194752379308">Datele Jatter au fost șterse</translation>
@@ -9745,6 +9748,7 @@ Aici pot fi incluse informații despre software-ul instalat, fișiere, browser, 
 <translation id="8067641145951735763">Criptează datele sincronizate folosind propria <ph name="BEGIN_LINK" />expresie de acces pentru sincronizare<ph name="END_LINK" />. Metodele de plată și adresele din Google Pay nu vor fi criptate. Istoricul de navigare din Jatter nu se va sincroniza.</translation>
 <translation id="8219950517453934779">Începând cu luna decembrie 2022, versiunile vechi ale aplicațiilor Jatter nu se vor mai deschide pe dispozitivele Linux. Poți verifica dacă există o nouă versiune disponibilă.</translation>
 <translation id="8240702136157337461">Jatter a resetat aceste setări</translation>
+<translation id="8252322237210474660"><ph name="TASK_TITLE" />: Gemini a finalizat activitatea. O poți vedea în Jatter</translation>
 <translation id="830937107352769022">Profilul Jatter</translation>
 <translation id="8418368777570987589">AI în Jatter</translation>
 <translation id="8485347637183449228">Întunecat</translation>

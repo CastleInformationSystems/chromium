@@ -9677,6 +9677,7 @@ Isso pode incluir informações sobre softwares instalados, arquivos, seu navega
         <ph name="BREAK" />
         <ph name="BREAK" />
         É possível gerenciar as configurações no menu do card ou ver mais opções em "Personalizar o Jatter".</translation>
+<translation id="3729745199295657360"><ph name="TASK_TITLE" />: trabalhando na sua tarefa do app do Gemini no Jatter. Verifique se há mais atualizações no Jatter</translation>
 <translation id="3741702540113762399">Claro</translation>
 <translation id="3755652399692327650">Abrir a Jatter Web Store</translation>
 <translation id="3760153688434998813">Remova ou substitua por extensões semelhantes da <ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" />.</translation>
@@ -9689,6 +9690,7 @@ Isso pode incluir informações sobre softwares instalados, arquivos, seu navega
 <translation id="4178660878880284473">Utilitários de arquivos do Jatter</translation>
 <translation id="4206852577678288113">Ative o modo de desenvolvedor para usar a extensão, mas apenas se você confiar nela. Ela pode conter recursos experimentais e não foi analisada pela Web Store.</translation>
 <translation id="4217592678652523517">Os Termos de Serviço do Jatter serão atualizados em 31 de março</translation>
+<translation id="4240070449741833164">Trabalhando na sua tarefa do app do Gemini no Jatter. Verifique se há mais atualizações no Jatter</translation>
 <translation id="4300915758549632296">Agora você pode mudar o visual do navegador no menu "Personalizar o Jatter"</translation>
 <translation id="4365551071641391061">Abra o Jatter</translation>
 <translation id="4401124192655482085">Você está recebendo sugestões sobre como personalizar o Jatter e torná-lo mais eficiente para atender às suas necessidades diárias.
@@ -9756,6 +9758,7 @@ Isso pode incluir informações sobre softwares instalados, arquivos, seu navega
 <translation id="7266534560956188919">Envia apenas uma parte ofuscada do URL ao Google por um servidor de privacidade que oculta seu endereço IP. Se um site tentar roubar sua senha ou se você fizer o download de um arquivo nocivo, o Jatter também poderá enviar o URL, incluindo partes do conteúdo da página, ao Google.</translation>
 <translation id="7301533237762923855">Desativada • A extensão viola a política da Web Store</translation>
 <translation id="7310422217257945801">Após dezembro de 2022, não será possível abrir as versões antigas dos apps do Jatter. Verifique se há uma nova versão disponível.</translation>
+<translation id="7322380466054643822">Ir para o Jatter</translation>
 <translation id="7470583050503067969">Saiba mais sobre como manter as atualizações do Jatter</translation>
 <translation id="7528018549059689388">Se uma imagem não tiver uma descrição útil, o Jatter tentará fornecer uma para você. As imagens serão enviadas ao Google para a criação de descrições.</translation>
 <translation id="7759126329265642843">Ative o modo de desenvolvedor para usar a extensão. Ela não pode ser analisada pela Web Store.</translation>
@@ -9769,6 +9772,7 @@ Isso pode incluir informações sobre softwares instalados, arquivos, seu navega
 <translation id="8067641145951735763">Criptografar dados sincronizados com a <ph name="BEGIN_LINK" />senha longa de sincronização<ph name="END_LINK" />. As formas de pagamento e os endereços do Google Pay não vão ser criptografados. O histórico de navegação do Jatter não será sincronizado.</translation>
 <translation id="8219950517453934779">Depois de dezembro de 2022, não vai mais ser possível abrir as versões antigas dos apps do Jatter em dispositivos Linux. Verifique se há uma nova versão disponível.</translation>
 <translation id="8240702136157337461">O Jatter redefiniu estas configurações</translation>
+<translation id="8252322237210474660"><ph name="TASK_TITLE" />: o Gemini concluiu a tarefa, você pode conferir o resultado no Jatter</translation>
 <translation id="830937107352769022">Seu perfil do Jatter</translation>
 <translation id="8418368777570987589">IA no Jatter</translation>
 <translation id="8485347637183449228">Escuro</translation>

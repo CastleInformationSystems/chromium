@@ -9659,6 +9659,7 @@ Tā var ietvert informāciju par ierīcē instalēto programmatūru, failiem, p�
         <ph name="BREAK" />
         <ph name="BREAK" />
         Varat pārvaldīt iestatījumus, izmantojot kartītes izvēlni, vai skatīt citas opcijas sadaļā “Jatter pielāgošana”.</translation>
+<translation id="3729745199295657360"><ph name="TASK_TITLE" />: notiek Gemini lietotnes uzdevuma apstrāde pārlūkā Jatter. Pārbaudiet, vai pārlūkā Jatter nav pieejami citi atjauninājumi.</translation>
 <translation id="3741702540113762399">Gaišais</translation>
 <translation id="3755652399692327650">Atveriet Jatter interneta veikalu</translation>
 <translation id="3868565427637623307">Pēc pierakstīšanās pārlūkā Jatter ar to pašu kontu varat ātri sūtīt saites starp jebkurām ierīcēm.</translation>
@@ -9668,6 +9669,7 @@ Tā var ietvert informāciju par ierīcē instalēto programmatūru, failiem, p�
 <translation id="4040998952382332972">Apmeklēt Jatter interneta veikalu</translation>
 <translation id="4178660878880284473">Jatter failu utilītprogrammas</translation>
 <translation id="4217592678652523517">31. martā tiks mainīti Jatter pakalpojumu sniegšanas noteikumi</translation>
+<translation id="4240070449741833164">Notiek Gemini lietotnes uzdevuma apstrāde pārlūkā Jatter. Pārbaudiet, vai pārlūkā Jatter nav pieejami citi atjauninājumi.</translation>
 <translation id="4300915758549632296">Tagad jebkurā laikā varat piešķirt pārlūkam jaunu izskatu, izmantojot izvēlni “Pielāgot pārlūkprogrammu Jatter”.</translation>
 <translation id="4365551071641391061">Atvērt Jatter</translation>
 <translation id="4401124192655482085">Jums tiek rādīti ieteikumi par to, kā personalizēt pārlūku Jatter un padarīt to efektīvāku ikdienas vajadzībām.
@@ -9733,6 +9735,7 @@ Tā var ietvert informāciju par ierīcē instalēto programmatūru, failiem, p�
 <translation id="7254806808222796864">Fails <ph name="FILENAME" />, iespējams, ir bīstams. Pievienojiet paroli, ja vēlaties, lai tas tiktu pārbaudīts pārlūkā Jatter. Varat arī to tieši lejupielādēt.</translation>
 <translation id="7266534560956188919">Google serveriem tiek nosūtīta pieslēpta URL daļa, izmantojot konfidencialitātes serveri, kas slēpj jūsu IP adresi. Ja kādā vietnē tiek mēģināts nozagt jūsu paroli vai ja jūs lejupielādējat kaitīgu failu, pārlūks Jatter var arī nosūtīt Google serveriem attiecīgos URL, tostarp lapas satura fragmentus.</translation>
 <translation id="7310422217257945801">Pēc 2022. gada decembra novecojušas Jatter lietotņu versijas vairs netiks atvērtas. Varat pārbaudīt, vai ir pieejama jauna versija.</translation>
+<translation id="7322380466054643822">Atvērt Jatter</translation>
 <translation id="7470583050503067969">Uzziniet vairāk par Jatter atjauninājumu uzturēšanu.</translation>
 <translation id="7528018549059689388">Ja attēlam nav vērtīga apraksta, pārlūks Jatter mēģinās jums tādu nodrošināt. Lai izveidotu aprakstus, attēli tiek nosūtīti uzņēmumam Google.</translation>
 <translation id="7772022194752379308">Jatter dati ir izdzēsti</translation>
@@ -9744,6 +9747,7 @@ Tā var ietvert informāciju par ierīcē instalēto programmatūru, failiem, p�
 <translation id="8067641145951735763">Šifrējiet sinhronizētos datus, izmantojot savu <ph name="BEGIN_LINK" />sinhronizācijas ieejas frāzi<ph name="END_LINK" />. Maksājuma veidi un adreses no pakalpojuma Google Pay netiks šifrētas. Pārlūkā Jatter saglabātā pārlūkošanas vēsture netiks sinhronizēta.</translation>
 <translation id="8219950517453934779">Pēc 2022. gada decembra Jatter lietotņu iepriekšējās versijas netiks atvērtas Linux ierīcēs. Varat pārbaudīt, vai ir pieejama jauna versija.</translation>
 <translation id="8240702136157337461">Pārlūkā Jatter tika atiestatīti šie iestatījumi</translation>
+<translation id="8252322237210474660"><ph name="TASK_TITLE" />: Gemini pabeidza jūsu uzdevuma izpildi. Varat to skatīt pārlūkā Jatter</translation>
 <translation id="830937107352769022">Jūsu Jatter profils</translation>
 <translation id="8418368777570987589">MI pārlūkā Jatter</translation>
 <translation id="8485347637183449228">Tumšais</translation>

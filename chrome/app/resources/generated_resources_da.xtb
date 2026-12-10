@@ -9674,6 +9674,7 @@ Dette kan omfatte oplysninger om installeret software, filer, din browser, enhed
         <ph name="BREAK" />
         <ph name="BREAK" />
         Du kan administrere indstillingerne i kortmenuen eller se flere valgmuligheder under Tilpas Jatter.</translation>
+<translation id="3729745199295657360"><ph name="TASK_TITLE" />: Arbejder på din Gemini-appopgave i Jatter. Tjek Jatter for at se flere opdateringer</translation>
 <translation id="3741702540113762399">Lys</translation>
 <translation id="3755652399692327650">Åbn Jatter Webshop</translation>
 <translation id="3868565427637623307">Når du er logget ind i Jatter med den samme konto, kan du hurtigt sende links mellem alle enheder</translation>
@@ -9683,6 +9684,7 @@ Dette kan omfatte oplysninger om installeret software, filer, din browser, enhed
 <translation id="4040998952382332972">Gå til Jatter Webshop</translation>
 <translation id="4178660878880284473">Filværktøjer til Jatter</translation>
 <translation id="4217592678652523517">Servicevilkårene for Jatter ændres den 31. marts</translation>
+<translation id="4240070449741833164">Arbejder på din Gemini-appopgave i Jatter. Tjek Jatter for at se flere opdateringer</translation>
 <translation id="4300915758549632296">Nu kan du give din browser et nyt udseende, når du har lyst, via menuen Tilpas Jatter</translation>
 <translation id="4365551071641391061">Åbn Jatter</translation>
 <translation id="4401124192655482085">Du får vist forslag til, hvordan du kan tilpasse Jatter og gøre browseren mere effektiv til dine daglige behov.
@@ -9746,6 +9748,7 @@ Dette kan omfatte oplysninger om installeret software, filer, din browser, enhed
 <translation id="7254806808222796864"><ph name="FILENAME" /> kan være skadelig. Tilføj en adgangskode, hvis du vil have Jatter til at verificere filen. Du kan også downloade den direkte.</translation>
 <translation id="7266534560956188919">Sender en sløret del af webadressen til Google via en privatlivsbeskyttende server, som skjuler din IP-adresse. Hvis et website forsøger at stjæle din adgangskode, eller når du downloader en skadelig fil, sender Jatter muligvis også webadresser, bl.a. mindre mængder sideindhold, til Google.</translation>
 <translation id="7310422217257945801">Gamle versioner af Jatter-apps kan ikke åbnes efter december 2022. Du kan tjekke, om en ny version er tilgængelig.</translation>
+<translation id="7322380466054643822">Gå til Jatter</translation>
 <translation id="7470583050503067969">Få flere oplysninger om, hvordan du holder Jatter opdateret</translation>
 <translation id="7528018549059689388">Hvis et billede ikke har en brugbar beskrivelse, forsøger Jatter at angive en for dig. Billederne sendes til Google, så der kan oprettes beskrivelser.</translation>
 <translation id="7772022194752379308">Jatter-dataene er slettet</translation>
@@ -9756,6 +9759,7 @@ Dette kan omfatte oplysninger om installeret software, filer, din browser, enhed
 <translation id="8067641145951735763">Kryptér synkroniserede data med din egen <ph name="BEGIN_LINK" />adgangssætning til synkronisering<ph name="END_LINK" />. Betalingsmetoder og adresser fra Google Pay krypteres ikke. Browserhistorik fra Jatter synkroniseres ikke.</translation>
 <translation id="8219950517453934779">Gamle versioner af Jatter-apps kan ikke åbnes på Linux-enheder efter december 2022. Du kan tjekke, om en ny version er tilgængelig.</translation>
 <translation id="8240702136157337461">Jatter nulstiller disse indstillinger</translation>
+<translation id="8252322237210474660"><ph name="TASK_TITLE" />: Gemini har udført din opgave. Du kan se den i Jatter.</translation>
 <translation id="830937107352769022">Din Jatter-profil</translation>
 <translation id="8418368777570987589">AI i Jatter</translation>
 <translation id="8485347637183449228">Mørk</translation>

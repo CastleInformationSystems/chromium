@@ -9670,6 +9670,7 @@ Detta kan omfatta information om installerad mjukvara, filer, webbläsaren, enhe
         <ph name="BREAK" />
         <ph name="BREAK" />
         Du kan hantera inställningarna i kortmenyn. Det finns även fler alternativ i Anpassa Jatter.</translation>
+<translation id="3729745199295657360"><ph name="TASK_TITLE" />: Arbetar med din Gemini-appuppgift i Jatter. Kolla efter fler uppdateringar i Jatter.</translation>
 <translation id="3741702540113762399">Ljust</translation>
 <translation id="3755652399692327650">Öppna Jatter Web Store</translation>
 <translation id="3760153688434998813">Ta bort eller ersätt det med liknande tillägg från <ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" /></translation>
@@ -9680,6 +9681,7 @@ Detta kan omfatta information om installerad mjukvara, filer, webbläsaren, enhe
 <translation id="4021618178550838247">Läs mer om hur AI påverkar din upplevelse och de kontroller som Jatter tillhandahåller</translation>
 <translation id="4040998952382332972">Besök Jatter Web Store</translation>
 <translation id="4206852577678288113">Aktivera utvecklarläget för att använda det här tillägget, men bara om du litar på det. Det kan innehålla experimentella funktioner och har inte granskats av Web Store.</translation>
+<translation id="4240070449741833164">Arbetar med din Gemini-appuppgift i Jatter. Kolla efter fler uppdateringar i Jatter.</translation>
 <translation id="4300915758549632296">Nu kan du ge webbläsaren ett nytt utseende när som helst från menyn Anpassa Jatter</translation>
 <translation id="4365551071641391061">Öppna Jatter</translation>
 <translation id="4401124192655482085">Du ser förslag på hur du kan anpassa Jatter och göra den mer användbar för dina dagliga behov.
@@ -9746,6 +9748,7 @@ Detta kan omfatta information om installerad mjukvara, filer, webbläsaren, enhe
 <translation id="7266534560956188919">En obfuskerad del av webbadressen skickas till Google via en integritetsserver som döljer din IP-adress. Om du utsätts för försök att kapa ditt lösenord på en webbplats eller om du laddar ned en skadlig fil kan webbadresserna skickas från Jatter till Google tillsammans med delar av sidinnehållet.</translation>
 <translation id="7301533237762923855">Av • Det här tillägget bryter mot policyn för Web Store</translation>
 <translation id="7310422217257945801">Gamla versioner av Jatter-appar öppnas inte efter december 2022. Du kan kolla om det finns en ny version tillgänglig.</translation>
+<translation id="7322380466054643822">Öppna Jatter</translation>
 <translation id="7470583050503067969">Läs mer om hur du underhåller Jatter-uppdateringar</translation>
 <translation id="7528018549059689388">Om en bild inte har någon användbar beskrivning görs ett försök att beskriva den åt dig i Jatter. Bilderna skickas till Google så att beskrivningen kan genereras.</translation>
 <translation id="7759126329265642843">Aktivera utvecklarläget för att använda det här tillägget, som inte kan granskas av Web Store.</translation>
@@ -9759,6 +9762,7 @@ Detta kan omfatta information om installerad mjukvara, filer, webbläsaren, enhe
 <translation id="8067641145951735763">Kryptera synkroniserad data med en egen <ph name="BEGIN_LINK" />lösenfras för synkronisering<ph name="END_LINK" />. Betalningsmetoder och adresser från Google Pay krypteras inte. Webbhistorik från Jatter synkroniseras inte.</translation>
 <translation id="8219950517453934779">Äldre versioner av Jatter-appar öppnas inte på Linux-enheter efter december 2022. Du kan kolla om det finns en ny version tillgänglig.</translation>
 <translation id="8240702136157337461">Jatter återställde dessa inställningar</translation>
+<translation id="8252322237210474660"><ph name="TASK_TITLE" />: Gemini har slutfört din uppgift. Du kan se den i Jatter</translation>
 <translation id="830937107352769022">Din Jatter-profil</translation>
 <translation id="8418368777570987589">AI i Jatter</translation>
 <translation id="8485347637183449228">Mörkt</translation>

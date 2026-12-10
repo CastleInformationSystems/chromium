@@ -9665,6 +9665,7 @@ See võib hõlmata teavet installitud tarkvara, failide, teie brauseri, seadme o
         <ph name="BREAK" />
         <ph name="BREAK" />
         Saate seadeid kohandada kaardimenüüs või näha rohkem valikuid jaotises Jatter'i kohandamine.</translation>
+<translation id="3729745199295657360"><ph name="TASK_TITLE" />: teie Gemini rakenduse ülesannet täidetakse Jatter'is. Värskendusi vaadake Jatter'ist.</translation>
 <translation id="3741702540113762399">Hele</translation>
 <translation id="3755652399692327650">Ava Jatter'i veebipood</translation>
 <translation id="3868565427637623307">Kui olete Jatter'i sisse logitud sama kontoga, saate kiiresti linke saata ükskõik milliste seadmete vahel.</translation>
@@ -9674,6 +9675,7 @@ See võib hõlmata teavet installitud tarkvara, failide, teie brauseri, seadme o
 <translation id="4040998952382332972">Külastage Jatter'i veebipoodi</translation>
 <translation id="4178660878880284473">Jatter'i failide utiliidid</translation>
 <translation id="4217592678652523517">Jatter'i teenusetingimused muutuvad 31. märtsil</translation>
+<translation id="4240070449741833164">Teie Gemini rakenduse ülesannet täidetakse Jatter'is. Värskendusi vaadake Jatter'ist.</translation>
 <translation id="4300915758549632296">Nüüd saate igal ajal brauseri kujundust muuta, kasutades Jatter'i kohandamise menüüd.</translation>
 <translation id="4365551071641391061">Ava Jatter</translation>
 <translation id="4401124192655482085">Näete soovitusi, mis aitavad teil Jatter’i isikupärastada ja muuta see teie igapäevaste vajaduste täitmisel paremaks.
@@ -9739,6 +9741,7 @@ See võib hõlmata teavet installitud tarkvara, failide, teie brauseri, seadme o
 <translation id="7254806808222796864"><ph name="FILENAME" /> võib olla ohtlik. Lisage parool, kui soovite, et Jatter selle kinnitaks või võite selle otse alla laadida.</translation>
 <translation id="7266534560956188919">Saadab privaatse serveri kaudu Google'ile URL-i hägustatud osa, mis peidab teie IP-aadressi. Kui sait üritab teie parooli varastada või laadite alla kahjuliku faili, võib Jatter saata Google'ile ka URL-e, sh lehe sisu.</translation>
 <translation id="7310422217257945801">Jatter'i rakenduste vanad versioonid pärast 2022. aasta detsembrit enam ei avane. Võite kontrollida, kas saadaval on uus versioon.</translation>
+<translation id="7322380466054643822">Ava Jatter</translation>
 <translation id="7470583050503067969">Lugege lisateavet Jatter'i värskenduste haldamise kohta.</translation>
 <translation id="7528018549059689388">Kui pildil puudub kasulik kirjeldus, üritab Jatter selle ise luua. Kirjelduste loomiseks saadetakse pildid Google'ile.</translation>
 <translation id="7772022194752379308">Jatter'i andmed on kustutatud</translation>
@@ -9750,6 +9753,7 @@ See võib hõlmata teavet installitud tarkvara, failide, teie brauseri, seadme o
 <translation id="8067641145951735763">Krüpteerige sünkroonitud andmed oma <ph name="BEGIN_LINK" />sünkroonimisparooliga<ph name="END_LINK" />. Google Payst pärinevaid makseviise ja aadresse ei krüpteerita. Sirvimisajalugu Jatter'ist ei sünkroonita.</translation>
 <translation id="8219950517453934779">Jatter'i rakenduste vanad versioonid ei avane Linuxi seadmetes enam pärast 2022. aasta detsembrit. Võite kontrollida, kas saadaval on uus versioon.</translation>
 <translation id="8240702136157337461">Jatter lähtestas need seaded</translation>
+<translation id="8252322237210474660"><ph name="TASK_TITLE" />: Gemini täitis teie ülesande. Saate seda vaadata Jatter'is.</translation>
 <translation id="830937107352769022">Teie Jatter'i profiil</translation>
 <translation id="8418368777570987589">AI Jatter'is</translation>
 <translation id="8485347637183449228">Tume</translation>

@@ -9681,6 +9681,7 @@ Gall hyn gynnwys gwybodaeth am feddalwedd sydd wedi'i gosod, ffeiliau, eich porw
         <ph name="BREAK" />
         <ph name="BREAK" />
         Gallwch reoli gosodiadau o'r ddewislen cardiau neu weld rhagor o ddewisiadau yn Personoleiddio Jatter.</translation>
+<translation id="3729745199295657360"><ph name="TASK_TITLE" />: Wrthi'n gweithio ar eich tasg Ap Gemini yn Jatter. Gwiriwch Jatter am ragor o ddiweddariadau</translation>
 <translation id="3741702540113762399">Golau</translation>
 <translation id="3755652399692327650">Agor Jatter Web Store</translation>
 <translation id="3760153688434998813">Tynnwch neu amnewidiwch ef gydag estyniadau tebyg o <ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" /></translation>
@@ -9693,6 +9694,7 @@ Gall hyn gynnwys gwybodaeth am feddalwedd sydd wedi'i gosod, ffeiliau, eich porw
 <translation id="4178660878880284473">Cyfleustodau Ffeil Jatter</translation>
 <translation id="4206852577678288113">Trowch y modd datblygwr ymlaen i ddefnyddio'r estyniad hwn, ond dim ond os ydych chi'n ymddiried yn yr estyniad. Mae'n bosib ei fod yn cynnwys nodweddion arbrofol ac nid yw wedi'i adolygu gan Web Store.</translation>
 <translation id="4217592678652523517">Mae Telerau Gwasanaeth Jatter yn newid ar 31 Mawrth</translation>
+<translation id="4240070449741833164">Yn gweithio ar eich tasg Ap Gemini yn Jatter. Gwiriwch Jatter am ragor o ddiweddariadau</translation>
 <translation id="4300915758549632296">Gallwch bellach roi gwedd newydd i'ch porwr ar unrhyw bryd o'r ddewislen Addasu Jatter</translation>
 <translation id="4365551071641391061">Agor Jatter</translation>
 <translation id="4401124192655482085">Rydych yn gweld awgrymiadau ar sut i bersonoleiddio Jatter a'i wneud yn fwy pwerus ar gyfer eich anghenion dyddiol.
@@ -9761,6 +9763,7 @@ Gall hyn gynnwys gwybodaeth am feddalwedd sydd wedi'i gosod, ffeiliau, eich porw
 <translation id="7266534560956188919">Yn anfon rhan o'r URL sydd wedi'i dwyllo at Google drwy weinydd preifatrwydd sy'n cuddio eich cyfeiriad IP. Os yw gwefan yn ceisio dwyn eich cyfrinair, neu pan fyddwch yn lawrlwytho ffeil niweidiol, gall Jatter hefyd anfon cyfeiriadau URL, gan gynnwys darnau o gynnwys tudalen, i Google.</translation>
 <translation id="7301533237762923855">Wedi diffodd • Mae'r estyniad hwn yn torri polisi Web Store</translation>
 <translation id="7310422217257945801">Ni fydd hen fersiynau o apiau Jatter yn agor ar ôl Rhagfyr 2022. Gallwch wirio a oes fersiwn newydd ar gael.</translation>
+<translation id="7322380466054643822">Mynd i Jatter</translation>
 <translation id="7470583050503067969">Dysgu rhagor am gynnal diweddariadau Jatter</translation>
 <translation id="7528018549059689388">Os nad oes gan ddelwedd ddisgrifiad defnyddiol, bydd Jatter yn ceisio darparu un ar eich cyfer. Rydym yn anfon delweddau at Google er mwyn creu disgrifiadau.</translation>
 <translation id="7759126329265642843">Trowch y modd datblygwr ymlaen i ddefnyddio'r estyniad hwn, na all Web Store ei adolygu.</translation>
@@ -9774,6 +9777,7 @@ Gall hyn gynnwys gwybodaeth am feddalwedd sydd wedi'i gosod, ffeiliau, eich porw
 <translation id="8067641145951735763">Amgryptio data sydd wedi'u cysoni gyda'ch <ph name="BEGIN_LINK" />cyfrinymadrodd cysoni<ph name="END_LINK" /> eich hun. Ni fydd dulliau talu a chyfeiriadau o Google Pay yn cael eu hamgryptio. Ni fydd hanes pori o Jatter yn cysoni.</translation>
 <translation id="8219950517453934779">Ni fydd hen fersiynau o apiau Jatter yn agor ar ddyfeisiau Linux ar ôl Rhagfyr 2022. Gallwch wirio a oes fersiwn newydd ar gael.</translation>
 <translation id="8240702136157337461">Bydd Jatter yn ailosod y gosodiadau hyn</translation>
+<translation id="8252322237210474660"><ph name="TASK_TITLE" />: Cwblhaodd Gemini eich tasg, gallwch ei gweld yn Jatter</translation>
 <translation id="830937107352769022">Eich proffil Jatter</translation>
 <translation id="8418368777570987589">AI yn Jatter</translation>
 <translation id="8485347637183449228">Tywyll</translation>

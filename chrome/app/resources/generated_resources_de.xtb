@@ -9654,6 +9654,7 @@ Informationen dazu, welche Daten von Google erhoben werden und warum, findest du
         <ph name="BREAK" />
         <ph name="BREAK" />
         Über das Kartenmenü kannst du die Einstellungen verwalten und unter „Jatter anpassen“ kannst du weitere Optionen aufrufen.</translation>
+<translation id="3729745199295657360"><ph name="TASK_TITLE" />: Deine Gemini-App-Aufgabe wird in Jatter bearbeitet. Suche in Jatter nach weiteren Updates.</translation>
 <translation id="3741702540113762399">Hell</translation>
 <translation id="3755652399692327650">Jatter Web Store öffnen</translation>
 <translation id="3760153688434998813">Entferne sie oder ersetze sie durch ähnliche Erweiterungen aus dem <ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" /></translation>
@@ -9666,6 +9667,7 @@ Informationen dazu, welche Daten von Google erhoben werden und warum, findest du
 <translation id="4178660878880284473">Dienstprogramme für Jatter-spezifische Dateivorgänge</translation>
 <translation id="4206852577678288113">Aktiviere den Entwicklermodus, um diese Erweiterung zu verwenden – aber nur, wenn du der Erweiterung vertraust. Sie kann experimentelle Funktionen enthalten und wurde nicht vom Web Store überprüft.</translation>
 <translation id="4217592678652523517">Neue Nutzungsbedingungen für Jatter ab dem 31. März</translation>
+<translation id="4240070449741833164">Deine Gemini-App-Aufgabe wird in Jatter bearbeitet. Suche in Jatter nach weiteren Updates.</translation>
 <translation id="4300915758549632296">Du kannst deinem Browser jetzt jederzeit über das Menü „Jatter anpassen“ einen neuen Look verleihen</translation>
 <translation id="4365551071641391061">Jatter öffnen</translation>
 <translation id="4401124192655482085">Du erhältst Vorschläge, wie du Jatter personalisieren und für deine Alltagsaufgaben noch leistungsfähiger machen kannst.
@@ -9734,6 +9736,7 @@ Informationen dazu, welche Daten von Google erhoben werden und warum, findest du
 <translation id="7266534560956188919">Sendet einen verschleierten Teil der URL über einen Datenschutzserver, der deine IP-Adresse verbirgt, an Google. Wenn eine Website versucht, dein Passwort zu stehlen, oder wenn du eine schädliche Datei herunterlädst, kann Jatter auch URLs und Teile von Seiteninhalten an Google senden.</translation>
 <translation id="7301533237762923855">Deaktiviert • Diese Erweiterung verstößt gegen die Web Store-Richtlinien</translation>
 <translation id="7310422217257945801">Ältere Versionen von Jatter-Apps können nach Dezember 2022 nicht mehr geöffnet werden. Du kannst nachsehen, ob eine neue Version verfügbar ist.</translation>
+<translation id="7322380466054643822">Jatter aufrufen</translation>
 <translation id="7470583050503067969">Weitere Informationen zum Verwalten von Jatter-Updates</translation>
 <translation id="7528018549059689388">Wenn ein Bild keine brauchbare Beschreibung hat, versucht Jatter, eine für dich zu finden. Damit entsprechende Beschreibungen erstellt werden können, werden die Bilder an Google gesendet.</translation>
 <translation id="7759126329265642843">Aktiviere den Entwicklermodus, um diese Erweiterung zu verwenden. Sie kann nicht vom Web Store überprüft werden.</translation>
@@ -9747,6 +9750,7 @@ Informationen dazu, welche Daten von Google erhoben werden und warum, findest du
 <translation id="8067641145951735763">Alle synchronisierten Daten werden mit meiner eigenen <ph name="BEGIN_LINK" />Passphrase für die Synchronisierung verschlüsselt<ph name="END_LINK" />. Zahlungsmethoden und Adressen bei Google Pay werden nicht verschlüsselt. Der Jatter-Browserverlauf wird nicht synchronisiert.</translation>
 <translation id="8219950517453934779">Ältere Versionen von Jatter-Apps können nach Dezember 2022 auf Linux-Geräten nicht mehr geöffnet werden. Du kannst nachsehen, ob eine neue Version verfügbar ist.</translation>
 <translation id="8240702136157337461">Jatter hat diese Einstellungen zurückgesetzt</translation>
+<translation id="8252322237210474660"><ph name="TASK_TITLE" />: Gemini hat deine Aufgabe erledigt. Du kannst sie dir in Jatter ansehen.</translation>
 <translation id="830937107352769022">Mein Jatter-Profil</translation>
 <translation id="8418368777570987589">KI in Jatter</translation>
 <translation id="8485347637183449228">Dunkel</translation>

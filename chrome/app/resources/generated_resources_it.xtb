@@ -9656,6 +9656,7 @@ Potrebbero essere incluse informazioni su software installati, file, browser, si
         <ph name="BREAK" />
         <ph name="BREAK" />
         Puoi gestire le impostazioni dal menu della scheda o visualizzare altre opzioni in Personalizza Jatter.</translation>
+<translation id="3729745199295657360"><ph name="TASK_TITLE" />: sta lavorando alla tua attività dell'app Gemini in Jatter. Controlla Jatter per altri aggiornamenti</translation>
 <translation id="3741702540113762399">Chiaro</translation>
 <translation id="3755652399692327650">Apri Jatter Web Store.</translation>
 <translation id="3760153688434998813">Rimuovila o sostituiscila con estensioni simili dal <ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" /></translation>
@@ -9668,6 +9669,7 @@ Potrebbero essere incluse informazioni su software installati, file, browser, si
 <translation id="4178660878880284473">Utilità dei file Jatter</translation>
 <translation id="4206852577678288113">Attiva la modalità sviluppatore per utilizzare questa estensione, ma solo se ti fidi dell'estensione. Potrebbe contenere funzionalità sperimentali e non è stata esaminata da Web Store.</translation>
 <translation id="4217592678652523517">I Termini di servizio di Jatter cambieranno il 31 marzo</translation>
+<translation id="4240070449741833164">Sto lavorando alla tua attività dell'app Gemini in Jatter. Controlla Jatter per altri aggiornamenti</translation>
 <translation id="4300915758549632296">Ora puoi dare un nuovo look al tuo browser in qualsiasi momento dal menu Personalizza Jatter</translation>
 <translation id="4365551071641391061">Apri Jatter</translation>
 <translation id="4401124192655482085">Stai visualizzando suggerimenti su come personalizzare Jatter e renderlo più potente per le tue esigenze quotidiane.
@@ -9736,6 +9738,7 @@ Potrebbero essere incluse informazioni su software installati, file, browser, si
 <translation id="7266534560956188919">Invia una parte offuscata dell'URL a Google tramite un server di tutela della privacy che nasconde il tuo indirizzo IP. Se un sito cerca di rubare la tua password o se scarichi un file dannoso, Jatter potrebbe inviare a Google anche gli URL, inclusi frammenti dei contenuti delle pagine.</translation>
 <translation id="7301533237762923855">Off • Questa estensione viola le norme del Web Store</translation>
 <translation id="7310422217257945801">Le versioni precedenti delle app di Jatter non si apriranno più dopo dicembre 2022. Puoi verificare se è disponibile una nuova versione.</translation>
+<translation id="7322380466054643822">Vai a Jatter</translation>
 <translation id="7470583050503067969">Scopri di più sulla gestione degli aggiornamenti di Jatter</translation>
 <translation id="7528018549059689388">Se un'immagine è senza descrizione utile, Jatter proverà a fornirne una. Per la creazione delle descrizioni, le immagini vengono inviate a Google.</translation>
 <translation id="7759126329265642843">Attiva la modalità sviluppatore per utilizzare questa estensione, che non può essere esaminata dal Web Store.</translation>
@@ -9749,6 +9752,7 @@ Potrebbero essere incluse informazioni su software installati, file, browser, si
 <translation id="8067641145951735763">Cripta i dati sincronizzati con la tua <ph name="BEGIN_LINK" />passphrase di sincronizzazione<ph name="END_LINK" />. I metodi di pagamento e gli indirizzi memorizzati su Google Pay non verranno criptati. La cronologia di navigazione di Jatter non verrà sincronizzata.</translation>
 <translation id="8219950517453934779">Le versioni precedenti delle app di Jatter non si apriranno più sui dispositivi Linux dopo dicembre 2022. Puoi verificare se è disponibile una nuova versione.</translation>
 <translation id="8240702136157337461">Jatter ha reimpostato queste impostazioni</translation>
+<translation id="8252322237210474660"><ph name="TASK_TITLE" />: Gemini ha completato l'attività. Puoi visualizzarla in Jatter</translation>
 <translation id="830937107352769022">Il tuo profilo Jatter</translation>
 <translation id="8418368777570987589">AI in Jatter</translation>
 <translation id="8485347637183449228">Scuro</translation>

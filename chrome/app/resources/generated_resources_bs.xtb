@@ -9655,6 +9655,7 @@ One mogu uključivati informacije o instaliranom softveru, fajlovima, preglednik
         <ph name="BREAK" />
         <ph name="BREAK" />
         Možete upravljati postavkama iz menija kartice ili vidjeti više opcija u meniju Prilagodite Jatter.</translation>
+<translation id="3729745199295657360"><ph name="TASK_TITLE" />: rad na zadatku u aplikaciji Gemini u Chromeu. Provjerite Chrome za više obavještenja</translation>
 <translation id="3741702540113762399">Svijetlo</translation>
 <translation id="3755652399692327650">Otvorite Jatter Web trgovinu</translation>
 <translation id="3868565427637623307">Kada se prijavite u Jatter putem istog računa, možete brzo slati linkove između bilo kojih uređaja</translation>
@@ -9663,6 +9664,7 @@ One mogu uključivati informacije o instaliranom softveru, fajlovima, preglednik
 <translation id="4040998952382332972">Posjetite Jatter Web trgovinu</translation>
 <translation id="4178660878880284473">Jatter alati za fajlove</translation>
 <translation id="4217592678652523517">Uslovi korištenja usluge Jatter će se promijeniti 31. marta</translation>
+<translation id="4240070449741833164">Rad na zadatku u aplikaciji Gemini u Chromeu. Provjerite Chrome za više obavještenja</translation>
 <translation id="4300915758549632296">Sada možete bilo kada osvježiti izgled preglednika u meniju Prilagodite Jatter</translation>
 <translation id="4365551071641391061">Otvori Jatter</translation>
 <translation id="4401124192655482085">Prikazuju vam se prijedlozi o tome kako personalizirati Jatter i učiniti ga moćnijim za svakodnevne potrebe.
@@ -9713,11 +9715,13 @@ One mogu uključivati informacije o instaliranom softveru, fajlovima, preglednik
 <translation id="7202360212901080946">Jatter su omogućili Chromium projekat otvorenog koda i drugi softver <ph name="BEGIN_HIGHLIGHT" />otvorenog koda<ph name="END_HIGHLIGHT" />.</translation>
 <translation id="7254806808222796864">Fajl <ph name="FILENAME" /> može biti opasan. Dodajte lozinku ako želite da ga Jatter potvrdi ili ga možete preuzeti direktno.</translation>
 <translation id="7266534560956188919">Šalje prikriveni dio URL-a Googleu putem servera za privatnost koji sakriva vašu IP adresu. Ako web lokacija pokuša ukrasti vašu lozinku ili kada preuzmete štetan fajl, Jatter može Googleu slati i URL-ove, uključujući dijelove sadržaja stranice.</translation>
+<translation id="7322380466054643822">Idite u Jatter</translation>
 <translation id="7528018549059689388">Ako slika ne sadrži koristan opis, Jatter će ga pokušati pružiti. Slike se šalju Googleu radi kreiranja opisa.</translation>
 <translation id="7928527766548593184">Gemini može koristiti automatsko pregledanje na ovom uređaju samo ako je uređaj uključen i Jatter radi.</translation>
 <translation id="7969585368843629592">Ponovo pokreni Jatter</translation>
 <translation id="7978464354593862733">Jatter potvrđuje instalacijski paket</translation>
 <translation id="8240702136157337461">Jatter je vratio ove postavke na zadano</translation>
+<translation id="8252322237210474660"><ph name="TASK_TITLE" />: Gemini je završio zadatak. Možete ga pogledati u Chromeu</translation>
 <translation id="8485347637183449228">Tamno</translation>
 <translation id="8547533567637633709">Dozvolite Chromeu da pregleda za vas</translation>
 <translation id="8566528324820161129">Prikazujemo vam predložene fajlove da se lakše vratite posljednjoj aktivnosti na Microsoft SharePointu i OneDriveu.

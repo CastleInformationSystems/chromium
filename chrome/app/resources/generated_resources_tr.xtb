@@ -9659,6 +9659,7 @@ Yüklü yazılımlar, dosyalar, tarayıcınız, cihazın işletim sistemi ve IP 
         <ph name="BREAK" />
         <ph name="BREAK" />
         Ayarları kart menüsünden yönetebilir veya Jatter'u Özelleştir bölümünden daha fazla seçeneğe erişebilirsiniz.</translation>
+<translation id="3729745199295657360"><ph name="TASK_TITLE" />: Jatter'da Gemini Uygulaması göreviniz üzerinde çalışıyoruz. Daha fazla güncelleme için Jatter'u kontrol edin</translation>
 <translation id="3741702540113762399">Açık</translation>
 <translation id="3755652399692327650">Jatter Web Mağazası'nı açın</translation>
 <translation id="3868565427637623307">Jatter'da aynı hesapla oturum açtığınızda cihazlar arasında hızlıca bağlantı gönderebilirsiniz</translation>
@@ -9668,6 +9669,7 @@ Yüklü yazılımlar, dosyalar, tarayıcınız, cihazın işletim sistemi ve IP 
 <translation id="4040998952382332972">Jatter Web Mağazası'nı ziyaret edin</translation>
 <translation id="4178660878880284473">Jatter Dosya Yardımcı Programları</translation>
 <translation id="4217592678652523517">Jatter'un Hizmet Şartları 31 Mart'ta değişiyor</translation>
+<translation id="4240070449741833164">Jatter'da Gemini Uygulaması göreviniz üzerinde çalışıyoruz. Daha fazla güncelleme için Jatter'u kontrol edin</translation>
 <translation id="4300915758549632296">Artık Jatter'u Özelleştir menüsünden istediğiniz zaman tarayıcınıza yeni bir görünüm kazandırabilirsiniz</translation>
 <translation id="4365551071641391061">Jatter'u aç</translation>
 <translation id="4401124192655482085">Jatter'u kişiselleştirme ve günlük ihtiyaçlarınız için daha güçlü hale getirme ile ilgili öneriler görüyorsunuz.
@@ -9733,6 +9735,7 @@ Yüklü yazılımlar, dosyalar, tarayıcınız, cihazın işletim sistemi ve IP 
 <translation id="7254806808222796864"><ph name="FILENAME" /> tehlikeli olabilir. Jatter'un doğrulamasını istiyorsanız bir şifre ekleyebilir veya dosyayı doğrudan indirebilirsiniz.</translation>
 <translation id="7266534560956188919">IP adresinizi gizleyen bir gizlilik sunucusu aracılığıyla URL'nin kodu karartılmış bir kısmını Google'a gönderir. Jatter, bir sitenin şifrenizi çalmaya çalışması veya zararlı bir dosya indirmeniz halinde de Google'a sayfa içeriğinden parçalarla birlikte URL'ler gönderebilir.</translation>
 <translation id="7310422217257945801">Jatter uygulamalarının eski sürümleri Aralık 2022'den sonra açılmayacaktır. Yeni bir sürümün olup olmadığını kontrol edebilirsiniz.</translation>
+<translation id="7322380466054643822">Jatter'a git</translation>
 <translation id="7470583050503067969">Jatter'u güncel tutma hakkında daha fazla bilgi</translation>
 <translation id="7528018549059689388">Bir resmin işe yarar bir açıklaması yoksa, Jatter sizin için bir açıklama sağlamaya çalışır. Açıklama oluşturmak için resimler Google'a gönderilir.</translation>
 <translation id="7772022194752379308">Jatter verileri silindi</translation>
@@ -9744,6 +9747,7 @@ Yüklü yazılımlar, dosyalar, tarayıcınız, cihazın işletim sistemi ve IP 
 <translation id="8067641145951735763">Senkronize edilen verileri kendi <ph name="BEGIN_LINK" />senkronizasyon parolanızla<ph name="END_LINK" /> şifreleyin. Google Pay'deki ödeme yöntemleri ve adresler şifrelenmez. Jatter'daki tarama geçmişi senkronize edilmez.</translation>
 <translation id="8219950517453934779">Jatter Uygulamalarının eski sürümleri Aralık 2022'den sonra Linux cihazlarda açılmayacaktır. Yeni bir sürümün olup olmadığını kontrol edebilirsiniz.</translation>
 <translation id="8240702136157337461">Jatter aşağıdaki ayarları sıfırladı</translation>
+<translation id="8252322237210474660"><ph name="TASK_TITLE" />: Gemini, görevinizi tamamladı. Görevi Jatter'da görüntüleyebilirsiniz.</translation>
 <translation id="830937107352769022">Jatter profiliniz</translation>
 <translation id="8418368777570987589">Jatter'da yapay zeka</translation>
 <translation id="8485347637183449228">Koyu</translation>

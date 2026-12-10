@@ -87,7 +87,7 @@
   <message name="IDS_ACTOR_OVERLAY_SNACKBAR_MESSAGE" desc="Message shown in a snackbar when the user clicks on the actor overlay but they cannot interact with the tab until the task is paused or complete." formatter_data="android_java">
     To interact with this site, pause the current task or wait for Gemini to finish working
   </message>
-  <message name="IDS_ACTOR_SNACKBAR_BACK_TO_GEMINI" desc="Text on the snackbar action button that takes the user back to the Gemini app. The snackbar is shown in Chrome when a task triggered from the Gemini app could not be completed." formatter_data="android_java">
+  <message name="IDS_ACTOR_SNACKBAR_BACK_TO_GEMINI" desc="Text on the snackbar action button that takes the user back to the Gemini app. The snackbar is shown in Jatter when a task triggered from the Gemini app could not be completed." formatter_data="android_java">
     Go back to Gemini
   </message>
   <message name="IDS_GLIC_BUTTON_STATUS_REVIEW" desc="Label on the Gemini entry point button when Gemini requires user attention." formatter_data="android_java">
@@ -127,16 +127,16 @@
    Task complete
   </message>
   <message name="IDS_ACTOR_NOTIFICATION_BUTTON_GO_TO_CHROME" desc="Label for the notification button for the user to go to chrome." formatter_data="android_java">
-    Go to Chrome
+    Go to Jatter
   </message>
   <message name="IDS_ACTOR_NOTIFICATION_BODY_WORKING" desc="Notification body text when the actor is working on a task." formatter_data="android_java">
     <ph name="TASK_TITLE">%s<ex>My Task</ex></ph>: Gemini is working on your task and will let you know if more action is needed
   </message>
   <message name="IDS_ACTOR_EXPERIMENTAL_TRIGGERING_NOTIFICATION_BODY" desc="Notification body text when the actor is working on an experimental triggering task.">
-    <ph name="TASK_TITLE">$1<ex>My Task</ex></ph>: Working on your Gemini App task in Chrome. Check Chrome for more updates
+    <ph name="TASK_TITLE">$1<ex>My Task</ex></ph>: Working on your Gemini App task in Jatter. Check Jatter for more updates
   </message>
   <message name="IDS_ACTOR_EXPERIMENTAL_TRIGGERING_NOTIFICATION_BODY_FALLBACK" desc="Fallback notification body text when the actor is working on an experimental triggering task without a task title.">
-    Working on your Gemini App task in Chrome. Check Chrome for more updates
+    Working on your Gemini App task in Jatter. Check Jatter for more updates
   </message>
   <message name="IDS_ACTOR_EXPERIMENTAL_TRIGGERING_NOTIFICATION_TITLE_V2" desc="Title of the system notification shown when Gemini task starts.">
     Gemini task running
@@ -157,7 +157,7 @@
     <ph name="TASK_TITLE">%s<ex>My Task</ex></ph>: Gemini stopped working on this task
   </message>
   <message name="IDS_ACTOR_NOTIFICATION_BODY_COMPLETE" desc="Notification body text when the actor has completed a task." formatter_data="android_java">
-    <ph name="TASK_TITLE">%s<ex>My Task</ex></ph>: Gemini completed your task, you can view it in Chrome
+    <ph name="TASK_TITLE">%s<ex>My Task</ex></ph>: Gemini completed your task, you can view it in Jatter
   </message>
   <message name="IDS_ACTOR_NOTIFICATION_BODY_STOPPED" desc="Notification body text when a task is stopped." formatter_data="android_java">
     <ph name="TASK_TITLE">%s<ex>My Task</ex></ph>: Gemini stopped working on this task
