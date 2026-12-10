@@ -5051,11 +5051,13 @@ Farðu í <ph name="BEGIN_LINK" />greiðslustillingar<ph name="END_LINK" /> til 
 <translation id="2423415620704899512">Sjáðu aðra valkosti en greiðslukort sem valkosti þegar þú gengur frá kaupum í Jatter</translation>
 <translation id="2430994657125263466">Fjarlægja úr Jatter</translation>
 <translation id="2443371307821653176">Hnappurinn „Stjórna greiðslumátum“, virkjaðu til að stjórna greiðslu- og kreditkortaupplýsingum í stillingum Jatter</translation>
+<translation id="2495869081994229892">Google vinnur úr síðutitlum og vefslóðum í skýinu</translation>
 <translation id="250802348211230245">Fylla þessar kortaupplýsingar sjálfkrafa út þegar gengið er frá kaupum í Jatter og kortið er vistað í þessu tæki</translation>
 <translation id="2523703365774233403">Jatter er að reyna að fylla út viðkvæmar upplýsingar í <ph name="APP_NAME" />.</translation>
 <translation id="2618976337554757830">Ekki var hægt að vista þetta kort í Google-veski. Í staðinn var það vistað í Jatter í þessu tæki.</translation>
 <translation id="2652834021504046907">Jatter er að reyna að breyta stillingum fyrir útfyllingu greiðslumáta.</translation>
 <translation id="2751668956703768951">Aðgangsorð í Jatter</translation>
+<translation id="2766604844623175426">Ef þú velur eða hunsar tillögu mun Jatter aðlaga sig til að tryggja að þú sjáir aðeins það sem á við um þig</translation>
 <translation id="2804731744865700394">Stjórnaðu öruggri vefskoðun og fleiru í stillingum Jatter</translation>
 <translation id="2836693968443245496">Opna öryggisathugun Jatter</translation>
 <translation id="2846141214040992903">Stjórnaðu því hvaða Jatter-upplýsingar þú vistar á Google-reikningnum þínum</translation>
@@ -5113,6 +5115,7 @@ Farðu í <ph name="BEGIN_LINK" />greiðslustillingar<ph name="END_LINK" /> til 
 <translation id="4751608560480460047">Þessi þjónn gat ekki sannað að hann væri <ph name="DOMAIN" /> vegna þess að hann notar öryggisvottorð sem Jatter eða kerfisstillingin þín treystir ekki fyrir dulkóðun vefumferðar. Þetta kann að orsakast af rangri stillingu eða tölvuþrjóti sem hefur komist inn í tenginguna.</translation>
 <translation id="4771375070902657908">Sjáðu Pix sem valkost þegar þú gengur frá kaupum í Jatter</translation>
 <translation id="4854439747658464978">Frekari upplýsingar um leitarvélina þína í Jatter</translation>
+<translation id="4900243487657781654">Google vinnur úr síðutitlum og vefslóðum í lokuðu rými í skýinu</translation>
 <translation id="4972032500705291008">Borgaðu næst beint í Jatter með Pix</translation>
 <translation id="4981225681511998595"><ph name="PLAY_CHROME_DINO_GAME_FOCUSED_FRIENDLY_MATCH_TEXT" />, ýttu á Tab og svo Enter til að spila Dino Run-leikinn í Jatter</translation>
 <translation id="5176196070634143136">Stjórna tryggðarkortum...</translation>
@@ -5198,6 +5201,7 @@ Farðu í <ph name="BEGIN_LINK" />greiðslustillingar<ph name="END_LINK" /> til 
 <translation id="7575451422524230895">Hnappurinn „Stjórna fótsporum“, virkjaðu til að stjórna fótsporastillingum í stillingum Jatter</translation>
 <translation id="7595633333884121133">Lög á þínu svæði skylda Jatter til að biðja þig um að velja sjálfgefna leitarvél. Þessar leitarvélar eru vinsælar á þínu svæði og birtast í handahófskenndri röð.</translation>
 <translation id="7623604818692790082">Sent í Jatter í <ph name="DEVICE_NAME" /></translation>
+<translation id="7623884617395954383">Ef þú slekkur á tillögum verður heiti síðu og vefslóðir flipanna þinna hugsanlega áfram unnið fyrir aðra eiginleika Jatter. Þú getur stjórnað aðgangi vafra að þessum gögnum í</translation>
 <translation id="7645471248006441600">Skráðu þig inn á Jatter</translation>
 <translation id="7658375320664722918">Jatter var rétt í þessu að flagga vefsvæði sem þú reyndir að opna. Taktu þátt í örstuttri könnun til að hjálpa okkur að bæta þessar viðvaranir.</translation>
 <translation id="7665332644563982024">Þú gætir misst aðgang að fyrirtækisreikningnum eða orðið fyrir auðkennisstuldi. Jatter mælir með því að þú skiptir um aðgangsorð núna.</translation>

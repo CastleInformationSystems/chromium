@@ -5050,11 +5050,13 @@ Detaje shtesë:
 <translation id="2423415620704899512">Kur bën blerje në Jatter, shiko mënyrat e pagesës pa kartë si opsion</translation>
 <translation id="2430994657125263466">Hiqe nga Jatter</translation>
 <translation id="2443371307821653176">Butoni "Menaxho mënyrat e pagesës". Aktivizoje për të menaxhuar informacionet e pagesave dhe të kartave të kreditit te cilësimet e Jatter</translation>
+<translation id="2495869081994229892">Google i përpunon titujt e faqeve dhe URL-të në renë kompjuterike</translation>
 <translation id="250802348211230245">Plotëso automatikisht këtë kartë për blerjet e bëra në Jatter kur ajo ruhet në këtë pajisje</translation>
 <translation id="2523703365774233403">Jatter po përpiqet të plotësojë informacionet e tua delikate në <ph name="APP_NAME" />.</translation>
 <translation id="2618976337554757830">Kjo kartë nuk mund të ruhej te "Portofoli i Google". Në vend të kësaj, ajo është ruajtur në Jatter në këtë pajisje.</translation>
 <translation id="2652834021504046907">Jatter po përpiqet të modifikojë cilësimet për plotësimin e mënyrave të pagesave.</translation>
 <translation id="2751668956703768951">Fjalëkalimet e Jatter</translation>
+<translation id="2766604844623175426">Nëse zgjedh ose shpërfill një sugjerim, Jatter do të përshtatet për t'u siguruar që të shikosh vetëm ato që janë të përshtatshme për ty</translation>
 <translation id="2804731744865700394">Menaxho shfletimin e sigurt dhe më shumë te cilësimet e Jatter</translation>
 <translation id="2836693968443245496">Shko te kontrolli i sigurisë i Jatter</translation>
 <translation id="2846141214040992903">Menaxho se çfarë informacionesh të Jatter ruhen në "Llogarinë tënde të Google"</translation>
@@ -5112,6 +5114,7 @@ Detaje shtesë:
 <translation id="4751608560480460047">Ky server nuk mund të vërtetonte që është <ph name="DOMAIN" /> sepse po përdor një certifikatë sigurie që nuk është e besuar nga Jatter ose nga konfigurimi i sistemit tënd për enkriptimin e trafikut të uebit. Kjo mund të jetë shkaktuar nga një konfigurim i gabuar ose nga ndërhyrja e një sulmuesi në lidhjen tënde.</translation>
 <translation id="4771375070902657908">Kur bën blerje në Jatter, shiko Pix si opsion</translation>
 <translation id="4854439747658464978">Mëso më shumë për motorin e kërkimit në Jatter</translation>
+<translation id="4900243487657781654">Google i përpunon titujt e faqeve dhe URL-të te një hapësirë private në renë kompjuterike</translation>
 <translation id="4972032500705291008">Paguaj me Pix drejtpërdrejt në Jatter herën tjetër</translation>
 <translation id="4981225681511998595"><ph name="PLAY_CHROME_DINO_GAME_FOCUSED_FRIENDLY_MATCH_TEXT" />. Shtyp "Tab" dhe më pas "Enter" për të luajtur lojën Dino Run në Jatter</translation>
 <translation id="5176196070634143136">Menaxho kartat e besnikërisë...</translation>
@@ -5197,6 +5200,7 @@ Detaje shtesë:
 <translation id="7575451422524230895">Butoni "Menaxho kukit". Aktivizoje për të menaxhuar preferencat e tua për kukit te cilësimet e Jatter</translation>
 <translation id="7595633333884121133">Në bazë të një ligji në rajonin tënd, Jatter të kërkon të zgjedhësh motorin e parazgjedhur të kërkimit. Këta motorë kërkimi janë të njohur në rajonin tënd dhe shfaqen në renditje të rastësishme.</translation>
 <translation id="7623604818692790082">U dërgua te Jatter në <ph name="DEVICE_NAME" /></translation>
+<translation id="7623884617395954383">Nëse i çaktivizon sugjerimet, titulli i faqes dhe URL-të e skedave të tua mund të përpunohen përsëri për veçori të tjera të Jatter. Mund ta menaxhosh qasjen e shfletuesit te këto të dhëna në</translation>
 <translation id="7645471248006441600">Identifikohu në Jatter</translation>
 <translation id="7658375320664722918">Jatter sapo raportoi një uebsajt që po përpiqeshe të vizitoje. Na ndihmo t'i përmirësojmë këto paralajmërime duke plotësuar një anketë 1-minutëshe.</translation>
 <translation id="7665332644563982024">Mund të humbasësh qasjen në llogarinë e organizatës ose mund të pësosh vjedhje të identitetit. Jatter rekomandon që ta ndryshosh fjalëkalimin tani.</translation>

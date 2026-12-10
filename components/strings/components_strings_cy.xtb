@@ -5050,11 +5050,13 @@ Manylion ychwanegol:
 <translation id="2423415620704899512">Pan fyddwch yn prynu yn Jatter, gwelwch ddulliau talu heb gerdyn fel opsiwn</translation>
 <translation id="2430994657125263466">Tynnu o Jatter</translation>
 <translation id="2443371307821653176">Botwm rheoli dulliau talu, gweithredwch i reoli eich taliadau a gwybodaeth cerdyn credyd yng ngosodiadau Jatter</translation>
+<translation id="2495869081994229892">Mae Google yn prosesu teitlau tudalennau a chyfeiriadau URL yn y cwmwl</translation>
 <translation id="250802348211230245">Awtolenwi'r cerdyn hwn ar gyfer pryniannau a wneir yn Jatter pan fydd wedi'i gadw ar y ddyfais hon</translation>
 <translation id="2523703365774233403">Mae Jatter yn ceisio llenwi'ch gwybodaeth sensitif ar <ph name="APP_NAME" />.</translation>
 <translation id="2618976337554757830">Ni fu modd cadw'r cerdyn hwn yn Google Wallet. Mae wedi'i gadw i Jatter ar y ddyfais hon yn lle hynny.</translation>
 <translation id="2652834021504046907">Mae Jatter yn ceisio addasu gosodiadau ar gyfer llenwi dulliau talu.</translation>
 <translation id="2751668956703768951">Cyfrineiriau Jatter</translation>
+<translation id="2766604844623175426">Os byddwch yn dewis neu'n anwybyddu awgrym, bydd Jatter yn addasu i sicrhau eich bod yn gweld yr hyn sy'n berthnasol i chi yn unig</translation>
 <translation id="2804731744865700394">Rheoli eich Pori'n Ddiogel a rhagor yng ngosodiadau Jatter</translation>
 <translation id="2836693968443245496">Mynd i wiriad diogelwch Jatter</translation>
 <translation id="2846141214040992903">Rheoli pa wybodaeth Jatter rydych yn ei chadw yn eich Cyfrif Google</translation>
@@ -5112,6 +5114,7 @@ Manylion ychwanegol:
 <translation id="4751608560480460047">Ni allai'r gweinydd hwn brofi ei fod yn <ph name="DOMAIN" /> oherwydd ei fod yn defnyddio tystysgrif diogelwch nad yw Jatter na ffurfweddiad eich system yn ymddiried ynddi ar gyfer amgryptio traffig gwe. Gall hyn gael ei achosi gan gamffurfweddiad neu ymosodwr yn rhyng-gipio'ch cysylltiad.</translation>
 <translation id="4771375070902657908">Pan fyddwch yn prynu yn Jatter, gwelwch Pix fel opsiwn</translation>
 <translation id="4854439747658464978">Dysgu rhagor am eich peiriant chwilio yn Jatter</translation>
+<translation id="4900243487657781654">Mae Google yn prosesu teitlau tudalennau a chyfeiriadau URL mewn man preifat yn y cwmwl</translation>
 <translation id="4972032500705291008">Talu gyda Pix yn uniongyrchol yn Jatter tro nesaf</translation>
 <translation id="4981225681511998595"><ph name="PLAY_CHROME_DINO_GAME_FOCUSED_FRIENDLY_MATCH_TEXT" />, Pwyswch Tab yna Enter i chwarae'r gêm Dino Run yn Jatter</translation>
 <translation id="5176196070634143136">Rheoli cardiau teyrngarwch...</translation>
@@ -5197,6 +5200,7 @@ Manylion ychwanegol:
 <translation id="7575451422524230895">Botwm rheoli cwcis, gweithredwch i reoli eich dewisiadau cwcis yng ngosodiadau Jatter</translation>
 <translation id="7595633333884121133">Yn seiliedig ar gyfraith yn eich rhanbarth, mae Jatter yn gofyn i chi ddewis eich peiriant chwilio diofyn. Mae'r peiriannau chwilio hyn yn boblogaidd yn eich rhanbarth ac fe'u dangosir ar hap.</translation>
 <translation id="7623604818692790082">Wedi'i anfon i Jatter ar eich <ph name="DEVICE_NAME" /></translation>
+<translation id="7623884617395954383">Os byddwch yn diffodd awgrymiadau mae'n bosib y bydd teitl tudalen ac URLau eich tabiau yn dal i gael eu prosesu ar gyfer nodweddion Jatter eraill. Gallwch reoli mynediad porwr at y data hyn yn eich</translation>
 <translation id="7645471248006441600">Mewngofnodi i Jatter</translation>
 <translation id="7658375320664722918">Mae Jatter newydd fflagio gwefan roeddech yn ceisio ymweld â hi. Helpwch ni i wella'r rhybuddion hyn trwy gymryd arolwg 1 funud.</translation>
 <translation id="7665332644563982024">Mae'n bosib y byddwch yn colli mynediad at gyfrif eich sefydliad neu brofi dwyn hunaniaeth. Mae Jatter yn argymell newid eich cyfrinair ar unwaith.</translation>

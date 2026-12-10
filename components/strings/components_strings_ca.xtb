@@ -5051,11 +5051,13 @@ Detalls addicionals:
 <translation id="2423415620704899512">Quan facis compres a Jatter, veuràs formes de pagament sense targeta com a opció</translation>
 <translation id="2430994657125263466">Suprimeix de Jatter</translation>
 <translation id="2443371307821653176">Botó Gestiona les formes de pagament: activa'l per gestionar la informació dels pagaments i de les targetes de crèdit a la configuració de Jatter</translation>
+<translation id="2495869081994229892">Google processa els títols i els URL de les pàgines al núvol</translation>
 <translation id="250802348211230245">Emplena automàticament aquesta targeta per a les compres fetes a Jatter quan s'hagi desat en aquest dispositiu</translation>
 <translation id="2523703365774233403">Jatter està intentant emplenar la teva informació sensible a <ph name="APP_NAME" />.</translation>
 <translation id="2618976337554757830">Aquesta targeta no s'ha pogut desar a Google Wallet. S'ha desat a Jatter en aquest dispositiu.</translation>
 <translation id="2652834021504046907">Jatter està provant de modificar la configuració per emplenar les formes de pagament.</translation>
 <translation id="2751668956703768951">Contrasenyes de Jatter</translation>
+<translation id="2766604844623175426">Si selecciones o ignores un suggeriment, Jatter s'adaptarà per assegurar-se que només vegis el que és rellevant per a tu</translation>
 <translation id="2804731744865700394">Gestiona Navegació segura i altres opcions de la configuració de Jatter</translation>
 <translation id="2836693968443245496">Ves a la comprovació de seguretat de Jatter</translation>
 <translation id="2846141214040992903">Gestiona quina informació de Jatter deses al teu Compte de Google</translation>
@@ -5113,6 +5115,7 @@ Detalls addicionals:
 <translation id="4751608560480460047">Aquest servidor no ha pogut comprovar que sigui <ph name="DOMAIN" /> perquè utilitza un certificat de seguretat que Jatter o la configuració del sistema per a l'encriptació del trànsit web no consideren de confiança. Això pot ser a causa d'una configuració incorrecta o d'un atacant que ha interceptat la teva connexió.</translation>
 <translation id="4771375070902657908">Quan facis compres a Jatter, veuràs Pix com a opció</translation>
 <translation id="4854439747658464978">Més informació sobre el teu motor de cerca a Jatter</translation>
+<translation id="4900243487657781654">Google processa els títols i els URL de les pàgines en un espai privat al núvol</translation>
 <translation id="4972032500705291008">La propera vegada, paga amb Pix directament a Jatter</translation>
 <translation id="4981225681511998595"><ph name="PLAY_CHROME_DINO_GAME_FOCUSED_FRIENDLY_MATCH_TEXT" />: prem Tab i després Retorn per jugar al joc del dinosaure de Jatter</translation>
 <translation id="5176196070634143136">Gestiona les targetes de fidelització...</translation>
@@ -5198,6 +5201,7 @@ Detalls addicionals:
 <translation id="7575451422524230895">Botó Gestiona les galetes: activa'l per gestionar les preferències de galetes a la configuració de Jatter</translation>
 <translation id="7595633333884121133">D'acord amb una llei de la teva regió, Jatter et demana que triïs un motor de cerca predeterminat. Aquests motors de cerca són populars a la teva regió i es mostren en ordre aleatori.</translation>
 <translation id="7623604818692790082">S'ha enviat a Jatter al teu <ph name="DEVICE_NAME" /></translation>
+<translation id="7623884617395954383">Si desactives els suggeriments, és possible que els títols i els URL de les pestanyes es continuïn processant per a altres funcions de Jatter. Pots gestionar l'accés del navegador a aquestes dades a la</translation>
 <translation id="7645471248006441600">Inicia la sessió a Jatter</translation>
 <translation id="7658375320664722918">Jatter acaba de marcar un lloc web que estaves provant de visitar. Completa una enquesta d'un minut per ajudar-nos a millorar aquests advertiments</translation>
 <translation id="7665332644563982024">Podries perdre l'accés al compte de la teva organització o ser víctima d'un robatori d'identitat. Jatter et recomana que canviïs la contrasenya ara.</translation>

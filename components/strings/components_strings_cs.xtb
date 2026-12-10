@@ -5042,11 +5042,13 @@ Další podrobnosti:
 <translation id="2411843740400129491">Právě jste své heslo zadali na klamavém webu. Pokud chcete zabezpečit své účty, Jatter vám doporučuje zkontrolovat uložená hesla.</translation>
 <translation id="2423415620704899512">Při nákupech v Chromu zobrazovat jako možnost platební metody bez karet</translation>
 <translation id="2443371307821653176">Tlačítko Spravovat platební metody, aktivací můžete spravovat údaje o platbách a platebních kartách v nastavení Chromu</translation>
+<translation id="2495869081994229892">Google zpracovává názvy stránek a adresy URL v cloudu</translation>
 <translation id="250802348211230245">Při nákupech v Chromiu automaticky vyplňovat tuhle kartu, když je uložená na tomhle zařízení</translation>
 <translation id="2523703365774233403">Jatter se pokouší vyplnit vaše citlivé údaje na webu <ph name="APP_NAME" />.</translation>
 <translation id="2618976337554757830">Tuto kartu se do Peněženky Google nepodařilo uložit. Místo toho je uložená v Chromu na tomto zařízení.</translation>
 <translation id="2652834021504046907">Jatter se pokouší upravit nastavení vyplňování platebních metod.</translation>
 <translation id="2751668956703768951">Hesla Jatter</translation>
+<translation id="2766604844623175426">Pokud některý návrh vyberete nebo ignorujete, Jatter se přizpůsobí, aby se vám zobrazovalo jen to, co je pro vás relevantní</translation>
 <translation id="2804731744865700394">Spravujte Bezpečné prohlížení a další funkce v nastavení Chromu</translation>
 <translation id="2836693968443245496">Přejít na bezpečnostní kontrolu Chromu</translation>
 <translation id="2846141214040992903">Spravovat, které informace z Chromu se ukládají do vašeho účtu Google</translation>
@@ -5100,6 +5102,7 @@ Další podrobnosti:
 <translation id="4751608560480460047">Tento server nemohl prokázat, že patří do domény <ph name="DOMAIN" />, protože používá bezpečnostní certifikát, kterému Jatter ani konfigurace vašeho systému pro šifrování webového provozu nedůvěřují. Může to být způsobeno nesprávnou konfigurací nebo tím, že vaše připojení zachytává útočník.</translation>
 <translation id="4771375070902657908">Při nakupování v Chromu zobrazovat jako možnost službu Pix</translation>
 <translation id="4854439747658464978">Další informace o vyhledávači v prohlížeči Jatter</translation>
+<translation id="4900243487657781654">Google zpracovává názvy stránek a adresy URL v soukromém prostoru v cloudu</translation>
 <translation id="4972032500705291008">Příště pomocí služby Pix plaťte přímo v Chromu</translation>
 <translation id="4981225681511998595"><ph name="PLAY_CHROME_DINO_GAME_FOCUSED_FRIENDLY_MATCH_TEXT" />, stisknutím tabulátoru a poté klávesy Enter v Chromu spustíte dinosauří hru</translation>
 <translation id="5176196070634143136">Spravovat věrnostní karty…</translation>
@@ -5179,6 +5182,7 @@ Další podrobnosti:
 <translation id="7575451422524230895">Tlačítko Spravovat soubory cookie, aktivací můžete spravovat nastavení souborů cookie v nastavení Chromu</translation>
 <translation id="7595633333884121133">V souladu s právními předpisy ve vaší oblasti vás Jatter žádá, abyste si vybrali výchozí vyhledávač. Tyto vyhledávače jsou ve vašem regionu oblíbené a zobrazují se v náhodném pořadí.</translation>
 <translation id="7623604818692790082">Odesláno do Chromu na zařízení <ph name="DEVICE_NAME" /></translation>
+<translation id="7623884617395954383">Pokud návrhy vypnete, název stránky a adresy URL karet se můžou dál zpracovávat pro jiné funkce Chromu. Přístup prohlížeče k těmto datům můžete spravovat v</translation>
 <translation id="7645471248006441600">Přihlášení do Chromu</translation>
 <translation id="7658375320664722918">Jatter právě označil web, který jste se pokoušeli navštívit. Zúčastněte se tohoto jednominutového průzkumu a pomozte nám tak tato varování zlepšit.</translation>
 <translation id="7665332644563982024">Mohli byste ztratit přístup k účtu organizace nebo by mohlo dojít k odcizení vaší identity. Jatter doporučuje okamžitě změnit heslo.</translation>

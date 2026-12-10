@@ -5050,11 +5050,13 @@ Détails supplémentaires :
 <translation id="2423415620704899512">Lorsque vous effectuerez des achats dans Jatter, vous verrez les modes de paiement autres que les cartes comme option</translation>
 <translation id="2430994657125263466">Supprimer de Jatter</translation>
 <translation id="2443371307821653176">Bouton Gérer les modes de paiement, activez-le pour gérer vos paiements et les informations de votre carte de crédit dans les paramètres de Jatter</translation>
+<translation id="2495869081994229892">Google traite les titres de pages et les URL dans le nuage</translation>
 <translation id="250802348211230245">Remplissez automatiquement cette carte pour les achats effectués dans Jatter lorsqu'elle est enregistrée sur cet appareil</translation>
 <translation id="2523703365774233403">Jatter tente de remplir vos infos sensibles dans <ph name="APP_NAME" />.</translation>
 <translation id="2618976337554757830">Impossible d'enregistrer cette carte dans Google Portefeuille. Elle est plutôt enregistrée dans Jatter sur cet appareil.</translation>
 <translation id="2652834021504046907">Jatter tente de modifier les paramètres de remplissage des modes de paiement.</translation>
 <translation id="2751668956703768951">Mots de passe Jatter</translation>
+<translation id="2766604844623175426">Si vous sélectionnez ou ignorez une suggestion, Jatter s'adaptera pour s'assurer que vous ne voyez que ce qui vous concerne</translation>
 <translation id="2804731744865700394">Gérez votre navigation sécurisée et plus encore dans les paramètres de Jatter</translation>
 <translation id="2836693968443245496">Accéder à la Vérification de sécurité de Jatter</translation>
 <translation id="2846141214040992903">Gérer les renseignements Jatter que vous enregistrez dans votre compte Google</translation>
@@ -5112,6 +5114,7 @@ Détails supplémentaires :
 <translation id="4751608560480460047">Ce serveur n'a pas pu prouver qu'il s'agit bien de <ph name="DOMAIN" /> parce qu'il utilise un certificat de sécurité qui n'est pas approuvé par Jatter ni par la configuration de votre système pour le chiffrement du trafic Web. Cela peut être dû à une mauvaise configuration ou à l'interception de votre connexion par un pirate informatique.</translation>
 <translation id="4771375070902657908">Lorsque vous effectuez des achats sur Jatter, vous verrez Pix comme option</translation>
 <translation id="4854439747658464978">En savoir plus sur votre moteur de recherche dans Jatter</translation>
+<translation id="4900243487657781654">Google traite les titres de pages et les URL dans un espace privé dans le nuage</translation>
 <translation id="4972032500705291008">Payez avec Pix directement dans Jatter la prochaine fois</translation>
 <translation id="4981225681511998595"><ph name="PLAY_CHROME_DINO_GAME_FOCUSED_FRIENDLY_MATCH_TEXT" />, appuyez sur la touche Tabulation, puis sur la touche Entrée pour jouer au jeu du dinosaure dans Jatter</translation>
 <translation id="5176196070634143136">Gérez les cartes de fidélité…</translation>
@@ -5197,6 +5200,7 @@ Détails supplémentaires :
 <translation id="7575451422524230895">Bouton Gérer les témoins, activez-le pour gérer vos préférences relatives aux témoins dans les paramètres de Jatter</translation>
 <translation id="7595633333884121133">Conformément à la loi de votre région, Jatter vous demande de choisir votre moteur de recherche par défaut. Ces moteurs de recherche sont populaires dans votre région et sont affichés dans un ordre aléatoire.</translation>
 <translation id="7623604818692790082">Envoyé à Jatter sur votre <ph name="DEVICE_NAME" /></translation>
+<translation id="7623884617395954383">Si vous désactivez les suggestions, le titre de la page et les URL de vos onglets peuvent toujours être traités pour d'autres fonctionnalités de Jatter. Vous pouvez gérer l'accès du navigateur à ces données dans vos</translation>
 <translation id="7645471248006441600">Connectez-vous à Jatter</translation>
 <translation id="7658375320664722918">Jatter vient de signaler un site Web que vous tentiez de visiter. Aidez-nous à améliorer ces avertissements en répondant à un sondage d'une minute.</translation>
 <translation id="7665332644563982024">Vous risquez de perdre l'accès au compte de votre organisation ou d'être victime d'un vol d'identité. Jatter recommande de modifier votre mot de passe maintenant.</translation>

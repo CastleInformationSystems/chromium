@@ -5054,11 +5054,13 @@ Butiran tambahan:
 <translation id="2423415620704899512">Apabila anda membuat pembelian dalam Jatter, lihat kaedah pembayaran bukan kad sebagai pilihan</translation>
 <translation id="2430994657125263466">Alih keluar dari Jatter</translation>
 <translation id="2443371307821653176">Butang urus kaedah pembayaran, aktifkan untuk mengurus maklumat pembayaran dan kad kredit anda dalam tetapan Jatter</translation>
+<translation id="2495869081994229892">Google memproses tajuk halaman dan URL dalam awan</translation>
 <translation id="250802348211230245">Autolengkap kad ini untuk pembelian yang dibuat dalam Jatter apabila kad tersebut disimpan pada peranti ini</translation>
 <translation id="2523703365774233403">Jatter cuba mengisi maklumat sensitif anda pada <ph name="APP_NAME" />.</translation>
 <translation id="2618976337554757830">Kad ini tidak dapat disimpan dalam Google Wallet. Kad ini telah disimpan pada Jatter pada peranti ini.</translation>
 <translation id="2652834021504046907">Jatter sedang cuba mengubah suai tetapan untuk pengisian kaedah pembayaran.</translation>
 <translation id="2751668956703768951">Kata Laluan Jatter</translation>
+<translation id="2766604844623175426">Jika anda memilih atau mengabaikan cadangan, Jatter akan menyesuaikan diri untuk memastikan anda hanya melihat perkara yang berkaitan dengan anda</translation>
 <translation id="2804731744865700394">Urus Penyemakan Imbas Selamat anda dan pelbagai lagi dalam tetapan Jatter</translation>
 <translation id="2836693968443245496">Akses semakan keselamatan Jatter</translation>
 <translation id="2846141214040992903">Urus maklumat Jatter yang anda simpan dalam Google Account anda</translation>
@@ -5116,6 +5118,7 @@ Butiran tambahan:
 <translation id="4751608560480460047">Pelayan ini tidak dapat membuktikan bahawa perkara itu ialah <ph name="DOMAIN" /> kerana sijil keselamatan yang digunakan tidak dipercayai oleh Jatter atau konfigurasi sistem anda untuk penyulitan trafik web. Hal ini mungkin disebabkan oleh kesilapan konfigurasi atau penyerang memintas sambungan anda.</translation>
 <translation id="4771375070902657908">Apabila anda membuat pembelian dalam Jatter, lihat Pix sebagai pilihan</translation>
 <translation id="4854439747658464978">Ketahui lebih lanjut tentang enjin carian anda dalam Jatter</translation>
+<translation id="4900243487657781654">Google memproses tajuk halaman dan URL dalam ruang privasi pada awan</translation>
 <translation id="4972032500705291008">Bayar dengan Pix terus dalam Jatter pada masa akan datang</translation>
 <translation id="4981225681511998595"><ph name="PLAY_CHROME_DINO_GAME_FOCUSED_FRIENDLY_MATCH_TEXT" />, Tekan Tab kemudian Enter untuk bermain permainan Dino Run dalam Jatter</translation>
 <translation id="5176196070634143136">Urus kad kesetiaan...</translation>
@@ -5201,6 +5204,7 @@ Butiran tambahan:
 <translation id="7575451422524230895">Butang urus kuki, aktifkan untuk mengurus pilihan kuki anda dalam tetapan Jatter</translation>
 <translation id="7595633333884121133">Berdasarkan undang-undang di rantau anda, Jatter meminta anda memilih enjin carian lalai anda. Enjin carian ini popular di rantau anda dan ditunjukkan dalam tertib rawak.</translation>
 <translation id="7623604818692790082">Dihantar kepada Jatter pada <ph name="DEVICE_NAME" /> anda</translation>
+<translation id="7623884617395954383">Jika anda mematikan cadangan, tajuk halaman dan URL tab anda mungkin masih diproses untuk ciri Jatter yang lain. Anda boleh mengurus akses penyemak imbas kepada data ini dalam</translation>
 <translation id="7645471248006441600">Log masuk ke Jatter</translation>
 <translation id="7658375320664722918">Jatter baru sahaja membenderakan laman web yang cuba anda lawati. Bantu kami meningkatkan amaran ini dengan melengkapkan tinjauan 1 minit.</translation>
 <translation id="7665332644563982024">Anda boleh kehilangan akses kepada akaun organisasi anda atau mengalami kecurian identiti. Jatter mengesyorkan supaya kata laluan anda ditukar sekarang.</translation>

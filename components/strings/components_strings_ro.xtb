@@ -5053,11 +5053,13 @@ Detalii suplimentare:
 <translation id="2423415620704899512">Când faci achiziții în Jatter, vezi metodele de plată fără card ca opțiune</translation>
 <translation id="2430994657125263466">Eliminați din Jatter</translation>
 <translation id="2443371307821653176">Butonul Gestionează metodele de plată, activează pentru a gestiona informațiile despre plăți și carduri de credit în setările Jatter</translation>
+<translation id="2495869081994229892">Google procesează titlurile paginilor și adresele URL în cloud</translation>
 <translation id="250802348211230245">Completează automat acest card pentru achizițiile făcute în Jatter când este salvat pe acest dispozitiv</translation>
 <translation id="2523703365774233403">Jatter încearcă să completeze informații sensibile în <ph name="APP_NAME" />.</translation>
 <translation id="2618976337554757830">Cardul nu a putut fi salvat în Portofelul Google. A fost salvat în Jatter pe acest dispozitiv.</translation>
 <translation id="2652834021504046907">Jatter încearcă să modifice setările pentru completarea metodelor de plată.</translation>
 <translation id="2751668956703768951">Parole Jatter</translation>
+<translation id="2766604844623175426">Dacă selectezi sau ignori o sugestie, Jatter se va adapta pentru a se asigura că vezi numai conținut relevant pentru tine</translation>
 <translation id="2804731744865700394">Gestionează Navigarea sigură și alte opțiuni din setările Jatter</translation>
 <translation id="2836693968443245496">Accesează verificarea de siguranță pentru Jatter</translation>
 <translation id="2846141214040992903">Gestionează ce informații din Jatter salvezi în Contul Google</translation>
@@ -5115,6 +5117,7 @@ Detalii suplimentare:
 <translation id="4751608560480460047">Acest server nu a putut dovedi că este <ph name="DOMAIN" />, deoarece folosește un certificat de securitate în care Jatter sau configurația sistemului pentru criptarea traficului web nu are încredere. Cauza poate fi o eroare de configurare sau interceptarea conexiunii de către un atacator.</translation>
 <translation id="4771375070902657908">Când faci achiziții în Jatter, vezi Pix ca opțiune</translation>
 <translation id="4854439747658464978">Află mai multe despre motorul tău de căutare din Jatter</translation>
+<translation id="4900243487657781654">Google procesează titlurile paginilor și adresele URL într-un spațiu privat în cloud</translation>
 <translation id="4972032500705291008">Data viitoare, plătește cu Pix direct în Jatter</translation>
 <translation id="4981225681511998595"><ph name="PLAY_CHROME_DINO_GAME_FOCUSED_FRIENDLY_MATCH_TEXT" />, apasă pe Tab, apoi pe Enter pentru a juca jocul Dino Run în Jatter</translation>
 <translation id="5176196070634143136">Gestionează cardurile de fidelitate...</translation>
@@ -5200,6 +5203,7 @@ Detalii suplimentare:
 <translation id="7575451422524230895">Butonul Gestionează cookie-urile, activează pentru a gestiona preferințele pentru cookie-uri în setările Jatter</translation>
 <translation id="7595633333884121133">În baza unei legi din regiunea ta, Jatter îți solicită să alegi motorul de căutare prestabilit. Aceste motoare de căutare sunt populare în regiunea ta și se afișează în ordine aleatorie.</translation>
 <translation id="7623604818692790082">Trimis la Jatter pe <ph name="DEVICE_NAME" /></translation>
+<translation id="7623884617395954383">Chiar dacă dezactivezi sugestiile, titlul paginii și adresele URL ale filelor pot fi în continuare procesate pentru alte funcții Jatter. Poți gestiona accesul browserului la aceste date în</translation>
 <translation id="7645471248006441600">Conectează-te la Jatter</translation>
 <translation id="7658375320664722918">Jatter tocmai a semnalat un site pe care încercai să-l accesezi. Ajută-ne să îmbunătățim aceste avertismente, răspunzând la un sondaj de un minut.</translation>
 <translation id="7665332644563982024">Este posibil să pierzi accesul la contul organizației sau să fii victima unui furt de identitate. Jatter îți recomandă să îți schimbi acum parola.</translation>

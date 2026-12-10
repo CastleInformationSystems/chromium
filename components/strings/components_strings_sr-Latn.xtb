@@ -5052,11 +5052,13 @@ Dodatni detalji:
 <translation id="2423415620704899512">Kada kupujete u Jatter-u, pregledajte načine plaćanja koji nisu kartice kao opciju</translation>
 <translation id="2430994657125263466">Ukloni iz Jatter-a</translation>
 <translation id="2443371307821653176">Dugme Upravljaj načinima plaćanja, aktivirajte ga da biste upravljali plaćanjima i informacijama o kreditnim karticama u podešavanjima Jatter-a</translation>
+<translation id="2495869081994229892">Google obrađuje naslove stranica i URL-ove u klaudu</translation>
 <translation id="250802348211230245">Automatski popunjavajte ovu karticu za kupovine u Jatter-u kada je sačuvana na ovom uređaju</translation>
 <translation id="2523703365774233403">Jatter pokušava da unese osetljive informacije u aplikaciji <ph name="APP_NAME" />.</translation>
 <translation id="2618976337554757830">Čuvanje ove kartice u Google novčaniku nije uspelo. Umesto toga, sačuvana je u Jatter-u na ovom uređaju.</translation>
 <translation id="2652834021504046907">Jatter pokušava da izmeni podešavanja za popunjavanje načina plaćanja.</translation>
 <translation id="2751668956703768951">Lozinke za Jatter</translation>
+<translation id="2766604844623175426">Ako izaberete ili zanemarite predlog, Jatter će se prilagoditi tako da vidite samo ono što je relevantno za vas</translation>
 <translation id="2804731744865700394">Upravljajte Bezbednim pregledanjem i drugim sadržajem u podešavanjima Jatter-a</translation>
 <translation id="2836693968443245496">Idi na Jatter proveru bezbednosti</translation>
 <translation id="2846141214040992903">Upravljajte time koje Jatter informacije čuvate na Google nalogu</translation>
@@ -5114,6 +5116,7 @@ Dodatni detalji:
 <translation id="4751608560480460047">Ovaj server ne može da dokaže da je <ph name="DOMAIN" /> jer koristi bezbednosni sertifikat koji Jatter ili konfiguracija sistema za šifrovanje veb-saobraćaja ne smatraju pouzdanim. Uzrok tome je možda pogrešna konfiguracija ili napadač koji je prekinuo vezu.</translation>
 <translation id="4771375070902657908">Kada kupujete u Jatter-u, pogledajte Pix kao opciju</translation>
 <translation id="4854439747658464978">Saznajte više o pretraživaču u Jatter-u</translation>
+<translation id="4900243487657781654">Google obrađuje naslove stranica i URL-ove u privatnom prostoru u klaudu</translation>
 <translation id="4972032500705291008">Sledeći put platite pomoću Pix-a direktno u Jatter-u</translation>
 <translation id="4981225681511998595"><ph name="PLAY_CHROME_DINO_GAME_FOCUSED_FRIENDLY_MATCH_TEXT" />, pritisnite Tab, pa Enter da biste igrali igru Dinosaurus u Jatter-u</translation>
 <translation id="5176196070634143136">Upravljaj karticama lojalnosti…</translation>
@@ -5199,6 +5202,7 @@ Dodatni detalji:
 <translation id="7575451422524230895">Dugme Upravljaj kolačićima, aktivirajte ga da biste upravljali podešavanjima kolačića u podešavanjima Jatter-a</translation>
 <translation id="7595633333884121133">Na osnovu zakona u vašem regionu Jatter traži da odaberete podrazumevani pretraživač. Ovi pretraživači su popularni u vašem regionu i prikazuju se nasumičnim redosledom.</translation>
 <translation id="7623604818692790082">Poslato u Jatter na uređaju <ph name="DEVICE_NAME" /></translation>
+<translation id="7623884617395954383">Ako isključite predloge, naslov stranice i URL-ovi kartica i dalje mogu da se obrađuju za druge Jatter funkcije. Pristupom pregledača ovim podacima možete da upravljate u</translation>
 <translation id="7645471248006441600">Prijavite se u Jatter</translation>
 <translation id="7658375320664722918">Jatter je upravo označio veb-sajt koji ste pokušali da posetite. Pomozite nam da poboljšamo ova upozorenja tako što ćete popuniti jednominutnu anketu.</translation>
 <translation id="7665332644563982024">Mogli biste da izgubite pristup nalogu za organizaciju ili bi moglo da dođe do krađe identiteta. Jatter vam preporučuje da odmah promenite lozinku.</translation>

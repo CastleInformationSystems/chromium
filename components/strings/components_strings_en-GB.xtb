@@ -5052,11 +5052,13 @@ Additional details:
 <translation id="2423415620704899512">When you make purchases in Jatter, see non-card payment methods as an option</translation>
 <translation id="2430994657125263466">Remove from Jatter</translation>
 <translation id="2443371307821653176">Manage payment methods button, activate to manage your payments and credit card info in Jatter settings</translation>
+<translation id="2495869081994229892">Google processes page titles and URLs in the cloud</translation>
 <translation id="250802348211230245">Autofill this card for purchases made in Jatter when it's saved on this device</translation>
 <translation id="2523703365774233403">Jatter is trying to fill your sensitive info on <ph name="APP_NAME" />.</translation>
 <translation id="2618976337554757830">This card couldn't be saved in Google Wallet. It's been saved to Jatter on this device instead.</translation>
 <translation id="2652834021504046907">Jatter is trying to modify settings for filling payment methods.</translation>
 <translation id="2751668956703768951">Jatter Passwords</translation>
+<translation id="2766604844623175426">If you select or ignore a suggestion, Jatter will adapt to make sure that you only see what's relevant to you</translation>
 <translation id="2804731744865700394">Manage your Safe Browsing and more in Jatter settings</translation>
 <translation id="2836693968443245496">Go to Jatter safety check</translation>
 <translation id="2846141214040992903">Manage what Jatter info you save in your Google Account</translation>
@@ -5114,6 +5116,7 @@ Additional details:
 <translation id="4751608560480460047">This server could not prove that it is <ph name="DOMAIN" /> because it is using a security certificate that is not trusted by Jatter or your system configuration for web traffic encryption. This may be caused by a misconfiguration or an attacker intercepting your connection.</translation>
 <translation id="4771375070902657908">When you make purchases in Jatter, see Pix as an option</translation>
 <translation id="4854439747658464978">Learn more about your search engine in Jatter</translation>
+<translation id="4900243487657781654">Google processes page titles and URLs in a private space in the cloud</translation>
 <translation id="4972032500705291008">Pay with Pix directly in Jatter next time</translation>
 <translation id="4981225681511998595"><ph name="PLAY_CHROME_DINO_GAME_FOCUSED_FRIENDLY_MATCH_TEXT" />, Press tab then Enter to play the Dino Run game in Jatter</translation>
 <translation id="5176196070634143136">Manage loyalty cards…</translation>
@@ -5199,6 +5202,7 @@ Additional details:
 <translation id="7575451422524230895">Manage cookies button, activate to manage your cookie preferences in Jatter settings</translation>
 <translation id="7595633333884121133">Based on a law in your region, Jatter asks you to choose your default search engine. These search engines are popular in your region and are shown in random order.</translation>
 <translation id="7623604818692790082">Sent to Jatter on your <ph name="DEVICE_NAME" /></translation>
+<translation id="7623884617395954383">If you turn off suggestions, the page title and URLs of your tabs may still be processed for other Jatter features. You can manage browser access to this data in your</translation>
 <translation id="7645471248006441600">Sign in to Jatter</translation>
 <translation id="7658375320664722918">Jatter just flagged a website that you were trying to visit. Help us improve these warnings by taking a 1-minute survey.</translation>
 <translation id="7665332644563982024">You could lose access to your organisation's account or experience identity theft. Jatter recommends changing your password now.</translation>

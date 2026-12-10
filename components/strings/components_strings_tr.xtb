@@ -5052,11 +5052,13 @@ Ek ayrıntılar:
 <translation id="2423415620704899512">Jatter'da alışveriş yaparken kart harici ödeme yöntemleri seçeneği gösterilir</translation>
 <translation id="2430994657125263466">Jatter'dan kaldır</translation>
 <translation id="2443371307821653176">Ödeme yöntemlerini yönet düğmesi, Jatter ayarlarında ödemelerinizi ve kredi kartı bilgilerinizi yönetmek için etkinleştirin</translation>
+<translation id="2495869081994229892">Google, sayfa başlıklarını ve URL'leri bulutta işler</translation>
 <translation id="250802348211230245">Bu kart bu cihaza kaydedildiğinde Jatter'da yapılan satın alma işlemleri için otomatik olarak doldurulur</translation>
 <translation id="2523703365774233403">Jatter tarayıcı, <ph name="APP_NAME" /> adresinde hassas bilgilerinizi doldurmaya çalışıyor.</translation>
 <translation id="2618976337554757830">Bu kart, Google Cüzdan'a kaydedilemedi. Bunun yerine bu cihazdaki Jatter'a kaydedildi.</translation>
 <translation id="2652834021504046907">Jatter, ödeme yöntemi girmeyle ilgili ayarları değiştirmeye çalışıyor.</translation>
 <translation id="2751668956703768951">Jatter Şifreleri</translation>
+<translation id="2766604844623175426">Bir öneriyi seçerseniz veya yoksayarsanız Jatter, yalnızca sizinle alakalı önerileri görmenizi sağlayacak şekilde uyum sağlar</translation>
 <translation id="2804731744865700394">Jatter ayarlarında Güvenli Tarama ve diğer özellikleri yönetin</translation>
 <translation id="2836693968443245496">Jatter güvenlik kontrolüne git</translation>
 <translation id="2846141214040992903">Google Hesabınıza hangi Jatter bilgilerini kaydettiğinizi yönetin</translation>
@@ -5114,6 +5116,7 @@ Ek ayrıntılar:
 <translation id="4751608560480460047">Bu sunucu, web trafiği şifrelemesi için Jatter veya sistem yapılandırmanız tarafından güvenilmeyen bir güvenlik sertifikası kullandığından <ph name="DOMAIN" /> olduğunu kanıtlayamadı. Bu durum, yanlış yapılandırmadan veya bağlantınıza müdahale eden bir saldırgandan kaynaklanıyor olabilir.</translation>
 <translation id="4771375070902657908">Jatter'da alışveriş yaparken Pix seçeneği gösterilir</translation>
 <translation id="4854439747658464978">Jatter'daki arama motorunuz hakkında daha fazla bilgi</translation>
+<translation id="4900243487657781654">Google, sayfa başlıklarını ve URL'leri buluttaki özel bir alanda işler</translation>
 <translation id="4972032500705291008">Bir dahaki sefere doğrudan Jatter'da Pix ile ödeme yapın</translation>
 <translation id="4981225681511998595"><ph name="PLAY_CHROME_DINO_GAME_FOCUSED_FRIENDLY_MATCH_TEXT" />, Jatter'da Dinazor oyununu oynamak için sekmeye, ardından Enter'a basın</translation>
 <translation id="5176196070634143136">Bağlılık kartlarını yönet...</translation>
@@ -5199,6 +5202,7 @@ Ek ayrıntılar:
 <translation id="7575451422524230895">Çerezleri yönet düğmesi, Jatter ayarlarında çerez tercihlerinizi yönetmek için etkinleştirin</translation>
 <translation id="7595633333884121133">Jatter, bölgenizdeki bir yasa uyarınca varsayılan arama motorunuzu seçmenizi ister. Bölgenizde popüler olan bu arama motorları rastgele sırayla gösterilmiştir.</translation>
 <translation id="7623604818692790082"><ph name="DEVICE_NAME" /> cihazınızdaki Jatter'a gönderildi</translation>
+<translation id="7623884617395954383">Önerileri devre dışı bıraksanız bile sekmelerinizin sayfa başlığı ve URL'leri diğer Jatter özellikleri için işlenmeye devam edebilir. Tarayıcının bu verilere erişimini şuradan yönetebilirsiniz:</translation>
 <translation id="7645471248006441600">Jatter'da oturum açın</translation>
 <translation id="7658375320664722918">Jatter, ziyaret etmeye çalıştığınız bir web sitesini işaretledi. 1 dakikalık ankete katılarak bu uyarıları iyileştirmemize yardımcı olun.</translation>
 <translation id="7665332644563982024">Kuruluşunuzun hesabına erişimi kaybedebilir veya kimlik hırsızlığına maruz kalabilirsiniz. Jatter, şifrenizi hemen değiştirmenizi önerir.</translation>

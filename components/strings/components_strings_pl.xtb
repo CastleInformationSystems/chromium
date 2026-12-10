@@ -5051,11 +5051,13 @@ Dodatkowe informacje:
 <translation id="2423415620704899512">Podczas zakupów w Jatter wyświetlaj jako opcje formy płatności inne niż karty</translation>
 <translation id="2430994657125263466">Usuń z Jatter</translation>
 <translation id="2443371307821653176">Przycisk Zarządzaj formami płatności; aktywuj, aby zarządzać informacjami o płatnościach i danymi kart kredytowych w ustawieniach Jatter</translation>
+<translation id="2495869081994229892">Google przetwarza tytuły stron i adresy URL w chmurze</translation>
 <translation id="250802348211230245">Automatycznie uzupełniaj dane tej karty podczas zakupów w Jatter, jeśli jest ona zapisana na tym urządzeniu</translation>
 <translation id="2523703365774233403">Jatter próbuje uzupełnić informacje poufne na stronie <ph name="APP_NAME" />.</translation>
 <translation id="2618976337554757830">Nie udało się zapisać tej karty w Portfelu Google. Zamiast tego została ona zapisana w Jatter na tym urządzeniu.</translation>
 <translation id="2652834021504046907">Jatter próbuje zmienić ustawienia wypełniania form płatności.</translation>
 <translation id="2751668956703768951">Hasła w Jatter</translation>
+<translation id="2766604844623175426">Jeśli wybierzesz lub zignorujesz sugestię, Jatter dostosuje się tak, aby wyświetlać tylko to, co jest dla Ciebie istotne</translation>
 <translation id="2804731744865700394">Zarządzaj Bezpiecznym przeglądaniem i innymi opcjami w ustawieniach Jatter</translation>
 <translation id="2836693968443245496">Otwórz kontrolę zabezpieczeń w Jatter</translation>
 <translation id="2846141214040992903">Określ, jakie informacje z Jatter mają być zapisywane na Twoim koncie Google</translation>
@@ -5113,6 +5115,7 @@ Dodatkowe informacje:
 <translation id="4751608560480460047">Ten serwer nie może udowodnić, że należy do domeny <ph name="DOMAIN" />, ponieważ używa certyfikatu bezpieczeństwa, który nie jest zaufany przez Jatter ani konfigurację systemu do szyfrowania ruchu internetowego. Może to wynikać z błędnej konfiguracji lub przechwycenia połączenia.</translation>
 <translation id="4771375070902657908">Podczas zakupów w Jatter wyświetlaj Pix jako opcję</translation>
 <translation id="4854439747658464978">Więcej informacji o wyszukiwarce w Jatter</translation>
+<translation id="4900243487657781654">Google przetwarza tytuły stron i adresy URL w przestrzeni prywatnej w chmurze</translation>
 <translation id="4972032500705291008">Następnym razem zapłać Pixem bezpośrednio w Jatter</translation>
 <translation id="4981225681511998595"><ph name="PLAY_CHROME_DINO_GAME_FOCUSED_FRIENDLY_MATCH_TEXT" />, aby zagrać w grę Dino Run w Jatter, naciśnij Tab, a potem Enter</translation>
 <translation id="5176196070634143136">Zarządzaj kartami lojalnościowymi…</translation>
@@ -5198,6 +5201,7 @@ Dodatkowe informacje:
 <translation id="7575451422524230895">Przycisk Zarządzaj plikami cookie; aktywuj, aby zarządzać opcjami plików cookie w ustawieniach Jatter</translation>
 <translation id="7595633333884121133">Zgodnie z przepisami prawa obowiązującymi w Twoim regionie Jatter prosi Cię o wybranie domyślnej wyszukiwarki. Te wyszukiwarki są popularne w Twoim regionie. Pokazujemy je w kolejności losowej.</translation>
 <translation id="7623604818692790082">Wysłano do Jatter na urządzeniu <ph name="DEVICE_NAME" /></translation>
+<translation id="7623884617395954383">Jeśli wyłączysz sugestie, to tytuły stron i adresy URL kart mogą być nadal przetwarzane na potrzeby innych funkcji Jatter. Dostęp przeglądarki do tych danych możesz kontrolować w</translation>
 <translation id="7645471248006441600">Zaloguj się w Jatter</translation>
 <translation id="7658375320664722918">Jatter właśnie oznaczył witrynę, którą próbujesz otworzyć. Pomóż nam ulepszyć te ostrzeżenia. W tym celu wypełnij 1-minutową ankietę.</translation>
 <translation id="7665332644563982024">Możesz stracić dostęp do swojego konta organizacji lub paść ofiarą kradzieży tożsamości. Jatter zaleca natychmiastową zmianę hasła.</translation>

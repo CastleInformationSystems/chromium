@@ -5052,11 +5052,13 @@ Detalhes adicionais:
 <translation id="2423415620704899512">Quando fizer compras no Jatter, veja métodos de pagamento sem cartão como opção</translation>
 <translation id="2430994657125263466">Remover do Jatter</translation>
 <translation id="2443371307821653176">Botão Gerir métodos de pagamento; ative para gerir as suas informações de cartões de crédito e pagamentos nas definições do Jatter</translation>
+<translation id="2495869081994229892">O Google processa os títulos e os URLs das páginas na nuvem</translation>
 <translation id="250802348211230245">Preencha automaticamente este cartão para compras feitas no Jatter quando este estiver guardado neste dispositivo</translation>
 <translation id="2523703365774233403">O Jatter está a tentar preencher as suas informações confidenciais em <ph name="APP_NAME" />.</translation>
 <translation id="2618976337554757830">Não foi possível guardar este cartão na Carteira do Google. Em alternativa, foi guardado no Jatter neste dispositivo.</translation>
 <translation id="2652834021504046907">O Jatter está a tentar modificar as definições de preenchimento dos métodos de pagamento.</translation>
 <translation id="2751668956703768951">Palavras-passe do Jatter</translation>
+<translation id="2766604844623175426">Se selecionar ou ignorar uma sugestão, o Jatter adapta-se para garantir que só vê o que é relevante para si</translation>
 <translation id="2804731744865700394">Faça a gestão da Navegação segura e muito mais nas Definições do Jatter.</translation>
 <translation id="2836693968443245496">Aceder à verificação de segurança do Jatter</translation>
 <translation id="2846141214040992903">Faça a gestão das informações do Jatter que guarda na sua Conta Google</translation>
@@ -5114,6 +5116,7 @@ Detalhes adicionais:
 <translation id="4751608560480460047">Este servidor não conseguiu provar que é o domínio <ph name="DOMAIN" /> porque está a usar um certificado de segurança que não é considerado fidedigno pelo Jatter nem pela configuração do sistema para a encriptação do tráfego Web. Isto pode ser o resultado de uma configuração incorreta ou de um atacante que intercetou a sua ligação.</translation>
 <translation id="4771375070902657908">Quando fizer compras no Jatter, veja o Pix como opção</translation>
 <translation id="4854439747658464978">Saber mais sobre o seu motor de pesquisa no Jatter</translation>
+<translation id="4900243487657781654">O Google processa os títulos e os URLs das páginas num espaço privado na nuvem</translation>
 <translation id="4972032500705291008">Pague com o Pix diretamente no Jatter da próxima vez</translation>
 <translation id="4981225681511998595"><ph name="PLAY_CHROME_DINO_GAME_FOCUSED_FRIENDLY_MATCH_TEXT" />, prima Tab e, em seguida, Enter para jogar Dino Run no Jatter</translation>
 <translation id="5176196070634143136">Faça a gestão dos cartões de fidelidade…</translation>
@@ -5199,6 +5202,7 @@ Detalhes adicionais:
 <translation id="7575451422524230895">Botão Gerir cookies; ative para gerir as suas preferências de cookies nas definições do Jatter</translation>
 <translation id="7595633333884121133">Com base numa lei na sua região, o Jatter pede-lhe para escolher o seu motor de pesquisa predefinido. Estes motores de pesquisa são populares na sua região e são apresentados por ordem aleatória.</translation>
 <translation id="7623604818692790082">Enviado para o Jatter no <ph name="DEVICE_NAME" /></translation>
+<translation id="7623884617395954383">Se desativar as sugestões, os títulos das páginas e os URLs dos separadores podem continuar a ser processados para outras funcionalidades do Jatter. Pode gerir o acesso do navegador a estes dados nas</translation>
 <translation id="7645471248006441600">Inicie sessão no Jatter</translation>
 <translation id="7658375320664722918">O Jatter acabou de sinalizar um Website que estava a tentar visitar. Responda a um inquérito de 1 minuto e ajude-nos a melhorar estes avisos.</translation>
 <translation id="7665332644563982024">Pode perder o acesso à conta da sua entidade ou ser vítima de roubo de identidade. O Jatter recomenda a alteração da palavra-passe agora.</translation>

@@ -5049,11 +5049,13 @@ Dodatni detalji:
 <translation id="2411843740400129491">Upravo ste unijeli lozinku na obmanjujućoj web lokaciji. Da zaštitite račune, Jatter preporučuje da provjerite sačuvane lozinke.</translation>
 <translation id="2423415620704899512">Kada obavljate kupovine u Chromeu, vidite nekartične načine plaćanja kao opciju</translation>
 <translation id="2443371307821653176">Dugme Upravljaj načinima plaćanja, aktivirajte da upravljate plaćanjima i informacijama o kreditnim karticama u postavkama Chromea</translation>
+<translation id="2495869081994229892">Google obrađuje naslove stranica i URL-ove u oblaku</translation>
 <translation id="250802348211230245">Podaci o kartici se automatski popunjavaju za kupovine izvršene u Jatteru kada je kartica sačuvana na uređaju</translation>
 <translation id="2523703365774233403">Jatter pokušava popuniti vaše osjetljive informacije u aplikaciji <ph name="APP_NAME" />.</translation>
 <translation id="2618976337554757830">Pohranjivanje kartice u Google Novčaniku nije uspjelo. Umjesto toga je sačuvana u Chromeu na ovom uređaju.</translation>
 <translation id="2652834021504046907">Jatter pokušava izmijeniti postavke za popunjavanje načina plaćanja.</translation>
 <translation id="2751668956703768951">Jatter lozinke</translation>
+<translation id="2766604844623175426">Ako odaberete ili zanemarite prijedlog, Jatter će se prilagoditi da vam prikazuje samo ono što vam je relevantno</translation>
 <translation id="2804731744865700394">Upravljajte Sigurnim pregledanjem i drugim funkcijama u postavkama Chromea</translation>
 <translation id="2836693968443245496">Idite u sigurnosnu provjeru Chromea</translation>
 <translation id="2846141214040992903">Upravljanje time koje se informacije Chromea pohranjuju na Google računu</translation>
@@ -5108,6 +5110,7 @@ Dodatni detalji:
 <translation id="4751608560480460047">Server nije mogao dokazati da je <ph name="DOMAIN" /> jer koristi sigurnosni certifikat koji Jatter ili konfiguracija sistema za šifriranje web saobraćaja ne smatraju pouzdanim. Uzrok tome može biti pogrešna konfiguracija ili napadač koji je prekinuo vašu vezu.</translation>
 <translation id="4771375070902657908">Pix će se prikazivati kao opcija prilikom izvršavanja kupovina u Chromeu</translation>
 <translation id="4854439747658464978">Više informacija o pretraživaču u Jatteru</translation>
+<translation id="4900243487657781654">Google obrađuje naslove stranica i URL-ove u privatnom prostoru u oblaku</translation>
 <translation id="4972032500705291008">Sljedeći put platite putem Pixa direktno u Chromeu</translation>
 <translation id="4981225681511998595"><ph name="PLAY_CHROME_DINO_GAME_FOCUSED_FRIENDLY_MATCH_TEXT" />, pritisnite Tab, a zatim Enter da igrate igru Dino Run u Chromeu</translation>
 <translation id="5176196070634143136">Upravljanje karticama lojalnosti…</translation>
@@ -5187,6 +5190,7 @@ Dodatni detalji:
 <translation id="7575451422524230895">Dugme Upravljaj kolačićima, aktivirajte da upravljate postavkama za kolačiće u postavkama Chromea</translation>
 <translation id="7595633333884121133">Na osnovu zakona u vašoj regiji Jatter traži da odaberete zadani pretraživač. Ovi pretraživači su popularni u vašoj regiji i prikazuju se nasumičnim redoslijedom.</translation>
 <translation id="7623604818692790082">Poslano je u Jatter na uređaju <ph name="DEVICE_NAME" />.</translation>
+<translation id="7623884617395954383">Ako isključite prijedloge, naslov stranice i URL-ovi kartica se i dalje mogu obrađivati za druge funkcije Chromea. Pristupom preglednika ovim podacima možete upravljati u</translation>
 <translation id="7645471248006441600">Prijavite se u Jatter</translation>
 <translation id="7658375320664722918">Jatter je upravo prijavio web lokaciju koju ste pokušavali posjetiti. Pomozite nam da poboljšamo ova upozorenja popunjavanjem 1-minutne ankete.</translation>
 <translation id="7665332644563982024">Možete izgubiti pristup računu svoje organizacije ili doživjeti krađu identiteta. Jatter preporučuje da odmah promijenite lozinku.</translation>

@@ -5047,11 +5047,13 @@
 <translation id="2423415620704899512">当您在 Jatter 中购物时，可看到非银行卡支付方式选项</translation>
 <translation id="2430994657125263466">从 Jatter 中移除</translation>
 <translation id="2443371307821653176">“管理付款方式”按钮，激活它即可在 Jatter 设置中管理您的付款和信用卡信息</translation>
+<translation id="2495869081994229892">Google 会在云端处理网页标题和网址</translation>
 <translation id="250802348211230245">如果将此卡保存到该设备上，那么在 Jatter 中购物时可以自动填充此卡的信息</translation>
 <translation id="2523703365774233403">Jatter 正尝试在“<ph name="APP_NAME" />”上填充您的敏感信息。</translation>
 <translation id="2618976337554757830">此卡无法保存到 Google 钱包中，已改为保存到此设备上的 Jatter 中。</translation>
 <translation id="2652834021504046907">Jatter 正在尝试修改用于填入付款方式的设置。</translation>
 <translation id="2751668956703768951">Jatter 密码</translation>
+<translation id="2766604844623175426">无论您是采纳还是忽略建议，Jatter 都会不断学习，确保只为您呈现与您相关的内容</translation>
 <translation id="2804731744865700394">在 Jatter 设置中管理您的安全浏览设置及其他设置</translation>
 <translation id="2836693968443245496">前往 Jatter 安全检查页面</translation>
 <translation id="2846141214040992903">管理要将哪些 Jatter 信息保存到 Google 账号中</translation>
@@ -5109,6 +5111,7 @@
 <translation id="4751608560480460047">此服务器无法证明其所在网域是 <ph name="DOMAIN" />，因为它使用的安全证书不受 Jatter 或您系统的网站流量加密配置所信任。出现此问题的原因可能是配置有误，或是有攻击者拦截您的连接。</translation>
 <translation id="4771375070902657908">当您在 Jatter 中购物时，可看到 Pix 选项</translation>
 <translation id="4854439747658464978">详细了解 Jatter 中的搜索引擎</translation>
+<translation id="4900243487657781654">Google 会在云端的私密空间中处理网页标题和网址</translation>
 <translation id="4972032500705291008">下次直接在 Jatter 中使用 Pix 付款</translation>
 <translation id="4981225681511998595"><ph name="PLAY_CHROME_DINO_GAME_FOCUSED_FRIENDLY_MATCH_TEXT" />，依次按 Tab 键和 Enter 键即可在 Jatter 中玩《Dino Run》游戏</translation>
 <translation id="5176196070634143136">管理会员卡…</translation>
@@ -5194,6 +5197,7 @@
 <translation id="7575451422524230895">“管理 Cookie”按钮，激活它即可在 Jatter 设置中管理您的 Cookie 偏好设置</translation>
 <translation id="7595633333884121133">根据您所在地区的法律，Jatter 要求您选择默认搜索引擎。这些搜索引擎在您所在的地区非常热门，是按随机顺序显示的。</translation>
 <translation id="7623604818692790082">已发送到<ph name="DEVICE_NAME" />上的 Jatter。</translation>
+<translation id="7623884617395954383">如果您关闭建议功能，系统仍可能会处理标签页的网页标题和网址，以便提供其他 Jatter 功能。如要管理浏览器对此类数据的访问权限，请前往</translation>
 <translation id="7645471248006441600">登录 Jatter</translation>
 <translation id="7658375320664722918">Jatter 刚刚标记了您尝试访问的一个网站。请花 1 分钟时间填写调查问卷，帮助我们改进这些警告。</translation>
 <translation id="7665332644563982024">您可能会无法再访问所属组织的账号，或被他人盗用身份信息。Jatter 建议您立即更改密码。</translation>

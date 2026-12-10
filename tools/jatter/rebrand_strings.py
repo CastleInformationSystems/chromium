@@ -53,9 +53,11 @@ Commands (run from anywhere in the checkout; paths are relative to src/):
                     managing in M159 such a translation is kept as upstream
                     wrote it instead. In files that keep "Chrome" in a
                     translated name (TRANSLATED_NAMES), a translation must
-                    also replace as many words as the English did. Run it
-                    after `merge` and after editing messages; it rewrites the
-                    block each time.
+                    also replace as many words as the English did. A
+                    disclosure curated to say "Google" where upstream says
+                    "Chrome" gets its translations the same way
+                    (CHROME_TO_GOOGLE). Run it after `merge` and after
+                    editing messages; it rewrites the block each time.
 
 See docs/jatter/chromium-159-merge-plan.md (Phase 1 and Phase 2).
 """
@@ -103,6 +105,10 @@ CHROME_KEEP_GEMINI_RE = (r'(?<!Gemini in )(?<!Gemini on )'
                          r'(?<!Gemini Enterprise in )\bChrome\b(?! auto browse\b)')
 CHROME_WORD_KEEP_GEMINI = [(re.compile(r'Google\s+Chrome\b'), 'Jatter'),
                            (re.compile(CHROME_KEEP_GEMINI_RE), 'Jatter')]
+# Not a source rule: `rekey` uses it for a disclosure curated to name Google
+# where upstream says "Chrome" for processing on Google's servers ("Google
+# processes page titles and URLs in the cloud", D8 section 2).
+CHROME_TO_GOOGLE = [(re.compile(r'\bChrome\b'), 'Google')]
 IOS_GOOGLE = [('Google Password Manager', 'Password Manager'),
               ('Google services', 'Services')]
 WEB_STORE = [('Chrome Web Store', 'Web Store')]
@@ -301,6 +307,12 @@ MANAGED_SINCE_M159 = [
     # Sharing tabs with Google Search AI Mode (contextual tasks, off in Jatter):
     # "Jatter will share relevant tabs in this window…", "…to Google" stays.
     ('components/smart_tab_sharing.grdp', SOURCE, SCRUB_CHROME, FLAG_CHROME),
+    # Suggestions for Gemini in Chrome (off in Jatter, D6): "…Jatter will adapt
+    # to make sure you only see what's relevant to you". Curated: the two
+    # disclosures say "Google processes page titles and URLs in the cloud",
+    # since Google's servers do (D8 section 2).
+    ('components/contextual_cueing_strings.grdp', SOURCE, SCRUB_CHROME,
+     FLAG_CHROME),
 ]
 FAMILIES += MANAGED_SINCE_M159
 KEEP_UPSTREAM_TRANSLATION = frozenset(
@@ -764,6 +776,7 @@ REKEY_RULES = [
     IOS_GOOGLE + CHROMIUM + CHROME_WORD,
     CHROMIUM + CHROME_WORD_KEEP_NAMES,
     CHROME_WORD_KEEP_GEMINI,
+    CHROME_TO_GOOGLE,
 ]
 
 # No \b after Jatter: inflected forms such as Estonian "Google Jatteris".

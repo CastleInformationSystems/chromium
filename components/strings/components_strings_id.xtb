@@ -5048,11 +5048,13 @@ Untuk menyembunyikan opsi bayar nanti, buka <ph name="BEGIN_LINK" />setelan pemb
 <translation id="2423415620704899512">Saat Anda melakukan pembelian di Jatter, lihat metode pembayaran non-kartu sebagai opsi</translation>
 <translation id="2430994657125263466">Hapus dari Jatter</translation>
 <translation id="2443371307821653176">Tombol Kelola metode pembayaran, aktifkan untuk mengelola info pembayaran dan kartu kredit di setelan Jatter</translation>
+<translation id="2495869081994229892">Google memproses judul halaman dan URL di cloud</translation>
 <translation id="250802348211230245">Isi otomatis kartu ini untuk pembelian yang dilakukan di Jatter saat kartu tersebut disimpan di perangkat ini</translation>
 <translation id="2523703365774233403">Jatter mencoba mengisikan info sensitif Anda di <ph name="APP_NAME" />.</translation>
 <translation id="2618976337554757830">Kartu ini tidak dapat disimpan di Google Wallet. Namun, kartu akan disimpan ke Jatter di perangkat ini.</translation>
 <translation id="2652834021504046907">Jatter mencoba mengubah setelan pengisian metode pembayaran.</translation>
 <translation id="2751668956703768951">Sandi Jatter</translation>
+<translation id="2766604844623175426">Jika Anda memilih atau mengabaikan saran, Jatter akan menyesuaikan agar hanya menampilkan hal yang relevan kepada Anda</translation>
 <translation id="2804731744865700394">Kelola Safe Browsing dan lainnya di setelan Jatter</translation>
 <translation id="2836693968443245496">Buka pemeriksaan keamanan Jatter</translation>
 <translation id="2846141214040992903">Kelola info Jatter yang Anda simpan di Akun Google Anda</translation>
@@ -5110,6 +5112,7 @@ Untuk menyembunyikan opsi bayar nanti, buka <ph name="BEGIN_LINK" />setelan pemb
 <translation id="4751608560480460047">Server ini tidak dapat membuktikan bahwa ini adalah <ph name="DOMAIN" /> karena menggunakan sertifikat keamanan yang tidak dipercaya oleh Jatter atau konfigurasi sistem Anda untuk enkripsi traffic web. Hal ini mungkin disebabkan oleh kesalahan konfigurasi, atau ada penyerang yang menyadap koneksi Anda.</translation>
 <translation id="4771375070902657908">Saat Anda melakukan pembelian di Jatter, lihat Pix sebagai opsi</translation>
 <translation id="4854439747658464978">Pelajari lebih lanjut mesin telusur di Jatter</translation>
+<translation id="4900243487657781654">Google memproses judul halaman dan URL di ruang privasi di cloud</translation>
 <translation id="4972032500705291008">Bayar dengan Pix langsung di Jatter lain kali</translation>
 <translation id="4981225681511998595"><ph name="PLAY_CHROME_DINO_GAME_FOCUSED_FRIENDLY_MATCH_TEXT" />, Tekan tab lalu Enter untuk memainkan game Dino Run di Jatter</translation>
 <translation id="5176196070634143136">Kelola kartu loyalitas...</translation>
@@ -5195,6 +5198,7 @@ Untuk menyembunyikan opsi bayar nanti, buka <ph name="BEGIN_LINK" />setelan pemb
 <translation id="7575451422524230895">Tombol Kelola cookie, aktifkan untuk mengelola preferensi cookie Anda di setelan Jatter</translation>
 <translation id="7595633333884121133">Berdasarkan hukum di wilayah Anda, Jatter meminta Anda memilih mesin telusur default. Mesin telusur ini populer di wilayah Anda dan ditampilkan dalam urutan acak.</translation>
 <translation id="7623604818692790082">Dikirim ke Jatter di <ph name="DEVICE_NAME" /> Anda</translation>
+<translation id="7623884617395954383">Jika Anda menonaktifkan saran, judul halaman dan URL tab Anda mungkin masih diproses untuk fitur Jatter lainnya. Anda dapat mengelola akses browser ke data ini di</translation>
 <translation id="7645471248006441600">Login ke Jatter</translation>
 <translation id="7658375320664722918">Jatter baru saja menandai situs yang Anda coba buka. Bantu kami meningkatkan kualitas peringatan ini dengan mengikuti survei 1 menit.</translation>
 <translation id="7665332644563982024">Anda dapat kehilangan akses ke akun organisasi atau mengalami pencurian identitas. Jatter menyarankan Anda untuk mengubah sandi sekarang.</translation>

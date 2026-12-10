@@ -5051,11 +5051,13 @@ Bykomende besonderhede:
 <translation id="2423415620704899512">Sien niekaartbetaalmetodes as ’n opsie wanneer jy aankope in Jatter doen</translation>
 <translation id="2430994657125263466">Verwyder van Jatter af</translation>
 <translation id="2443371307821653176">Knoppie om betaalmetodes te bestuur; aktiveer om jou betaal- en kredietkaartinligting in Jatter-instellings te bestuur</translation>
+<translation id="2495869081994229892">Google verwerk bladsytitels en URL’e in die wolk</translation>
 <translation id="250802348211230245">Outovul hierdie kaart vir aankope wat in Jatter gemaak word wanneer dit op hierdie toestel gestoor is</translation>
 <translation id="2523703365774233403">Jatter probeer tans om jou sensitiewe inligting op <ph name="APP_NAME" /> in te vul.</translation>
 <translation id="2618976337554757830">Hierdie kaart kon nie in Google Wallet gestoor word nie. Dit word in plaas daarvan in Jatter op hierdie toestel gestoor.</translation>
 <translation id="2652834021504046907">Jatter probeer tans instellings vir die invul van betaalmetodes wysig.</translation>
 <translation id="2751668956703768951">Jatter-wagwoorde</translation>
+<translation id="2766604844623175426">As jy ’n voorstel kies of ignoreer, sal Jatter aanpas om seker te maak dat jy net sien wat vir jou relevant is</translation>
 <translation id="2804731744865700394">Bestuur jou Veiligblaai en meer in Jatter-instellings</translation>
 <translation id="2836693968443245496">Gaan na Jatter-veiligheidskontrole</translation>
 <translation id="2846141214040992903">Bestuur watter Jatter-inligting jy in jou Google-rekening stoor</translation>
@@ -5113,6 +5115,7 @@ Bykomende besonderhede:
 <translation id="4751608560480460047">Hierdie bediener kon nie bewys dat dit <ph name="DOMAIN" /> is nie omdat dit ’n sekuriteitsertifikaat gebruik wat nie deur Jatter of jou stelselopstelling vir webverkeerenkripsie vertrou word nie. Dit is dalk veroorsaak deur 'n wanopstelling of 'n aanvaller wat jou verbinding onderskep het.</translation>
 <translation id="4771375070902657908">Beskou Pix as ’n opsie wanneer jy aankope in Jatter doen</translation>
 <translation id="4854439747658464978">Kom meer te wete oor jou soekenjin in Jatter</translation>
+<translation id="4900243487657781654">Google verwerk bladsytitels en URL’e in ’n privaat ruimte in die wolk</translation>
 <translation id="4972032500705291008">Betaal volgende keer met Pix direk in Jatter</translation>
 <translation id="4981225681511998595"><ph name="PLAY_CHROME_DINO_GAME_FOCUSED_FRIENDLY_MATCH_TEXT" />, druk Tab en dan Enter om Dino Run-speletjie in Jatter te speel</translation>
 <translation id="5176196070634143136">Bestuur lojaliteitskaarte …</translation>
@@ -5198,6 +5201,7 @@ Bykomende besonderhede:
 <translation id="7575451422524230895">Knoppie om webkoekies te bestuur; aktiveer om jou webkoekievoorkeure in Jatter-instellings te bestuur</translation>
 <translation id="7595633333884121133">Op grond van ’n wet in jou streek, vra Jatter jou om jou versteksoekenjin te kies. Hierdie soekenjins is gewild in jou streek en word in lukrake volgorde gewys.</translation>
 <translation id="7623604818692790082">Gestuur na Jatter op jou <ph name="DEVICE_NAME" /></translation>
+<translation id="7623884617395954383">As jy voorstelle afskakel, kan die bladsytitel en URL’e van jou oortjies steeds vir ander Jatter-kenmerke verwerk word. Jy kan blaaier se toegang tot hierdie data bestuur in jou</translation>
 <translation id="7645471248006441600">Meld aan by Jatter</translation>
 <translation id="7658375320664722918">Jatter het sopas ’n webwerf wat jy probeer besoek het, gevlag. Help ons om hierdie waarskuwings te verbeter deur ’n opname van 1 minuut te voltooi.</translation>
 <translation id="7665332644563982024">Jy kan toegang tot jou organisasie se rekening verloor of identiteitdiefstal ervaar. Jatter beveel aan dat jy jou wagwoord nou verander.</translation>

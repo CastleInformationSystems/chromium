@@ -5049,11 +5049,13 @@ Dodatne podrobnosti:
 <translation id="2411843740400129491">Pravkar ste vnesli geslo na zavajajočem spletnem mestu. Jatter zaradi zaščite računov priporoča, da preverite shranjena gesla.</translation>
 <translation id="2423415620704899512">Pri nakupih v Chromu naj bodo kot možnost prikazana plačilna sredstva, ki niso kartice</translation>
 <translation id="2443371307821653176">Gumb za upravljanje plačilnih sredstev, aktivirajte, če želite upravljati plačila in podatke o kreditnih karticah v Chromovih nastavitvah</translation>
+<translation id="2495869081994229892">Google obdeluje naslove strani in URL-je v oblaku</translation>
 <translation id="250802348211230245">Samodejno izpolnjevanje te kartice za nakupe v Jatteru, ko je shranjena v tej napravi</translation>
 <translation id="2523703365774233403">Jatter poskuša izpolniti vaše občutljive podatke v aplikaciji <ph name="APP_NAME" />.</translation>
 <translation id="2618976337554757830">Te kartice ni bilo mogoče shraniti v Google Denarnici. Namesto tega je shranjena v Chromu v tej napravi.</translation>
 <translation id="2652834021504046907">Jatter poskuša spremeniti nastavitve za izpolnjevanje podatkov o plačilnih sredstvih.</translation>
 <translation id="2751668956703768951">Gesla za Jatter</translation>
+<translation id="2766604844623175426">Če izberete ali prezrete predlog, se bo Jatter prilagodil, da boste videli samo tisto, kar je za vas ustrezno</translation>
 <translation id="2804731744865700394">Upravljajte Varno brskanje in drugo v Chromovih nastavitvah.</translation>
 <translation id="2836693968443245496">Odprite varnostno preverjanje v Chromu</translation>
 <translation id="2846141214040992903">Upravljajte, katere podatke v Chromu shranjujete v računu Google</translation>
@@ -5108,6 +5110,7 @@ Dodatne podrobnosti:
 <translation id="4751608560480460047">Strežniku ni uspelo dokazati, da je <ph name="DOMAIN" />, ker uporablja varnostno potrdilo, ki mu Jatter ali konfiguracija sistema za šifriranje spletnega prometa ne zaupa. Razlog za to je lahko napačna konfiguracija ali napadalčevo prestrezanje povezave.</translation>
 <translation id="4771375070902657908">Pri nakupih v Chromu naj bo kot možnost prikazana storitev Pix</translation>
 <translation id="4854439747658464978">Preberite več o iskalniku v Jatteru</translation>
+<translation id="4900243487657781654">Google obdeluje naslove strani in URL-je v zasebnem prostoru v oblaku</translation>
 <translation id="4972032500705291008">Naslednjič plačujte s storitvijo Pix neposredno v Chromu</translation>
 <translation id="4981225681511998595"><ph name="PLAY_CHROME_DINO_GAME_FOCUSED_FRIENDLY_MATCH_TEXT" />, pritisnite tabulatorko, nato Enter, če želite igrati igro Dino Run v Chromu.</translation>
 <translation id="5176196070634143136">Upravljanje kartic zvestobe …</translation>
@@ -5186,6 +5189,7 @@ Dodatne podrobnosti:
 <translation id="7575451422524230895">Gumb za upravljanje piškotkov, aktivirajte, če želite upravljati nastavitve piškotkov v Chromovih nastavitvah</translation>
 <translation id="7595633333884121133">Jatter na podlagi zakonodaje na vašem območju zahteva, da izberete privzeti iskalnik. Ti iskalniki so priljubljeni na vašem območju in so prikazani v naključnem vrstnem redu.</translation>
 <translation id="7623604818692790082">Poslano v Jatter v napravi <ph name="DEVICE_NAME" /></translation>
+<translation id="7623884617395954383">Če izklopite predloge, se naslov strani in URL-ji zavihkov morda še vedno obdelujejo za druge funkcije Chroma. Dostop brskalnika do teh podatkov lahko upravljate v</translation>
 <translation id="7645471248006441600">Prijava v Jatter</translation>
 <translation id="7658375320664722918">Jatter je pravkar izdal opozorilo za spletno mesto, ki ste ga poskušali obiskati. Izpolnite enominutno anketo in nam pomagajte izboljšati ta opozorila.</translation>
 <translation id="7665332644563982024">Izgubite lahko dostop do računa za organizacijo ali postanete žrtev kraje identitete. Jatter priporoča, da spremenite geslo.</translation>

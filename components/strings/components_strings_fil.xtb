@@ -5052,11 +5052,13 @@ Mga karagdagang detalye:
 <translation id="2423415620704899512">Kapag bumili ka sa Jatter, tingnan ang mga non-card na paraan ng pagbabayad bilang opsyon</translation>
 <translation id="2430994657125263466">Alisin sa Jatter</translation>
 <translation id="2443371307821653176">Button na Pamahalaan ang mga paraan ng pagbabayad, i-activate para mapamahalaan ang iyong mga pagbabayad at impormasyon ng credit card mo sa mga setting ng Jatter</translation>
+<translation id="2495869081994229892">Pinoproseso ng Google ang mga pamagat ng page at URL sa cloud</translation>
 <translation id="250802348211230245">I-autofill ang card na ito para sa mga pagbiling ginawa sa Jatter kapag na-save ito sa device na ito</translation>
 <translation id="2523703365774233403">Sinusubukan ng Jatter na ilagay ang iyong sensitibong impormasyon sa <ph name="APP_NAME" />.</translation>
 <translation id="2618976337554757830">Hindi ma-save ang card na ito sa Google Wallet. Na-save lang ito sa Jatter sa device na ito.</translation>
 <translation id="2652834021504046907">Sinusubukan ng Jatter na baguhin ang mga setting para sa paglalagay ng mga paraan ng pagbabayad.</translation>
 <translation id="2751668956703768951">Mga Password sa Jatter</translation>
+<translation id="2766604844623175426">Kung pipiliin o babalewalain mo ang isang suhestyon, aangkop ang Jatter para matiyak na ang makikita mo lang ay ang nauugnay sa iyo</translation>
 <translation id="2804731744865700394">Pamahalaan ang iyong Ligtas na Pag-browse at higit pa sa mga setting ng Jatter</translation>
 <translation id="2836693968443245496">Pumunta sa pag-check sa kaligtasan ng Jatter</translation>
 <translation id="2846141214040992903">Pamahalaan kung anong impormasyon sa Jatter ang ise-save mo sa iyong Google Account</translation>
@@ -5114,6 +5116,7 @@ Mga karagdagang detalye:
 <translation id="4751608560480460047">Hindi mapatunayan ng server na ito na <ph name="DOMAIN" /> ito dahil gumagamit ito ng certificate na panseguridad na hindi pinagkakatiwalaan ng Jatter o ng iyong configuration ng system para sa pag-encrypt ng trapiko sa web. Posibleng sanhi ito ng maling pag-configure, o ng pag-intercept ng isang attacker sa koneksyon mo.</translation>
 <translation id="4771375070902657908">Kapag bumili ka sa Jatter, tingnan ang Pix bilang opsyon</translation>
 <translation id="4854439747658464978">Matuto pa tungkol sa iyong search engine sa Jatter</translation>
+<translation id="4900243487657781654">Pinoproseso ng Google ang mga pamagat ng page at URL sa pribadong space sa cloud</translation>
 <translation id="4972032500705291008">Magbayad gamit ang Pix nang direkta sa Jatter sa susunod</translation>
 <translation id="4981225681511998595"><ph name="PLAY_CHROME_DINO_GAME_FOCUSED_FRIENDLY_MATCH_TEXT" />, Pindutin ang tab at pagkatapos ay ang Enter para laruin ang Dino Run sa Jatter</translation>
 <translation id="5176196070634143136">Pamahalaan ang mga loyalty card...</translation>
@@ -5199,6 +5202,7 @@ Mga karagdagang detalye:
 <translation id="7575451422524230895">Button na Pamahalaan ang cookies, i-activate para mapamahalaan ang iyong mga preference sa cookie sa mga setting ng Jatter</translation>
 <translation id="7595633333884121133">Batay sa isang batas sa rehiyon mo, hinihiling sa iyo ng Jatter na piliin ang default mong search engine. Sikat ang mga search engine na ito sa iyong rehiyon at ipapakita ang mga ito sa random na pagkakasunod-sunod.</translation>
 <translation id="7623604818692790082">Ipinadala sa Jatter sa iyong <ph name="DEVICE_NAME" /></translation>
+<translation id="7623884617395954383">Kung io-off mo ang mga suhestyon, posibleng iproseso pa rin ang pamagat ng page at mga URL ng iyong mga tab para sa iba pang feature ng Jatter. Puwede mong pamahalaan ang access ng browser sa data na ito sa iyong</translation>
 <translation id="7645471248006441600">Mag-sign in sa Jatter</translation>
 <translation id="7658375320664722918">Na-flag lang ng Jatter ang isang website na sinusubukan mong bisitahin. Tulungan kaming pahusayin ang mga babalang ito sa pamamagitan ng pagsagot sa 1 minutong survey.</translation>
 <translation id="7665332644563982024">Maaari kang mawalan ng access sa account ng iyong organisasyon o manakawan ng pagkakakilanlan. Inirerekomenda ng Jatter na palitan ang iyong password ngayon.</translation>

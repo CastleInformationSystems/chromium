@@ -5048,11 +5048,13 @@
 <translation id="2423415620704899512">在 Jatter 中進行購買交易時可選擇非卡片付款方式</translation>
 <translation id="2430994657125263466">從 Jatter 中移除</translation>
 <translation id="2443371307821653176">「管理付款方式」按鈕，啟動後即可在 Jatter 設定中管理付款和信用卡資訊</translation>
+<translation id="2495869081994229892">Google 會在雲端處理網頁標題和網址</translation>
 <translation id="250802348211230245">只要將這張卡片儲存到這部裝置，在 Jatter 中購物時就能自動填入卡片資訊</translation>
 <translation id="2523703365774233403">Jatter 瀏覽器正在「<ph name="APP_NAME" />」中填入敏感資訊。</translation>
 <translation id="2618976337554757830">無法將這張卡片儲存到 Google 錢包，因此改存到這部裝置的 Jatter。</translation>
 <translation id="2652834021504046907">Jatter 正嘗試修改填入付款方式的設定。</translation>
 <translation id="2751668956703768951">Jatter 密碼</translation>
+<translation id="2766604844623175426">無論你選取或忽略建議，Jatter 都會調整內容，確保你只看到相關資訊</translation>
 <translation id="2804731744865700394">在 Jatter 設定中管理安全瀏覽等功能</translation>
 <translation id="2836693968443245496">前往 Jatter 安全檢查頁面</translation>
 <translation id="2846141214040992903">管理要儲存到 Google 帳戶的 Jatter 資訊</translation>
@@ -5110,6 +5112,7 @@
 <translation id="4751608560480460047">這個伺服器的安全憑證未取得 Jatter 或系統網路流量加密設定的信任，因此無法證明其屬於「<ph name="DOMAIN" />」網域。這可能是因為設定錯誤，或是有攻擊者攔截連線。</translation>
 <translation id="4771375070902657908">在 Jatter 中進行購買交易時可選擇「Pix」</translation>
 <translation id="4854439747658464978">進一步瞭解你在 Jatter 中的搜尋引擎</translation>
+<translation id="4900243487657781654">Google 會在雲端私人空間處理網頁標題和網址</translation>
 <translation id="4972032500705291008">下次直接在 Jatter 中透過 Pix 付款</translation>
 <translation id="4981225681511998595"><ph name="PLAY_CHROME_DINO_GAME_FOCUSED_FRIENDLY_MATCH_TEXT" />；按下 Tab 鍵再按下 Enter 鍵即可暢玩 Jatter 恐龍遊戲</translation>
 <translation id="5176196070634143136">管理會員卡...</translation>
@@ -5195,6 +5198,7 @@
 <translation id="7575451422524230895">「管理 Cookie」按鈕，啟動後即可在 Jatter 設定中管理 Cookie 偏好設定</translation>
 <translation id="7595633333884121133">根據你所在地區的法律，Jatter 會要求你選擇預設搜尋引擎。這些是你所在地區的熱門搜尋引擎，顯示方式為隨機排列。</translation>
 <translation id="7623604818692790082">已傳送到「<ph name="DEVICE_NAME" />」上的 Jatter</translation>
+<translation id="7623884617395954383">即使關閉建議功能，系統仍可能會處理分頁的標題和網址，以支援其他 Jatter 功能。如要管理瀏覽器存取這項資料的權限，可以前往</translation>
 <translation id="7645471248006441600">登入 Jatter</translation>
 <translation id="7658375320664722918">Jatter 剛剛標記了你嘗試造訪的網站。請花 1 分鐘填寫問卷調查，協助我們改善這類警告訊息。</translation>
 <translation id="7665332644563982024">你可能會失去貴機構帳戶的存取權，或身分遭到冒用。Jatter 建議你立即變更密碼。</translation>

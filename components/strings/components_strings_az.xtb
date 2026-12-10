@@ -5047,11 +5047,13 @@ Sonra ödəmə seçimlərini gizlətmək üçün <ph name="BEGIN_LINK" />ödəni
 <translation id="2423415620704899512">Jatter-da alış-veriş edərkən seçim olaraq kartsız ödəniş metodlarına baxın</translation>
 <translation id="2430994657125263466">Jatter'dan silin</translation>
 <translation id="2443371307821653176">"Ödəniş metodlarını idarə edin" düyməsi, aktivləşdirərək Jatter ayarlarında ödəniş və kredit kartı məlumatlarını idarə edin</translation>
+<translation id="2495869081994229892">Google səhifə başlıqlarını və URL-ləri buludda emal edir</translation>
 <translation id="250802348211230245">Bu cihazda yadda saxlanıldıqda Jatter-da edilən satınalmalar üçün bu kartı avtomatik doldurun</translation>
 <translation id="2523703365774233403">Jatter <ph name="APP_NAME" /> tətbiqində həssas məlumatlarınızı doldurmağa çalışır.</translation>
 <translation id="2618976337554757830">Kartı Google Pulqabıda yadda saxlamaq olmadı. Bu cihazda Jatter-da yadda saxlanılıb.</translation>
 <translation id="2652834021504046907">Jatter ödəniş metodlarını doldurmaq üçün ayarlara dəyişiklik etməyə çalışır.</translation>
 <translation id="2751668956703768951">Jatter Parolları</translation>
+<translation id="2766604844623175426">Təklifi seçsəniz və ya nəzərə almasanız, Jatter yalnız sizə uyğun olanları göstərmək üçün uyğunlaşacaq</translation>
 <translation id="2804731744865700394">Jatter ayarlarında Təhlükəsiz Baxış və daha çoxunu idarə edin</translation>
 <translation id="2836693968443245496">Jatter təhlükəsizlik yoxlanışına keçin</translation>
 <translation id="2846141214040992903">Google Hesabında yadda saxladığınız Jatter məlumatlarını idarə edin</translation>
@@ -5109,6 +5111,7 @@ Sonra ödəmə seçimlərini gizlətmək üçün <ph name="BEGIN_LINK" />ödəni
 <translation id="4751608560480460047">Bu server onun <ph name="DOMAIN" /> domeni olduğunu sübut edə bilmədi, çünki o, Jatter və ya veb-trafikin şifrələnməsi üçün sistem konfiqurasiyanız tərəfindən etibar edilməyən təhlükəsizlik sertifikatından istifadə edir. Buna yanlış konfiqurasiya və ya hücumçu tərəfindən bağlantının ələ keçirilməsi səbəb ola bilər.</translation>
 <translation id="4771375070902657908">Jatter-da alış-veriş etdiyiniz zaman Pix-i seçim kimi görün</translation>
 <translation id="4854439747658464978">Jatter-da axtarış mexanizmi haqqında ətraflı</translation>
+<translation id="4900243487657781654">Google səhifə başlıqlarını və URL-ləri buludda şəxsi sahədə emal edir</translation>
 <translation id="4972032500705291008">Növbəti dəfə Pix ilə birbaşa Jatter-da ödəyin</translation>
 <translation id="4981225681511998595"><ph name="PLAY_CHROME_DINO_GAME_FOCUSED_FRIENDLY_MATCH_TEXT" />, Tab düyməsi, sonra Enter düyməsinə basaraq Jatter'da Dinozavr Qaçış oyununu oynayın</translation>
 <translation id="5176196070634143136">Loyallıq kartlarını idarə edin...</translation>
@@ -5194,6 +5197,7 @@ Sonra ödəmə seçimlərini gizlətmək üçün <ph name="BEGIN_LINK" />ödəni
 <translation id="7575451422524230895">"Kukiləri idarə edin" düyməsi, aktivləşdirərək Jatter ayarlarında kuki tərcihlərini idarə edin</translation>
 <translation id="7595633333884121133">Regiondakı qanuna əsasən, Jatter defolt axtarış mexanizmi seçməyinizi istəyir. Bu axtarış mexanizmləri regionda populyardır və təsadüfi sıra ilə göstərilir.</translation>
 <translation id="7623604818692790082"><ph name="DEVICE_NAME" /> cihazındakı Jatter-a göndərildi</translation>
+<translation id="7623884617395954383">Təklifləri deaktiv etsəniz də, tablarınızın səhifə başlığı və URL-ləri hələ də digər Jatter funksiyaları üçün emal oluna bilər. Brauzerin bu dataya girişini burada idarə edə bilərsiniz:</translation>
 <translation id="7645471248006441600">Jatter-a daxil olun</translation>
 <translation id="7658375320664722918">Jatter indicə daxil olmağa çalışdığınız veb-saytı işarələdi. 1 dəqiqəlik sorğuda iştirak edərək bu xəbərdarlıqları təkmilləşdirməyimizə kömək edin.</translation>
 <translation id="7665332644563982024">Təşkilat hesabına girişi itirə və ya kimlik oğurluğu ilə üzləşə bilərsiniz. Jatter parollarınızı indi dəyişməyi məsləhət görür.</translation>

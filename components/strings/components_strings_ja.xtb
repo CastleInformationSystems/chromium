@@ -5052,11 +5052,13 @@
 <translation id="2423415620704899512">Jatter での購入手続きの際、オプションとしてカード以外のお支払い方法が表示されます</translation>
 <translation id="2430994657125263466">Jatter から削除</translation>
 <translation id="2443371307821653176">[お支払い方法を管理] ボタンです。実行すると、Jatter の設定でお支払いとクレジット カードの情報を管理できます</translation>
+<translation id="2495869081994229892">Google はクラウドでページのタイトルと URL を処理します</translation>
 <translation id="250802348211230245">このカードをこのデバイスに保存すると、Jatter で購入する際に自動入力されます</translation>
 <translation id="2523703365774233403">Jatter が <ph name="APP_NAME" /> に機密情報を入力しようとしています。</translation>
 <translation id="2618976337554757830">このカードを Google ウォレットに保存できませんでした。代わりにこのデバイスの Jatter に保存されました。</translation>
 <translation id="2652834021504046907">Jatter がお支払い方法の入力の設定を変更しようとしています。</translation>
 <translation id="2751668956703768951">Jatter パスワード</translation>
+<translation id="2766604844623175426">提案を選択または無視すると、Jatter でユーザーと関連性の高い情報のみが表示されるように調整します</translation>
 <translation id="2804731744865700394">Jatter の設定でセーフ ブラウジングなどを管理します</translation>
 <translation id="2836693968443245496">Jatter の安全チェックに移動</translation>
 <translation id="2846141214040992903">Google アカウントに保存する Jatter の情報を管理します</translation>
@@ -5114,6 +5116,7 @@
 <translation id="4751608560480460047">このサーバーは、Jatter またはウェブ トラフィック暗号化のシステム構成で信頼されていないセキュリティ証明書を使用しているため、<ph name="DOMAIN" /> であることを証明できませんでした。原因として、設定が不適切であるか、悪意のあるユーザーが接続を妨害していることが考えられます。</translation>
 <translation id="4771375070902657908">Jatter で購入手続きのオプションとして Pix が表示されます</translation>
 <translation id="4854439747658464978">Jatter で使用する検索エンジンについての詳細</translation>
+<translation id="4900243487657781654">Google は、クラウドのプライベート スペースでページのタイトルと URL を処理します</translation>
 <translation id="4972032500705291008">次回以降 Jatter から直接 Pix でお支払い</translation>
 <translation id="4981225681511998595"><ph name="PLAY_CHROME_DINO_GAME_FOCUSED_FRIENDLY_MATCH_TEXT" /> です。Tab、Enter キーの順に押すと、Jatter で Dino Run ゲームをプレイできます</translation>
 <translation id="5176196070634143136">ポイントカードを管理...</translation>
@@ -5197,6 +5200,7 @@
 <translation id="7575451422524230895">[Cookie を管理] ボタンです。実行すると、Jatter の設定で Cookie の設定を管理できます</translation>
 <translation id="7595633333884121133">お住まいの地域の法律に基づき、Jatter ではデフォルトの検索エンジンの選択を求めるメッセージが表示されます。これらの検索エンジンはお住まいの地域で一般的に使用されているもので、順不同です。</translation>
 <translation id="7623604818692790082"><ph name="DEVICE_NAME" /> の Jatter に送信しました</translation>
+<translation id="7623884617395954383">提案をオフにしても、タブで開いているページのタイトルと URL は他の Jatter 機能で使用するため処理されることがあります。このデータへのブラウザ アクセスは、同期設定で管理できます</translation>
 <translation id="7645471248006441600">Jatter にログイン</translation>
 <translation id="7658375320664722918">Jatter で、アクセスしようとしたウェブサイトが危険と判断されました。これらの警告を改善するため、1 分間のアンケートにご協力ください。</translation>
 <translation id="7665332644563982024">組織のアカウントにアクセスできなくなったり、個人情報が盗まれたりする可能性があります。今すぐパスワードを変更することをおすすめします。</translation>

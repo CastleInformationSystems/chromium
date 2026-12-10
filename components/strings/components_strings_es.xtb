@@ -5052,11 +5052,13 @@ Más información:
 <translation id="2423415620704899512">Cuando hagas compras en Jatter, verás métodos de pago sin tarjeta como opción</translation>
 <translation id="2430994657125263466">Eliminar de Jatter</translation>
 <translation id="2443371307821653176">Botón Gestionar métodos de pago: actívalo para gestionar tus pagos y la información de tu tarjeta de crédito en la configuración de Jatter</translation>
+<translation id="2495869081994229892">Google procesa los títulos de las páginas y las URLs en la nube</translation>
 <translation id="250802348211230245">Autocompletar esta tarjeta en las compras que hagas en Jatter cuando se guarde en este dispositivo</translation>
 <translation id="2523703365774233403">Jatter está intentando rellenar tu información sensible en <ph name="APP_NAME" />.</translation>
 <translation id="2618976337554757830">No se ha podido guardar esta tarjeta en Google Wallet. Se ha guardado en Jatter en este dispositivo.</translation>
 <translation id="2652834021504046907">Jatter está intentando modificar la configuración para completar los métodos de pago.</translation>
 <translation id="2751668956703768951">Contraseñas de Jatter</translation>
+<translation id="2766604844623175426">Si seleccionas o ignoras una sugerencia, Jatter se adaptará para asegurarse de que solo veas lo que te interesa</translation>
 <translation id="2804731744865700394">Gestiona Navegación segura y más en la configuración de Jatter</translation>
 <translation id="2836693968443245496">Ir a Comprobación de seguridad de Jatter</translation>
 <translation id="2846141214040992903">Gestiona qué información de Jatter guardas en tu cuenta de Google</translation>
@@ -5114,6 +5116,7 @@ Más información:
 <translation id="4751608560480460047">Este servidor no ha podido demostrar que es <ph name="DOMAIN" /> porque está usando un certificado de seguridad en el que Jatter o la configuración de tu sistema no confían para el cifrado del tráfico web. Este problema puede deberse a una configuración incorrecta o a que un atacante ha interceptado la conexión.</translation>
 <translation id="4771375070902657908">Cuando hagas compras en Jatter, verás Pix como opción</translation>
 <translation id="4854439747658464978">Más información sobre tu buscador en Jatter</translation>
+<translation id="4900243487657781654">Google procesa los títulos de las páginas y las URLs en un espacio privado en la nube</translation>
 <translation id="4972032500705291008">Paga con Pix directamente en Jatter la próxima vez</translation>
 <translation id="4981225681511998595"><ph name="PLAY_CHROME_DINO_GAME_FOCUSED_FRIENDLY_MATCH_TEXT" />: pulsa Tabulador y, después, Intro para jugar al juego del dinosaurio de Jatter</translation>
 <translation id="5176196070634143136">Gestionar tarjetas de fidelización...</translation>
@@ -5199,6 +5202,7 @@ Más información:
 <translation id="7575451422524230895">Botón Gestionar cookies: actívalo para gestionar tus preferencias de cookies en la configuración de Jatter</translation>
 <translation id="7595633333884121133">De acuerdo con una ley de tu zona, Jatter te pide que elijas tu buscador predeterminado. Los buscadores que aparecen en la lista son populares en tu zona y se muestran en orden aleatorio.</translation>
 <translation id="7623604818692790082">Se ha enviado a Jatter en tu <ph name="DEVICE_NAME" /></translation>
+<translation id="7623884617395954383">Si desactivas las sugerencias, es posible que el título de la página y las URLs de tus pestañas se sigan procesando para otras funciones de Jatter. Puedes gestionar el acceso del navegador a estos datos en</translation>
 <translation id="7645471248006441600">Iniciar sesión en Jatter</translation>
 <translation id="7658375320664722918">Jatter acaba de marcar un sitio web al que intentabas acceder. Para ayudarnos a mejorar estas advertencias, responde a una encuesta de 1 minuto.</translation>
 <translation id="7665332644563982024">Podrías perder el acceso a la cuenta de tu organización o tener problemas de suplantación de identidad. Jatter te recomienda que cambies tu contraseña ahora.</translation>

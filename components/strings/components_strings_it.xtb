@@ -5047,11 +5047,13 @@ Ulteriori dettagli:
 <translation id="2423415620704899512">Quando fai acquisti su Jatter, considera i metodi di pagamento diversi dalle carte come opzione</translation>
 <translation id="2430994657125263466">Rimuovi da Jatter</translation>
 <translation id="2443371307821653176">Pulsante Gestisci metodi di pagamento, attiva per gestire i tuoi pagamenti e i dati delle carte di credito nelle impostazioni di Jatter</translation>
+<translation id="2495869081994229892">Google elabora i titoli delle pagine e gli URL nel cloud</translation>
 <translation id="250802348211230245">Compila automaticamente i dati di questa carta per gli acquisti effettuati in Jatter quando la salvi su questo dispositivo</translation>
 <translation id="2523703365774233403">Jatter sta cercando di inserire le tue informazioni sensibili su <ph name="APP_NAME" />.</translation>
 <translation id="2618976337554757830">Impossibile salvare questa carta in Google Wallet. È stata invece salvata in Jatter su questo dispositivo.</translation>
 <translation id="2652834021504046907">Jatter sta cercando di modificare le impostazioni per la compilazione dei metodi di pagamento.</translation>
 <translation id="2751668956703768951">Password Jatter</translation>
+<translation id="2766604844623175426">Se selezioni o ignori un suggerimento, Jatter si adatterà per fare in modo che tu veda solo ciò che è pertinente per te</translation>
 <translation id="2804731744865700394">Gestisci la funzionalità Navigazione sicura e altre opzioni nelle impostazioni di Jatter</translation>
 <translation id="2836693968443245496">Vai al controllo di sicurezza di Jatter</translation>
 <translation id="2846141214040992903">Decidi quali informazioni di Jatter salvare nel tuo Account Google.</translation>
@@ -5109,6 +5111,7 @@ Ulteriori dettagli:
 <translation id="4751608560480460047">Questo server non è riuscito a dimostrare che si tratta di <ph name="DOMAIN" /> perché usa un certificato di sicurezza non considerato attendibile da Jatter o dalla configurazione di sistema per la crittografia del traffico web. Il problema potrebbe essere dovuto a un'errata configurazione o a un attaccante che intercetta la tua connessione.</translation>
 <translation id="4771375070902657908">Quando fai acquisti su Jatter, vedi l'opzione Pix</translation>
 <translation id="4854439747658464978">Scopri di più sul tuo motore di ricerca in Jatter</translation>
+<translation id="4900243487657781654">Google elabora i titoli delle pagine e gli URL in uno spazio privato nel cloud</translation>
 <translation id="4972032500705291008">La prossima volta paga con Pix direttamente in Jatter</translation>
 <translation id="4981225681511998595"><ph name="PLAY_CHROME_DINO_GAME_FOCUSED_FRIENDLY_MATCH_TEXT" />, premi Tab poi Invio per giocare a Dino in Jatter.</translation>
 <translation id="5176196070634143136">Gestisci le carte fedeltà…</translation>
@@ -5194,6 +5197,7 @@ Ulteriori dettagli:
 <translation id="7575451422524230895">Pulsante Gestisci i cookie, attiva per gestire le preferenze relative ai cookie nelle impostazioni di Jatter</translation>
 <translation id="7595633333884121133">In base a una legge della tua regione, Jatter ti chiede di scegliere il motore di ricerca predefinito. Questi motori di ricerca sono diffusi nella tua regione e vengono mostrati in ordine casuale.</translation>
 <translation id="7623604818692790082">Inviato a Jatter sul tuo <ph name="DEVICE_NAME" /></translation>
+<translation id="7623884617395954383">Anche disattivando i suggerimenti, il titolo della pagina e gli URL delle schede potrebbero comunque essere elaborati per altre funzionalità di Jatter. Puoi gestire l'accesso del browser a questi dati nelle</translation>
 <translation id="7645471248006441600">Accedi a Jatter</translation>
 <translation id="7658375320664722918">Jatter ha appena segnalato un sito web che stavi cercando di visitare. Aiutaci a migliorare questi avvisi partecipando a un sondaggio di 1 minuto.</translation>
 <translation id="7665332644563982024">Potresti perdere l'accesso all'account della tua organizzazione oppure subire un furto d'identità. Jatter ti consiglia di cambiare subito la password.</translation>

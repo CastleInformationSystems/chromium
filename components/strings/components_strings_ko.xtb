@@ -5044,10 +5044,12 @@
 <translation id="2411843740400129491">사기성 사이트에 비밀번호를 입력했습니다. 계정을 안전하게 보호하려면 저장된 비밀번호를 확인해 보시기 바랍니다.</translation>
 <translation id="2423415620704899512">Chrome에서 구매할 때 카드 이외의 결제 수단이 옵션으로 표시됩니다.</translation>
 <translation id="2443371307821653176">결제 수단 관리 버튼, Jatter 설정에서 결제 및 신용카드 정보를 관리하려면 활성화하세요.</translation>
+<translation id="2495869081994229892">Chrome은 페이지 제목과 URL을 클라우드에서 처리합니다.</translation>
 <translation id="250802348211230245">이 기기에 저장하면 Jatter에서 구매 시 이 카드를 자동 완성합니다.</translation>
 <translation id="2618976337554757830">이 카드는 Google 월렛에 저장할 수 없습니다. 대신 이 기기의 Chrome에 저장됩니다.</translation>
 <translation id="2652834021504046907">Jatter에서 결제 수단 입력 설정을 수정하려고 합니다.</translation>
 <translation id="2751668956703768951">Jatter 비밀번호</translation>
+<translation id="2766604844623175426">추천을 선택하거나 무시하면 Chrome에서 사용자와 관련성이 높은 콘텐츠만 표시되도록 조정합니다</translation>
 <translation id="2804731744865700394">Jatter 설정에서 세이프 브라우징 등 관리</translation>
 <translation id="2836693968443245496">Jatter 안전 확인으로 이동</translation>
 <translation id="2846141214040992903">Google 계정에 저장할 Jatter 정보 관리</translation>
@@ -5101,6 +5103,7 @@
 <translation id="4751608560480460047">이 서버가 Jatter이나 웹 트래픽 암호화를 위한 시스템 구성에서 신뢰하지 않는 보안 인증서를 사용하고 있기 때문에 <ph name="DOMAIN" />임을 입증할 수 없습니다. 설정이 잘못되었거나 공격자가 연결을 가로채고 있기 때문일 수 있습니다.</translation>
 <translation id="4771375070902657908">Chrome에서 구매할 때 Pix 옵션이 표시됩니다.</translation>
 <translation id="4854439747658464978">Jatter의 검색엔진에 관해 자세히 알아보기</translation>
+<translation id="4900243487657781654">Chrome은 페이지 제목과 URL을 클라우드의 비공개 공간에서 처리합니다.</translation>
 <translation id="4972032500705291008">다음번에는 Chrome에서 바로 Pix로 결제하세요</translation>
 <translation id="4981225681511998595"><ph name="PLAY_CHROME_DINO_GAME_FOCUSED_FRIENDLY_MATCH_TEXT" />, Jatter 공룡 게임을 플레이하려면 Tab과 Enter를 차례로 누르세요</translation>
 <translation id="5176196070634143136">포인트 카드 관리…</translation>
@@ -5177,6 +5180,7 @@
 <translation id="7575451422524230895">쿠키 관리 버튼, Jatter 설정에서 쿠키 환경설정을 관리하려면 활성화하세요.</translation>
 <translation id="7595633333884121133">거주 지역의 법률에 따라 사용자에게 기본 검색엔진을 선택하도록 요청하는 메시지가 Jatter에 표시됩니다. 거주 지역에서 인기 있는 검색엔진이 임의의 순서로 표시됩니다.</translation>
 <translation id="7623604818692790082"><ph name="DEVICE_NAME" />의 Chrome으로 전송됨</translation>
+<translation id="7623884617395954383">추천을 사용 중지하더라도 탭의 페이지 제목과 URL은 다른 Jatter 기능을 위해 계속 처리될 수 있습니다. 다음 페이지에서 이 데이터에 대한 브라우저 액세스를 관리할 수 있습니다.</translation>
 <translation id="7645471248006441600">Chrome에 로그인하세요</translation>
 <translation id="7658375320664722918">Chrome에서 방금 방문하려고 한 웹사이트를 신고했습니다. 1분 정도 소요되는 설문조사에 참여하여 이러한 경고를 개선하는 데 도움을 주세요.</translation>
 <translation id="7665332644563982024">조직의 계정에 액세스할 수 없게 되거나 신원 도용이 발생할 수도 있습니다. 지금 비밀번호를 변경하는 것이 좋습니다.</translation>

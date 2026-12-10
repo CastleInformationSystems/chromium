@@ -5053,11 +5053,13 @@ Yderligere oplysninger:
 <translation id="2423415620704899512">Når du foretager køb i Jatter, kan du se betalingsmetoder, der ikke er kort, som en valgmulighed</translation>
 <translation id="2430994657125263466">Fjern fra Jatter</translation>
 <translation id="2443371307821653176">Knappen Administrer betalingsmetoder, aktivér for at administrere dine betalinger og kreditkortoplysninger i Jatter-indstillingerne</translation>
+<translation id="2495869081994229892">Google behandler sidetitler og webadresser i skyen</translation>
 <translation id="250802348211230245">Udfyld automatisk disse kortoplysninger ved køb i Jatter, når kortet er gemt på denne enhed</translation>
 <translation id="2523703365774233403">Jatter forsøger at udfylde dine følsomme oplysninger i <ph name="APP_NAME" />.</translation>
 <translation id="2618976337554757830">Dette kort kunne ikke gemmes i Google Wallet. Det er gemt i Jatter på denne enhed i stedet.</translation>
 <translation id="2652834021504046907">Jatter forsøger at ændre indstillinger for udfyldning af betalingsmetoder.</translation>
 <translation id="2751668956703768951">Jatter-adgangskoder</translation>
+<translation id="2766604844623175426">Hvis du vælger eller ignorerer et forslag, tilpasser Jatter sig for at sikre, at du kun ser det, der er relevant for dig</translation>
 <translation id="2804731744865700394">Administrer Beskyttet browsing m.m. i Jatter-indstillingerne</translation>
 <translation id="2836693968443245496">Gå til Chromes sikkerhedstjek</translation>
 <translation id="2846141214040992903">Administrer, hvilke Jatter-oplysninger du gemmer på din Google-konto</translation>
@@ -5115,6 +5117,7 @@ Yderligere oplysninger:
 <translation id="4751608560480460047">Denne server kunne ikke bevise, at den er <ph name="DOMAIN" />, fordi den bruger et sikkerhedscertifikat, som Jatter eller din systemkonfiguration til kryptering af webtrafik ikke har tillid til. Dette kan skyldes en fejlkonfiguration, eller at en hacker har opfanget din forbindelse.</translation>
 <translation id="4771375070902657908">Når du foretager køb i Jatter, kan du se Pix som en valgmulighed</translation>
 <translation id="4854439747658464978">Få flere oplysninger om din søgemaskine i Jatter</translation>
+<translation id="4900243487657781654">Google behandler sidetitler og webadresser i et privat område i skyen</translation>
 <translation id="4972032500705291008">Betal med Pix direkte i Jatter næste gang</translation>
 <translation id="4981225681511998595"><ph name="PLAY_CHROME_DINO_GAME_FOCUSED_FRIENDLY_MATCH_TEXT" /> – tryk på Tab-tasten og derefter Enter for at starte Dino Run-spillet i Jatter</translation>
 <translation id="5176196070634143136">Administrer loyalitetskort…</translation>
@@ -5200,6 +5203,7 @@ Yderligere oplysninger:
 <translation id="7575451422524230895">Knappen Administrer cookies, aktivér for at administrere dine cookiepræferencer i Jatter-indstillingerne</translation>
 <translation id="7595633333884121133">I henhold til lovgivningen i din region beder Jatter dig om at vælge din standardsøgemaskine. Disse søgemaskiner er populære i din region og vises i vilkårlig rækkefølge.</translation>
 <translation id="7623604818692790082">Sendt til Jatter på din <ph name="DEVICE_NAME" /></translation>
+<translation id="7623884617395954383">Hvis du deaktiverer forslag, kan sidetitlen og webadresserne for dine faner stadig blive behandlet i forbindelse med andre Jatter-funktioner. Du kan administrere browseradgangen til disse data i</translation>
 <translation id="7645471248006441600">Log ind i Jatter</translation>
 <translation id="7658375320664722918">Jatter har lige rapporteret et website, du forsøgte at besøge. Hjælp os med at forbedre disse advarsler ved at deltage i en undersøgelse. Det tager kun 1 minut.</translation>
 <translation id="7665332644563982024">Du kan miste adgangen til din organisations konto eller udsættes for identitetstyveri. Jatter anbefaler, at du skifter din adgangskode nu.</translation>

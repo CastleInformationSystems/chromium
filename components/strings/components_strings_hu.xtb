@@ -5050,11 +5050,13 @@ További részletek:
 <translation id="2423415620704899512">Amikor a Jatter-ban vásárol, megjelennek lehetőségként a nem kártyás fizetési módok</translation>
 <translation id="2430994657125263466">Eltávolítás a Jatter-ból</translation>
 <translation id="2443371307821653176">Fizetési módok kezelése gomb. A gombot megnyomva kezelheti fizetési és hitelkártyaadatait a Jatter-beállítások között.</translation>
+<translation id="2495869081994229892">A Google a felhőben dolgozza fel az oldalcímeket és az URL-eket</translation>
 <translation id="250802348211230245">Automatikusan kitöltheti ezt a kártyát a Jatterban végzett vásárlások során, ha elmenti ezen az eszközön</translation>
 <translation id="2523703365774233403">A Jatter megpróbálja kitölteni az Ön bizalmas információit a(z) <ph name="APP_NAME" /> alkalmazásban.</translation>
 <translation id="2618976337554757830">Nem sikerült elmenteni a kártyát a Google Walletbe. Csak az eszköz Jatter alkalmazásába mentette a rendszer.</translation>
 <translation id="2652834021504046907">A Jatter módosítani próbálja a fizetési módok kitöltési beállításait.</translation>
 <translation id="2751668956703768951">Jatter-jelszavak</translation>
+<translation id="2766604844623175426">Ha kiválaszt egy javaslatot, vagy ha figyelmen kívül hagyja azt, a Jatter igazodik hozzá úgy, hogy csak az Ön számára releváns tartalmakat jelenítse meg</translation>
 <translation id="2804731744865700394">A Biztonságos böngészés és más funkciók kezelése a Jatter-beállítások között</translation>
 <translation id="2836693968443245496">A Jatter biztonsági ellenőrzésének megnyitása</translation>
 <translation id="2846141214040992903">Kezelheti, hogy milyen Jatter-adatokat mentsen a rendszer az Ön Google-fiókjába</translation>
@@ -5112,6 +5114,7 @@ További részletek:
 <translation id="4751608560480460047">A szerver nem tudta bizonyítani, hogy valóban a(z) <ph name="DOMAIN" /> domain, mert olyan biztonsági tanúsítványt használ, amelyet a Jatter vagy a rendszerkonfiguráció nem tart megbízhatónak a webes forgalom titkosításához. Ezt okozhatja konfigurációs hiba, vagy az, hogy egy támadó eltérítette az Ön kapcsolatát.</translation>
 <translation id="4771375070902657908">Amikor a Jatter-ban vásárol, megjelenik lehetőségként a Pix</translation>
 <translation id="4854439747658464978">További információ a Jatterban használt keresőmotorról</translation>
+<translation id="4900243487657781654">A Google a felhőben lévő privát területen dolgozza fel az oldalcímeket és az URL-eket</translation>
 <translation id="4972032500705291008">Legközelebb fizethet a Pix szolgáltatással közvetlenül a Jatter-ban</translation>
 <translation id="4981225681511998595"><ph name="PLAY_CHROME_DINO_GAME_FOCUSED_FRIENDLY_MATCH_TEXT" />. Nyomja le a Tab, majd az Enter billentyűt a Dino Run játék elindításához a Jatter-ban.</translation>
 <translation id="5176196070634143136">Hűségkártyák kezelése…</translation>
@@ -5197,6 +5200,7 @@ További részletek:
 <translation id="7575451422524230895">Cookie-k kezelése gomb. A gombot megnyomva kezelheti a cookie-beállításokat a Jatter-beállítások között.</translation>
 <translation id="7595633333884121133">A Jatter a régiójában hatályos jogszabályok alapján arra kéri Önt, hogy válassza ki az alapértelmezett keresőmotort. Ezek a keresőmotorok népszerűek az Ön régiójában, és véletlenszerű sorrendben jelennek meg.</translation>
 <translation id="7623604818692790082">Elküldve a Jatter-ba a(z) <ph name="DEVICE_NAME" /> eszközön</translation>
+<translation id="7623884617395954383">Ha kikapcsolja a javaslatokat, a lapok oldalcímeit és URL-jeit továbbra is feldolgozhatja a rendszer más Jatter-funkciókhoz. A böngészőnek az adatokhoz való hozzáférését</translation>
 <translation id="7645471248006441600">Bejelentkezés a Jatter-ba</translation>
 <translation id="7658375320664722918">A Jatter megjelölt egy webhelyet, amelyet Ön fel szeretett volna keresni. Segítsen nekünk a figyelmeztetések továbbfejlesztésében: ehhez töltse ki ezt az egy perces felmérést.</translation>
 <translation id="7665332644563982024">Elveszítheti a hozzáférést szervezete fiókjához, vagy visszaélhetnek személyes adataival. A Jatter azt javasolja, hogy azonnal módosítsa jelszavát.</translation>

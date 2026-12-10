@@ -5052,11 +5052,13 @@ Lisateave:
 <translation id="2423415620704899512">Kui teete Jatter'is oste, näete valikus ka kaardita makseviise</translation>
 <translation id="2430994657125263466">Eemalda Jatter'ist</translation>
 <translation id="2443371307821653176">Nupp Makseviiside haldamine, aktiveerige nupp, et hallata Jatter'i seadetes oma makseid ja krediitkaardi teavet</translation>
+<translation id="2495869081994229892">Google töötleb lehtede pealkirju ja URL-e pilves.</translation>
 <translation id="250802348211230245">Täitke see kaart automaatselt Jatteris tehtud ostude puhul, kui see on sellesse seadmesse salvestatud</translation>
 <translation id="2523703365774233403">Jatter proovib rakenduses <ph name="APP_NAME" /> sisestada teie delikaatset teavet.</translation>
 <translation id="2618976337554757830">Seda kaarti ei saanud Google Walletisse salvestada. See salvestati selles seadmes hoopis Jatter'i.</translation>
 <translation id="2652834021504046907">Jatter proovib muuta makseviiside sisestamise seadeid.</translation>
 <translation id="2751668956703768951">Jatter'i paroolid</translation>
+<translation id="2766604844623175426">Kui valite soovituse või eirate seda, kohandub Jatter nii, et näeksite ainult teile asjakohast teavet.</translation>
 <translation id="2804731744865700394">Hallake Jatter'i seadetes Google'i ohutut sirvimist ja muud</translation>
 <translation id="2836693968443245496">Avage Jatter'i ohutuskontroll</translation>
 <translation id="2846141214040992903">Teie Google’i kontole salvestatava Jatter’i teabe haldamine</translation>
@@ -5114,6 +5116,7 @@ Lisateave:
 <translation id="4751608560480460047">See server ei suutnud tõestada, et tegemist on domeeniga <ph name="DOMAIN" />, kuna kasutab turbesertifikaati, mida Jatter või teie süsteemi veebiliikluse krüpteerimise seadistus ei usalda. Põhjuseks võib olla vale seadistus või teie ühendusele juurdepääsu saanud ründaja.</translation>
 <translation id="4771375070902657908">Kui teete oste Jatter'is, on valikus ka Pix</translation>
 <translation id="4854439747658464978">Lisateave otsingumootori kohta Jatteris</translation>
+<translation id="4900243487657781654">Google töötleb lehtede pealkirju ja URL-e privaatses ruumis pilves.</translation>
 <translation id="4972032500705291008">Makske järgmine kord Pixiga otse Jatter'is</translation>
 <translation id="4981225681511998595"><ph name="PLAY_CHROME_DINO_GAME_FOCUSED_FRIENDLY_MATCH_TEXT" />, Jatter'is mängu Dino Run mängimiseks vajutage tabulaatorit ja seejärel sisestusklahvi.</translation>
 <translation id="5176196070634143136">Kliendikaartide haldamine …</translation>
@@ -5199,6 +5202,7 @@ Lisateave:
 <translation id="7575451422524230895">Nupp Küpsiste haldamine, aktiveerige nupp, et hallata Jatter'i seadetes oma küpsisefailide eelistusi</translation>
 <translation id="7595633333884121133">Teie piirkonna seaduste põhjal palub Jatter teil valida oma vaikeotsingumootori. Need otsingumootorid on teie piirkonnas populaarsed ja need kuvatakse juhuslikus järjestuses.</translation>
 <translation id="7623604818692790082">Saadetud teie seadme <ph name="DEVICE_NAME" /> Jatter’i.</translation>
+<translation id="7623884617395954383">Kui lülitate soovitused välja, võidakse teie vahelehtede pealkirju ja URL-e siiski töödelda muude Jatter'i funktsioonide jaoks. Saate hallata brauseri juurdepääsu nendele andmetele oma</translation>
 <translation id="7645471248006441600">Jatter'i sisselogimine</translation>
 <translation id="7658375320664722918">Jatter märkis äsja veebisaidi, mida proovisite külastada. Aidake meil neid hoiatusi täiustada, vastates 1-minutilisele küsitlusele.</translation>
 <translation id="7665332644563982024">Võite kaotada juurdepääsu oma organisatsiooni kontole või teie identiteet võidakse varastada. Jatter soovitab teil kohe oma parooli muuta.</translation>

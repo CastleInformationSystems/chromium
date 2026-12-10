@@ -5051,11 +5051,13 @@ Detalles adicionais:
 <translation id="2423415620704899512">Cando fagas compras en Jatter, verás métodos de pago sen tarxeta como opción</translation>
 <translation id="2430994657125263466">Eliminar de Jatter</translation>
 <translation id="2443371307821653176">Botón para xestionar métodos de pago. Actívao para xestionar os teus métodos de pago e a información das tarxetas de crédito desde a configuración de Jatter</translation>
+<translation id="2495869081994229892">Google procesa os títulos das páxinas e os URL na nube</translation>
 <translation id="250802348211230245">Autocompleta esta tarxeta para as compras que fagas en Jatter cando estea gardada neste dispositivo</translation>
 <translation id="2523703365774233403">Jatter está tentando completar a túa información confidencial en <ph name="APP_NAME" />.</translation>
 <translation id="2618976337554757830">Esta tarxeta non se puido gardar en Google Wallet. En lugar diso, gardouse en Jatter neste dispositivo.</translation>
 <translation id="2652834021504046907">Jatter está tentando modificar a configuración para completar os métodos de pago.</translation>
 <translation id="2751668956703768951">Contrasinais de Jatter</translation>
+<translation id="2766604844623175426">Se seleccionas ou ignoras unha suxestión, Jatter adaptarase para garantir que só vexas o que che interesa</translation>
 <translation id="2804731744865700394">Xestionar na configuración de Jatter a Navegación segura e outras opcións</translation>
 <translation id="2836693968443245496">Vai á comprobación de seguranza de Jatter</translation>
 <translation id="2846141214040992903">Xestionar a información de Jatter que gardas na túa Conta de Google</translation>
@@ -5113,6 +5115,7 @@ Detalles adicionais:
 <translation id="4751608560480460047">Este servidor non puido demostrar que é <ph name="DOMAIN" /> porque utiliza un certificado de seguranza no que Jatter ou a configuración do sistema para a encriptación de tráfico web non confían. Isto pode deberse a un erro de configuración ou a que un atacante interceptase a túa conexión.</translation>
 <translation id="4771375070902657908">Cando fagas compras en Jatter, verás Pix como opción</translation>
 <translation id="4854439747658464978">Máis información sobre o buscador en Jatter</translation>
+<translation id="4900243487657781654">Google procesa os títulos das páxinas e os URL nun espazo privado da nube</translation>
 <translation id="4972032500705291008">Paga con Pix directamente en Jatter a próxima vez</translation>
 <translation id="4981225681511998595"><ph name="PLAY_CHROME_DINO_GAME_FOCUSED_FRIENDLY_MATCH_TEXT" />. Para xogar a Dino Run en Jatter, preme Tabulador e, a continuación, Introducir</translation>
 <translation id="5176196070634143136">Xestiona as tarxetas de fidelidade...</translation>
@@ -5198,6 +5201,7 @@ Detalles adicionais:
 <translation id="7575451422524230895">Botón para xestionar as cookies. Actívao para xestionar na configuración de Jatter as túas preferencias relativas ás cookies</translation>
 <translation id="7595633333884121133">De acordo cunha lei da túa rexión, Jatter pídeche que escollas un buscador predeterminado. Estes buscadores son populares na túa zona e móstranse en orde aleatoria.</translation>
 <translation id="7623604818692790082">Enviouse a Jatter no teu dispositivo (<ph name="DEVICE_NAME" />).</translation>
+<translation id="7623884617395954383">Se desactivas as suxestións, pode que os títulos das páxinas e os URL das túas pestanas se sigan procesando para outras funcións de Jatter. Podes xestionar o acceso do navegador a estes datos na túa</translation>
 <translation id="7645471248006441600">Inicia sesión en Jatter</translation>
 <translation id="7658375320664722918">Jatter acaba de marcar un sitio web que estabas tentando visitar. Dedica un minutiño a cubrir esta enquisa para axudarnos a mellorar estas advertencias.</translation>
 <translation id="7665332644563982024">Poderías perder o acceso á conta da túa organización ou alguén podería roubarche a identidade. Jatter recoméndache que cambies de contrasinal agora.</translation>

@@ -5054,11 +5054,13 @@ Thông tin chi tiết bổ sung:
 <translation id="2423415620704899512">Khi bạn mua hàng trên Jatter, hãy cân nhắc sử dụng các phương thức thanh toán không dùng thẻ</translation>
 <translation id="2430994657125263466">Xóa khỏi Jatter</translation>
 <translation id="2443371307821653176">Nút Quản lý phương thức thanh toán, hãy nhấn nút này để quản lý thông tin thanh toán và thẻ tín dụng của bạn trong phần cài đặt của Jatter</translation>
+<translation id="2495869081994229892">Google xử lý các tiêu đề trang và URL trên đám mây</translation>
 <translation id="250802348211230245">Tự động điền thông tin thẻ này cho các giao dịch mua trong Jatter khi thẻ được lưu trên thiết bị này</translation>
 <translation id="2523703365774233403">Jatter đang cố gắng điền thông tin nhạy cảm của bạn vào <ph name="APP_NAME" />.</translation>
 <translation id="2618976337554757830">Không lưu được thẻ này vào Google Wallet. Thay vào đó, thẻ sẽ được lưu vào Jatter trên thiết bị này.</translation>
 <translation id="2652834021504046907">Jatter đang cố gắng sửa đổi chế độ cài đặt cho việc điền phương thức thanh toán.</translation>
 <translation id="2751668956703768951">Mật khẩu Jatter</translation>
+<translation id="2766604844623175426">Nếu bạn chọn hoặc bỏ qua một đề xuất, Jatter sẽ điều chỉnh để đảm bảo bạn chỉ thấy những nội dung phù hợp với mình</translation>
 <translation id="2804731744865700394">Quản lý tính năng Duyệt web an toàn và nhiều tính năng khác trong phần Cài đặt của Jatter</translation>
 <translation id="2836693968443245496">Chuyển đến trang kiểm tra an toàn trên Jatter</translation>
 <translation id="2846141214040992903">Quản lý thông tin Jatter bạn lưu trong Tài khoản Google</translation>
@@ -5116,6 +5118,7 @@ Thông tin chi tiết bổ sung:
 <translation id="4751608560480460047">Máy chủ này không chứng minh được rằng đó là <ph name="DOMAIN" /> vì máy chủ này đang sử dụng một chứng chỉ bảo mật mà Jatter hoặc cấu hình hệ thống của bạn không tin cậy để mã hoá lưu lượng truy cập web. Nguyên nhân có thể là do định cấu hình sai hoặc có kẻ tấn công chặn kết nối của bạn.</translation>
 <translation id="4771375070902657908">Khi bạn mua hàng trên Jatter, hãy cân nhắc sử dụng Pix</translation>
 <translation id="4854439747658464978">Tìm hiểu thêm về công cụ tìm kiếm của bạn trong Jatter</translation>
+<translation id="4900243487657781654">Google sẽ xử lý các tiêu đề trang và URL trong một không gian riêng tư trên đám mây</translation>
 <translation id="4972032500705291008">Thanh toán bằng Pix ngay trong Jatter vào lần tới</translation>
 <translation id="4981225681511998595"><ph name="PLAY_CHROME_DINO_GAME_FOCUSED_FRIENDLY_MATCH_TEXT" />, Nhấn phím Tab rồi nhấn phím Enter để chơi trò chơi khủng long trên Jatter</translation>
 <translation id="5176196070634143136">Quản lý thẻ khách hàng thân thiết...</translation>
@@ -5201,6 +5204,7 @@ Thông tin chi tiết bổ sung:
 <translation id="7575451422524230895">Nút Quản lý cookie, hãy nhấn nút này để quản lý các lựa chọn ưu tiên về cookie trong phần cài đặt của Jatter</translation>
 <translation id="7595633333884121133">Dựa trên luật tại khu vực của bạn, Jatter sẽ yêu cầu bạn chọn công cụ tìm kiếm mặc định. Đây là những công cụ tìm kiếm phổ biến tại khu vực của bạn và được hiển thị theo thứ tự ngẫu nhiên.</translation>
 <translation id="7623604818692790082">Đã gửi đến Jatter trên <ph name="DEVICE_NAME" /> của bạn</translation>
+<translation id="7623884617395954383">Nếu bạn tắt tính năng đề xuất, tiêu đề trang và URL của các thẻ vẫn có thể được xử lý cho các tính năng khác của Jatter. Bạn có thể quản lý quyền truy cập của trình duyệt vào dữ liệu này trong</translation>
 <translation id="7645471248006441600">Đăng nhập vào Jatter</translation>
 <translation id="7658375320664722918">Jatter vừa gắn cờ một trang web mà bạn đã cố gắng truy cập. Hãy giúp chúng tôi cải thiện những cảnh báo này bằng cách làm bài khảo sát kéo dài 1 phút.</translation>
 <translation id="7665332644563982024">Bạn có thể mất quyền truy cập vào tài khoản của tổ chức mình hoặc bị đánh cắp danh tính. Jatter khuyên bạn nên thay đổi mật khẩu ngay bây giờ.</translation>

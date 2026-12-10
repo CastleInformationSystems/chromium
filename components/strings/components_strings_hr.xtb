@@ -5049,11 +5049,13 @@ i netočne vjerodajnice. To može značiti da se neki napadač pokušava predsta
 <translation id="2411843740400129491">Upravo ste unijeli zaporku na obmanjujućoj web-lokaciji. Da bi zaštitio vaše račune, Jatter preporučuje da provjerite spremljene zaporke.</translation>
 <translation id="2423415620704899512">Kad kupujete u Chromeu, načini plaćanja bez kartice prikazivat će se kao opcija</translation>
 <translation id="2443371307821653176">Gumb Upravljaj načinima plaćanja, aktivirajte ga da biste upravljali podacima o plaćanju i kreditnoj kartici u postavkama Chromea</translation>
+<translation id="2495869081994229892">Google obrađuje naslove stranica i URL-ove u oblaku</translation>
 <translation id="250802348211230245">Podaci te kartice automatski se popunjavaju za kupnje u Jatteru kad je kartica spremljena na ovom uređaju</translation>
 <translation id="2523703365774233403">Jatter pokušava unijeti vaše osjetljive podatke u aplikaciji <ph name="APP_NAME" />.</translation>
 <translation id="2618976337554757830">Kartica se nije mogla spremiti u Google Wallet. Spremljena je u Jatter na ovom uređaju.</translation>
 <translation id="2652834021504046907">Jatter pokušava izmijeniti postavke za popunjavanje načina plaćanja.</translation>
 <translation id="2751668956703768951">Zaporke preglednika Jatter</translation>
+<translation id="2766604844623175426">Ako odaberete ili zanemarite prijedlog, Jatter će se prilagoditi kako bi vam se prikazivalo samo ono što je relevantno za vas</translation>
 <translation id="2804731744865700394">Sigurnim pregledavanjem i drugim značajkama možete upravljati u postavkama Chromea</translation>
 <translation id="2836693968443245496">Otvori Chromeovu sigurnosnu provjeru</translation>
 <translation id="2846141214040992903">Upravljajte time koje podatke iz Chromea spremate na svoj Google račun</translation>
@@ -5108,6 +5110,7 @@ i netočne vjerodajnice. To može značiti da se neki napadač pokušava predsta
 <translation id="4751608560480460047">Poslužitelj nije mogao dokazati da je riječ o domeni <ph name="DOMAIN" /> jer upotrebljava sigurnosni certifikat koji Jatter ili konfiguracija vašeg sustava za šifriranje web-prometa ne smatraju pouzdanim. Razlog može biti pogrešna konfiguracija ili napad na vašu vezu.</translation>
 <translation id="4771375070902657908">Kad kupujete u Chromeu, Pix će se prikazivati kao opcija</translation>
 <translation id="4854439747658464978">Saznajte više o svojoj tražilici u Jatteru</translation>
+<translation id="4900243487657781654">Google obrađuje naslove stranica i URL-ove u privatnom prostoru u oblaku</translation>
 <translation id="4972032500705291008">Sljedeći put platite Pixom izravno u Chromeu</translation>
 <translation id="4981225681511998595"><ph name="PLAY_CHROME_DINO_GAME_FOCUSED_FRIENDLY_MATCH_TEXT" />, pritisnite Tab, a zatim Enter da biste igrali igru Dino Run u Chromeu</translation>
 <translation id="5176196070634143136">Upravljajte karticama vjernosti...</translation>
@@ -5186,6 +5189,7 @@ i netočne vjerodajnice. To može značiti da se neki napadač pokušava predsta
 <translation id="7575451422524230895">Gumb Upravljaj kolačićima, aktivirajte ga za upravljanje postavkama kolačića u postavkama Chromea</translation>
 <translation id="7595633333884121133">Na temelju zakona u vašoj regiji Jatter traži da odaberete zadanu tražilicu. Te su tražilice popularne u vašoj regiji i prikazuju se nasumičnim redoslijedom.</translation>
 <translation id="7623604818692790082">Poslano u Jatter na uređaju <ph name="DEVICE_NAME" /></translation>
+<translation id="7623884617395954383">Ako isključite prijedloge, naslov stranice i URL-ovi vaših kartica i dalje se mogu obrađivati za druge značajke Chromea. Pristupom preglednika tim podacima možete upravljati u</translation>
 <translation id="7645471248006441600">Prijava u Jatter</translation>
 <translation id="7658375320664722918">Jatter je upravo označio web-lokaciju koju ste pokušali posjetiti. Pomozite nam da poboljšamo ta upozorenja ispunjavanjem jednominutne ankete.</translation>
 <translation id="7665332644563982024">Mogli biste izgubiti pristup računu svoje organizacije ili bi netko mogao ukrasti vaš identitet. Jatter preporučuje da odmah promijenite zaporku.</translation>

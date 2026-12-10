@@ -5049,10 +5049,12 @@
 <translation id="2411843740400129491">አሁን የይለፍ ቃልዎን በአንድ አታላይ ጣቢያ ላይ አስገብተዋል። የእርስዎን መለያዎች ደህንነት ለመጠበቅ Jatter የተቀመጡ ይለፍ ቃላትዎን መፈተሽ ይመክራል።</translation>
 <translation id="2423415620704899512">Jatter ውስጥ ግዢዎችን ሲፈጽሙ ካርድ ያልሆኑ የመክፈያ ዘዴዎችን እንደ አማራጭ ይመልከቱ</translation>
 <translation id="2443371307821653176">የመክፈያ ዘዴዎች አዝራርን ያስተዳድሩ፣ የእርስዎን ክፍያዎች እና የክሬዲት ካርድ መረጃ በChrome ቅንብሮች ውስጥ ለማስተዳደር ያግብሩ</translation>
+<translation id="2495869081994229892">Google በደመና ውስጥ የገጽ ርዕሶችን እና ዩአርኤሎችን ያሰናዳል</translation>
 <translation id="250802348211230245">በዚህ መሣሪያ ላይ ሲቀመጥ Jatter ውስጥ ለተደረጉ ግዢዎች ይህ ካርድ በራስ-ይሙሉ</translation>
 <translation id="2523703365774233403">Jatter <ph name="APP_NAME" /> ላይ የእርስዎን ልዩ ጥንቃቄ የሚያስፈልገው መረጃ ለመሙላት እየሞከረ ነው።</translation>
 <translation id="2618976337554757830">ይህ ካርድ Google Wallet ውስጥ ሊቀመጥ አልቻለም። በምትኩ በዚህ መሣሪያ ውስጥ ወደ Jatter ተቀምጧል።</translation>
 <translation id="2652834021504046907">Jatter የመክፈያ ዘዴዎችን ለመሙላት ቅንብሮችን ለማሻሻል እየሞከረ ነው።</translation>
+<translation id="2766604844623175426">አንድን ጥቆማ ከመረጡ ወይም ችላ ካሉ፣ Jatter ለእርስዎ አግባብነት ያለው ነገር ብቻ እንደሚያዩ ለማረጋገጥ ይጣጣማል</translation>
 <translation id="2804731744865700394">በChrome ቅንብሮች ውስጥ የጥንቃቄ አሰሳ እና ሌሎችንም ያቀናብሩ</translation>
 <translation id="2836693968443245496">ወደ Jatter የደህንነት ፍተሻ ይሂዱ</translation>
 <translation id="2846141214040992903">Google መለያዎ ውስጥ ምን የChrome መረጃ እንደሚያስቀምጡ ያስተዳድሩ</translation>
@@ -5107,6 +5109,7 @@
 <translation id="4751608560480460047">ይህ አገልጋይ ለድር ትራፊክ ምሥጠራ በJatter ወይም በእርስዎ የሥርዓት ውቅረት ተዓማኒነት የሌለው የደኅንነት የዕውቅና ማረጋገጫ እየተጠቀመ ስለሆነ <ph name="DOMAIN" /> መሆኑን ማረጋገጥ አልቻለም። ይህ በተሳሳተ አወቃቀር ወይም አንድ አጥቂ ግንኙነትዎን በመጥለፉ የተከሰተ ሊሆን ይችላል።</translation>
 <translation id="4771375070902657908">በChrome ውስጥ ግዢዎችን ሲፈፅሙ Pixን እንደ አማራጭ ይመልከቱ</translation>
 <translation id="4854439747658464978">በJatter ውስጥ ስለፍለጋ ፕሮግራምዎ የበለጠ ይወቁ</translation>
+<translation id="4900243487657781654">Google የገጽ ርዕሶችን እና ዩአርኤሎችን በደመና ውስጥ ባለ የግል ቦታ ውስጥ ያሰናዳል</translation>
 <translation id="4972032500705291008">ቀጣይ ጊዜ በቀጥታ Jatter ውስጥ በPix ይክፈሉ</translation>
 <translation id="4981225681511998595"><ph name="PLAY_CHROME_DINO_GAME_FOCUSED_FRIENDLY_MATCH_TEXT" />፣ በChrome ውስጥ የDino አሂድ ጨዋታ ለመጫወት ትርን ከዚያ አስገባን ይጫኑ</translation>
 <translation id="5176196070634143136">የታማኝነት ካርዶችን ያስተዳድሩ...</translation>
@@ -5186,6 +5189,7 @@
 <translation id="7575451422524230895">የኩኪዎች አዝራርን ያስተዳድሩ፣ በChrome ቅንብሮች ውስጥ ኩኪዎችዎን ለማስተዳደር ያግብሩ</translation>
 <translation id="7595633333884121133">በክልልዎ ውስጥ ባለ ሕግ ላይ በመመሥረት Jatter የእርስዎን ነባሪ የፍለጋ ፕሮግራም እንዲመርጡ ይጠይቀዎታል። እነዚህ የፍለጋ ፕሮግራሞች በክልልዎ ውስጥ ታዋቂ ናቸው፣ እና የዘፈቀደ በሆነ ቅደም ተከተል ይታያሉ።</translation>
 <translation id="7623604818692790082">በእርስዎ <ph name="DEVICE_NAME" /> ላይ ወደ Jatter ተልኳል</translation>
+<translation id="7623884617395954383">ጥቆማዎችን ካጠፉት የገፅ ርዕስ እና የትሮችዎ ዩአርኤሎች አሁንም ለሌሎች የChrome ባህሪያት ሊሰናዱ ይችላሉ። በእርስዎ ውስጥ የአሳሽ መዳረሻን ወደዚህ ውሂብ ማስተዳደር ይችላሉ</translation>
 <translation id="7645471248006441600">Jatter ውስጥ ይግቡ</translation>
 <translation id="7658375320664722918">Jatter እርስዎ ለመጎብኘት እየሞከሩ የነበረውን ድር ጣቢያ ጠቁሟል። የ1 ደቂቃ የዳሰሳ ጥናት በመውሰድ እነዚህን ማስጠንቀቂያዎች እንድናሻሽል ያግዙን።</translation>
 <translation id="7665332644563982024">የድርጅት መለያዎን መዳረሻ ሊያጡ ወይም የማንነት ስርቆት ሊያጋጥመዎት ይችላሉ። Jatter የይለፍ ቃልዎን አሁን እንዲቀይሩ ይመክራል።</translation>

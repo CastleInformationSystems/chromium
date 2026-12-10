@@ -5044,11 +5044,13 @@ Xehetasun gehiago:
 <translation id="2423415620704899512">Jatter-n erosketak egitean, ikusi txartelak ez diren ordainketa-metodoak aukera gisa</translation>
 <translation id="2430994657125263466">Kendu Jatter-tik</translation>
 <translation id="2443371307821653176">Ordainketa-metodoak kudeatzeko botoia: aktiba ezazu ordainketak eta kreditu-txartelaren informazioa kudeatzeko Jatter-ren ezarpenetan</translation>
+<translation id="2495869081994229892">Google-k hodeian prozesatzen ditu orrien izenak eta URLak</translation>
 <translation id="250802348211230245">Bete txartel hau automatikoki Jatter-en egindako erosketetan gailu honetan gordeta dagoenean</translation>
 <translation id="2523703365774233403"><ph name="APP_NAME" /> webgunean kontuzko informazioa betetzen saiatzen ari da Jatter.</translation>
 <translation id="2618976337554757830">Ezin izan da gorde txartela Google Wallet-en. Horren ordez, gailu honetako Jatter-n gorde da.</translation>
 <translation id="2652834021504046907">Jatter-ek ordainketa-metodoak betetzeko ezarpenak aldatu behar ditu.</translation>
 <translation id="2751668956703768951">Jatter-ko pasahitzak</translation>
+<translation id="2766604844623175426">Iradokizun bat hautatzen edo baztertzen baduzu, Jatter egokitu egingo da, zuretzat egokia dena soilik ikus dezazun</translation>
 <translation id="2804731744865700394">Kudeatu Arakatze segurua eta beste gauza batzuk Jatter-ren ezarpenetan</translation>
 <translation id="2836693968443245496">Joan Jatter-ko segurtasun-egiaztapenera</translation>
 <translation id="2846141214040992903">Kudeatu Jatter-ko zein informazio gordetzen duzun Google-ko kontuan</translation>
@@ -5106,6 +5108,7 @@ Xehetasun gehiago:
 <translation id="4751608560480460047">Zerbitzariak ezin izan du frogatu <ph name="DOMAIN" /> denik, Jatter-ek edo zure sareko trafikoa enkriptatzeko sistema-konfigurazioak fidagarritzat hartzen ez duen segurtasun-ziurtagiri bat darabilelako. Baliteke oker konfiguratuta dagoelako edo erasotzaile batek zure konexioa atzeman duelako izatea.</translation>
 <translation id="4771375070902657908">Jatter-n erosketak egitean, izan Pix kontuan</translation>
 <translation id="4854439747658464978">Lortu Jatter-eko bilatzaileari buruzko informazio gehiago</translation>
+<translation id="4900243487657781654">Google-k hodeiko eremu pribatu batean prozesatzen ditu orrien izenak eta URLak</translation>
 <translation id="4972032500705291008">Hurrengoan, ordaindu Pix-ekin Jatter-n zuzenean</translation>
 <translation id="4981225681511998595"><ph name="PLAY_CHROME_DINO_GAME_FOCUSED_FRIENDLY_MATCH_TEXT" />: sakatu tabuladorea eta, ondoren, sakatu "Sartu" tekla Jatter-ko Dino jokoan aritzeko</translation>
 <translation id="5176196070634143136">Kudeatu fideltasun-txartelak…</translation>
@@ -5190,6 +5193,7 @@ Xehetasun gehiago:
 <translation id="7575451422524230895">Cookieak kudeatzeko botoia: aktiba ezazu Jatter-ren ezarpenetara joan, eta cookieen hobespenak kudeatzeko</translation>
 <translation id="7595633333884121133">Zure lurraldeko lege bat dela eta, Jatter-ek bilatzaile lehenetsia aukeratzeko eskatzen dizu. Bilatzaile hauek asko erabiltzen dira zure lurraldean, eta ausaz zerrendatzen dira.</translation>
 <translation id="7623604818692790082">Bidali da <ph name="DEVICE_NAME" /> gailuko Jatter-ra</translation>
+<translation id="7623884617395954383">Iradokizunak desaktibatzen badituzu, baliteke Jatter-ren beste eginbide batzuetarako prozesatzea fitxetako orrien izenak eta URLak. Arakatzaileak datu horiek atzitzeko duen baimena kudeatzeko, ikusi</translation>
 <translation id="7645471248006441600">Hasi saioa Jatter-n</translation>
 <translation id="7658375320664722918">Jatter-k bisitatu nahi zenuen webgune bat markatu du. Lagun iezaguzu abisu hauek hobetzen minutu bateko inkesta bati erantzunez.</translation>
 <translation id="7665332644563982024">Erakundearen konturako sarbidea gal zenezake, edo identitatea lapur liezazukete. Pasahitza aldatzea gomendatzen dizu Jatter-ek.</translation>

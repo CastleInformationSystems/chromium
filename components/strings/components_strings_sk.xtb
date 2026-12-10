@@ -5045,10 +5045,12 @@ Ak chcete skryť možnosti zaplatenia neskôr, prejdite do sekcie <ph name="BEGI
 <translation id="2411843740400129491">Práve ste zadali svoje heslo na podvodnom webe. Jatter odporúča skontrolovať uložené heslá, aby ste zabezpečili svoje účty.</translation>
 <translation id="2423415620704899512">Pri nákupoch v Jatter sa vám ako možnosť budú zobrazovať bezkartové spôsoby platby</translation>
 <translation id="2443371307821653176">Tlačidlo Spravovať spôsoby platby, ktorého aktivovaním môžete spravovať svoje platby a informácie o kreditných kartách v nastaveniach Chromu</translation>
+<translation id="2495869081994229892">Google spracúva názvy stránok a webové adresy v cloude</translation>
 <translation id="250802348211230245">Keď si túto kartu uložíte do tohto zariadenia, budú sa pri nákupoch v prehliadači Jatter automaticky dopĺňať jej údaje</translation>
 <translation id="2523703365774233403">Jatter sa pokúša doplniť vaše citlivé údaje v aplikácii <ph name="APP_NAME" />.</translation>
 <translation id="2618976337554757830">Túto kartu sa nepodarilo uložiť do Peňaženky Google. Namiesto toho bola uložená do Chromu v tomto zariadení.</translation>
 <translation id="2652834021504046907">Jatter sa pokúša upraviť nastavenia vypĺňania spôsobov platby.</translation>
+<translation id="2766604844623175426">Ak vyberiete alebo odignorujete návrh, Jatter sa prispôsobí, aby sa vám zobrazoval iba relevantný obsah</translation>
 <translation id="2804731744865700394">Spravujte v nastaveniach Chromu Bezpečné prehliadanie a ďalšie položky</translation>
 <translation id="2836693968443245496">Prejdite na kontrolu bezpečnosti Chromu</translation>
 <translation id="2846141214040992903">Spravovať, ktoré informácie z Chromu sa ukladajú vo vašom účte Google</translation>
@@ -5106,6 +5108,7 @@ Ak chcete skryť možnosti zaplatenia neskôr, prejdite do sekcie <ph name="BEGI
 <translation id="4751608560480460047">Tento server nedokázal potvrdiť, či ide o doménu <ph name="DOMAIN" />, pretože používa bezpečnostný certifikát, ktorý nie je pre Jatter alebo vašu systémovú konfiguráciu šifrovania internetovej návštevnosti dôveryhodný. Môže to byť spôsobené nesprávnou konfiguráciou alebo napadnutím vášho pripojenia útočníkom.</translation>
 <translation id="4771375070902657908">Pri nákupoch v Jatter sa vám ako možnosť bude zobrazovať Pix</translation>
 <translation id="4854439747658464978">Ďalšie informácie o vašom vyhľadávači v prehliadači Jatter</translation>
+<translation id="4900243487657781654">Google spracúva názvy a webové adresy stránok v súkromnom priestore v cloude</translation>
 <translation id="4972032500705291008">Nabudúce plaťte cez Pix priamo v Jatter</translation>
 <translation id="4981225681511998595"><ph name="PLAY_CHROME_DINO_GAME_FOCUSED_FRIENDLY_MATCH_TEXT" />, postupným stlačením klávesov Tab a Enter si zahrajte hru Dino Run v Jatter</translation>
 <translation id="5176196070634143136">Spravovať vernostné karty…</translation>
@@ -5188,6 +5191,7 @@ Ak chcete skryť možnosti zaplatenia neskôr, prejdite do sekcie <ph name="BEGI
 <translation id="7575451422524230895">Tlačidlo Spravovať súbory cookie, ktorého aktivovaním môžete spravovať predvoľby súborov cookie v nastaveniach Chromu</translation>
 <translation id="7595633333884121133">Na základe práva vo vašom regióne vás Jatter žiada, aby ste si vybrali predvolený vyhľadávač. Tieto vyhľadávače sú populárne vo vašom regióne a zobrazujú sa v náhodnom poradí.</translation>
 <translation id="7623604818692790082">Odoslané do Chromu vo vašom zariadení <ph name="DEVICE_NAME" /></translation>
+<translation id="7623884617395954383">Ak návrhy vypnete, názov stránky a webové adresy vašich kariet sa môžu naďalej spracúvať pre iné funkcie Chromu. Prístup prehliadača k týmto údajom môžete spravovať</translation>
 <translation id="7645471248006441600">Prihláste sa do Chromu</translation>
 <translation id="7658375320664722918">Jatter práve nahlásil web, ktorý ste sa pokúšali navštíviť. Vyplnením minútového prieskumu nám pomôžete tieto upozornenia zlepšiť.</translation>
 <translation id="7665332644563982024">Môžete stratiť prístup do účtu svojej organizácie alebo vám niekto môže ukradnúť totožnosť. Jatter odporúča, aby ste si ihneď zmenili heslo.</translation>

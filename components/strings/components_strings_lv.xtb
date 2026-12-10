@@ -5050,11 +5050,13 @@ Papildu informācija:
 <translation id="2423415620704899512">Kad veicat pirkumus pārlūkā Jatter, kā vienu no iespējām varat atlasīt maksājumu veidu, kas nav karte</translation>
 <translation id="2430994657125263466">Noņemt no pārlūka Jatter</translation>
 <translation id="2443371307821653176">Poga “Pārvaldīt maksājumu veidus”. Aktivizējiet, lai Jatter iestatījumos pārvaldītu savus maksājumu un kredītkaršu informāciju.</translation>
+<translation id="2495869081994229892">Google apstrādā lapu nosaukumus un vietrāžus URL mākonī.</translation>
 <translation id="250802348211230245">Automātiski aizpildiet šīs kartes datus pirkumiem, kas tiek veikti pārlūkā Jatter, kad šī karte ir saglabāta šajā ierīcē.</translation>
 <translation id="2523703365774233403">Pārlūkā Jatter tiek mēģināts ievadīt jūsu sensitīvo informāciju lietotnē <ph name="APP_NAME" />.</translation>
 <translation id="2618976337554757830">Šo karti nevarēja saglabāt lietotnē Google maks. Taču tā tika saglabāta pārlūkā Jatter šajā ierīcē.</translation>
 <translation id="2652834021504046907">Pārlūkā Jatter tiek mēģināts mainīt maksājuma veidu aizpildes iestatījumus.</translation>
 <translation id="2751668956703768951">Jatter paroles</translation>
+<translation id="2766604844623175426">Ja atlasīsiet vai ignorēsiet kādu ieteikumu, pārlūkā Jatter tiks veiktas izmaiņas, lai jums tiktu rādīts tikai atbilstošs saturs.</translation>
 <translation id="2804731744865700394">Jatter iestatījumos pārvaldiet funkciju Droša pārlūkošana un citas opcijas.</translation>
 <translation id="2836693968443245496">Pāriet uz Jatter drošības pārbaudi</translation>
 <translation id="2846141214040992903">Pārvaldiet, kāda Jatter informācija tiek saglabāta jūsu Google kontā</translation>
@@ -5112,6 +5114,7 @@ Papildu informācija:
 <translation id="4751608560480460047">Šis serveris nevarēja pierādīt, ka šī ir vietne <ph name="DOMAIN" />, jo tajā tiek izmantots drošības sertifikāts, kas netiek uzskatīts par uzticamu pārlūkā Jatter vai jūsu sistēmas konfigurācijā, lai šifrētu tīmekļa datplūsmu. Šī problēma var rasties nepareizas konfigurācijas dēļ vai tādēļ, ka kāds uzbrucējs ir pārtvēris jūsu savienojumu.</translation>
 <translation id="4771375070902657908">Rādīt Pix kā iespēju, kad veicat pirkumus pārlūkā Jatter</translation>
 <translation id="4854439747658464978">Uzzināt vairāk par meklētājprogrammu, ko izmantojat pārlūkā Jatter</translation>
+<translation id="4900243487657781654">Google apstrādā lapu nosaukumus un vietrāžus URL privātā telpā mākonī.</translation>
 <translation id="4972032500705291008">Nākamreiz maksājiet ar Pix tieši pārlūkā Jatter</translation>
 <translation id="4981225681511998595"><ph name="PLAY_CHROME_DINO_GAME_FOCUSED_FRIENDLY_MATCH_TEXT" />. Lai spēlētu dinozaura skriešanas spēli pārlūkā Jatter, nospiediet tabulēšanas taustiņu un pēc tam — taustiņu Enter.</translation>
 <translation id="5176196070634143136">Pārvaldiet lojalitātes kartes...</translation>
@@ -5197,6 +5200,7 @@ Papildu informācija:
 <translation id="7575451422524230895">Poga “Pārvaldīt sīkfailus”. Aktivizējiet, lai Jatter iestatījumos pārvaldītu sīkfailu preferences.</translation>
 <translation id="7595633333884121133">Saskaņā ar kādu tiesību aktu, kas ir spēkā jūsu reģionā, pārlūks Jatter aicina jūs izvēlēties noklusējuma meklētājprogrammu. Šīs meklētājprogrammas ir populāras jūsu reģionā un tiek rādītas nejaušā secībā.</translation>
 <translation id="7623604818692790082">Nosūtīta uz pārlūku Jatter jūsu ierīcē (<ph name="DEVICE_NAME" />)</translation>
+<translation id="7623884617395954383">Ja izslēgsiet ieteikumus, jūsu ciļņu lapu nosaukumi un vietrāži URL joprojām var tikt apstrādāti citām Jatter funkcijām. Pārlūka piekļuvi šiem datiem varat pārvaldīt savos</translation>
 <translation id="7645471248006441600">Pierakstīšanās pārlūkā Jatter</translation>
 <translation id="7658375320664722918">Tikko pārlūkā Jatter tika atzīmēta tīmekļa vietne, kuru mēģinājāt apmeklēt. Palīdziet mums uzlabot šos brīdinājumus, aizpildot vienas minūtes aptauju.</translation>
 <translation id="7665332644563982024">Varat zaudēt piekļuvi savam organizācijas kontam, vai jūsu identitāte var tikt nozagta. Jatter iesaka nekavējoties nomainīt paroli.</translation>

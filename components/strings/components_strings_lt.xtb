@@ -5054,11 +5054,13 @@ Papildoma išsami informacija:
 <translation id="2423415620704899512">Kai perkate naršyklėje „Jatter“, pateikiami ne kortelių mokėjimo metodai kaip parinktis</translation>
 <translation id="2430994657125263466">Pašalinti iš „Jatter“</translation>
 <translation id="2443371307821653176">Mygtukas „Tvarkyti mokėjimo metodus“; suaktyvinkite, kad būtų galima tvarkyti mokėjimų ir kredito kortelės informaciją „Jatter“ nustatymuose</translation>
+<translation id="2495869081994229892">„Google“ apdoroja puslapių pavadinimus ir URL debesyje</translation>
 <translation id="250802348211230245">Automatiškai užpildyti šios kortelės duomenis „Jatter“ atliekamiems pirkiniams, kai ji išsaugoma šiame įrenginyje</translation>
 <translation id="2523703365774233403">„Jatter“ bando užpildyti jūsų neskelbtiną informaciją programoje „<ph name="APP_NAME" />“.</translation>
 <translation id="2618976337554757830">Šios kortelės nepavyko išsaugoti „Google Wallet“. Vietoje to jis išsaugotas naršyklėje „Jatter“ šiame įrenginyje.</translation>
 <translation id="2652834021504046907">„Jatter“ bando keisti mokėjimo metodų pildymo nustatymus.</translation>
 <translation id="2751668956703768951">„Jatter“ slaptažodžiai</translation>
+<translation id="2766604844623175426">Jei pasirinksite pasiūlymą arba jo nepaisysite, „Jatter“ prisitaikys, kad matytumėte tik tai, kas jums aktualu</translation>
 <translation id="2804731744865700394">Tvarkykite Saugaus naršymo ir kitus duomenis „Jatter“ nustatymuose</translation>
 <translation id="2836693968443245496">Eiti į „Jatter“ saugos patikrą</translation>
 <translation id="2846141214040992903">Tvarkykite, kokią „Jatter“ informaciją išsaugote „Google“ paskyroje</translation>
@@ -5116,6 +5118,7 @@ Papildoma išsami informacija:
 <translation id="4751608560480460047">Šiam serveriui nepavyko patvirtinti, kad tai yra <ph name="DOMAIN" />, nes jis naudoja saugos sertifikatą, kuris nėra patikimas naršyklėje „Jatter“ arba jūsų žiniatinklio srauto šifruotės sistemos konfigūracijoje. Taip gali būti dėl netinkamos konfigūracijos ar dėl ryšį pertraukusio užpuolėjo.</translation>
 <translation id="4771375070902657908">Kai perkate naršyklėje „Jatter“, pateikiama „Pix“ parinktis</translation>
 <translation id="4854439747658464978">Sužinokite daugiau apie paieškos variklį naršyklėje „Jatter“</translation>
+<translation id="4900243487657781654">„Google“ apdoroja puslapių pavadinimus ir URL privačioje erdvėje debesyje</translation>
 <translation id="4972032500705291008">Kitą kartą mokėkite naudodami „Pix“ tiesiogiai naršyklėje „Jatter“</translation>
 <translation id="4981225681511998595"><ph name="PLAY_CHROME_DINO_GAME_FOCUSED_FRIENDLY_MATCH_TEXT" />, paspauskite tabuliavimo klavišą, tada – „Enter“, jei norite žaisti žaidimą „Dino Run“ naršyklėje „Jatter“.</translation>
 <translation id="5176196070634143136">Tvarkykite lojalumo korteles...</translation>
@@ -5201,6 +5204,7 @@ Papildoma išsami informacija:
 <translation id="7575451422524230895">Mygtukas „Tvarkyti slapukus“; suaktyvinkite, kad galėtumėte tvarkyti slapukų nuostatas „Jatter“ nustatymuose</translation>
 <translation id="7595633333884121133">Atsižvelgdama į jūsų regiono įstatymus, „Jatter“ prašo pasirinkti numatytąjį paieškos variklį. Šie paieškos varikliai populiarūs jūsų regione ir rodomi atsitiktine tvarka.</translation>
 <translation id="7623604818692790082">Išsiųsta į „Jatter“ įrenginyje „<ph name="DEVICE_NAME" />“</translation>
+<translation id="7623884617395954383">Jei išjungsite pasiūlymus, jūsų skirtukų puslapių pavadinimai ir URL vis tiek gali būti apdorojami, kad būtų galima teikti kitas „Jatter“ funkcijas. Naršyklės prieigą prie šių duomenų galite tvarkyti</translation>
 <translation id="7645471248006441600">Prisijungimas prie „Jatter“</translation>
 <translation id="7658375320664722918">„Jatter“ ką tik pažymėjo svetainę, kurioje bandėte apsilankyti. Padėkite mums tobulinti šiuos įspėjimus – dalyvaukite vienos minutės trukmės apklausoje.</translation>
 <translation id="7665332644563982024">Galite prarasti prieigą prie organizacijos paskyros arba gali būti pavogta tapatybė. „Jatter“ rekomenduoja pakeisti slaptažodį dabar.</translation>
