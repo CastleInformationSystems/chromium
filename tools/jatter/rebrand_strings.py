@@ -166,19 +166,15 @@ FAMILIES = [
     # Chromium". Every "Chromium" in their messages names the browser. Two
     # descriptions in ssl_errors_strings.grdp keep "Chromium Certificate
     # Transparency Policy", a real policy name, as curation. Their literal
-    # "Chrome" is still upstream's: see D8 section 5 of
-    # docs/jatter/m159-strings-review.md.
+    # "Chrome" is still upstream's unless the file is in the next group: see
+    # D8 section 5 of docs/jatter/m159-strings-review.md.
     ('chrome/app/password_manager_ui_strings.grdp', SOURCE, CHROMIUM,
      FLAG_CHROMIUM),
     ('components/autofill_payments_strings.grdp', SOURCE, CHROMIUM,
      FLAG_CHROMIUM),
     ('components/management_strings.grdp', SOURCE, CHROMIUM, FLAG_CHROMIUM),
     ('components/page_info_strings.grdp', SOURCE, CHROMIUM, FLAG_CHROMIUM),
-    ('components/reset_password_strings.grdp', SOURCE, CHROMIUM,
-     FLAG_CHROMIUM),
     ('components/search_engine_choice_strings.grdp', SOURCE, CHROMIUM,
-     FLAG_CHROMIUM),
-    ('components/security_interstitials_strings.grdp', SOURCE, CHROMIUM,
      FLAG_CHROMIUM),
     ('components/ssl_errors_strings.grdp', SOURCE, CHROMIUM, FLAG_CHROMIUM),
     ('ios/chrome/open_extension/strings/'
@@ -187,6 +183,16 @@ FAMILIES = [
     ('ios/chrome/share_extension/strings/'
      'ios_share_extension_chromium_strings.grd', SOURCE, CHROMIUM,
      FLAG_CHROMIUM),
+    # Literal "Chrome" too (D8 section 5, 2026-12-10), file by file. Upstream
+    # writes "Chrome" for the browser in these even in Chromium builds
+    # ("Chrome strongly recommends going back to safety"); they get the rules
+    # of generated_resources.grd. Real names stay as curation.
+    # The warning pages. Kept: "Chrome help center" in
+    # IDS_CONNECTION_HELP_MITM_SOFTWARE_DETAILS, a link to Google's Chrome Help.
+    ('components/reset_password_strings.grdp', SOURCE, SCRUB_CHROME,
+     FLAG_CHROME),
+    ('components/security_interstitials_strings.grdp', SOURCE, SCRUB_CHROME,
+     FLAG_CHROME),
 ]
 
 Family = collections.namedtuple('Family', 'kind steps flag')
@@ -643,6 +649,8 @@ XTB_FILE_RE = re.compile(r'<file\s+path="([^"]+\.xtb)"\s+lang="([^"]+)"')
 TRANSLATION_RE = re.compile(r'<translation id="(\d+)">(.*?)</translation>',
                             re.S)
 TRANSLATION_ID_RE = re.compile(r'<translation id="(\d+)">')
+IF_OR_MESSAGE_RE = re.compile(r'<if\s+expr="([^"]*)"\s*>|</if>|<message\s')
+GOOGLE_CHROME_EXPR_RE = re.compile(r'(?<!not )\b_google_chrome\b')
 ID_GRD = '''<?xml version="1.0" encoding="UTF-8"?>
 <grit latest_public_release="0" current_release="1">
   <outputs></outputs>
@@ -713,36 +721,64 @@ def grd_group(grd):
   return seen
 
 
+def google_chrome_only(text):
+  """Start offsets of the <message> tags of text that only Google Chrome
+  builds: those inside an <if> whose condition needs _google_chrome."""
+  starts, stack = set(), []
+  for m in IF_OR_MESSAGE_RE.finditer(text):
+    tag = m.group(0)
+    if tag == '</if>':
+      if stack:
+        stack.pop()
+    elif tag.startswith('<if'):
+      stack.append(bool(GOOGLE_CHROME_EXPR_RE.search(m.group(1))))
+    elif any(stack):
+      starts.add(m.start())
+  return starts
+
+
 def rekey_pairs(upstream, group):
   """Returns ([(upstream id, Jatter id, steps, Jatter's English)], number of
-  curated messages) for the messages of group that Jatter changed."""
-  up_blocks, our_blocks = [], []
+  curated messages) for the messages of group that Jatter changed.
+
+  A message that exists once for Google Chrome ("Chrome cannot process…") and
+  once for other builds ("Chromium cannot process…") becomes one Jatter
+  message, and both upstream copies have translations for it. The pairs from
+  copies that Jatter builds come first, so their translations win."""
+  up_blocks, our_blocks, branded = [], [], []
   for path in group:
     ours, theirs = read_file(path), blob(upstream, path)
     if theirs is None or theirs == ours:
       continue
     theirs_by_name = message_blocks(theirs)
+    only_google = google_chrome_only(theirs)
+    starts = collections.defaultdict(list)
+    for m in MESSAGE_RE.finditer(theirs):
+      starts[m.group(1)].append(m.start())
     for name, ours_list in message_blocks(ours).items():
       theirs_list = theirs_by_name.get(name)
       if not theirs_list or len(theirs_list) != len(ours_list):
         continue
-      for u, o in zip(theirs_list, ours_list):
+      for i, (u, o) in enumerate(zip(theirs_list, ours_list)):
         if normalize(u.block) != normalize(o.block):
           up_blocks.append(u.block)
           our_blocks.append(o.block)
+          branded.append(starts[name][i] in only_google)
   if not up_blocks:
     return [], 0
   pairs, curated = [], 0
-  for u, o in zip(message_ids(up_blocks), message_ids(our_blocks)):
+  for u, o, late in zip(message_ids(up_blocks), message_ids(our_blocks),
+                        branded):
     if not u or not o or u[0] == o[0]:
       continue
     for steps in REKEY_RULES:
       if apply_steps(steps, u[1]) == o[1]:
-        pairs.append((u[0], o[0], steps_used(steps, u[1]), o[1]))
+        pairs.append((late, (u[0], o[0], steps_used(steps, u[1]), o[1])))
         break
     else:
       curated += 1
-  return pairs, curated
+  pairs.sort(key=lambda p: p[0])  # Stable: keeps file order otherwise.
+  return [p for _, p in pairs], curated
 
 
 def rekey_xtb(text, upstream_text, pairs):

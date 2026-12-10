@@ -4991,13 +4991,34 @@ Lisateave:
 <translation id="1334357516811420510">Jatter mõistab vorme paremini ja saab need teie eest automaatselt täita</translation>
 <translation id="1373920417972778491">Paroolihalduri kasutamiseks koos macOS Keychainiga taaskäivitage Jatter ja lubage juurdepääs Keychainile. Teie vahelehed avanevad pärast taaskäivitamist uuesti.</translation>
 <translation id="1431664605040449917">See aadress on praegu salvestatud Jatter'i. Kui soovite seda Google'i teenustes kasutada, salvestage see oma Google'i kontole <ph name="ACCOUNT" />.</translation>
+<translation id="1443640414502255716">&lt;h4&gt;1. toiming: logige portaali sisse&lt;/h4&gt;
+    &lt;p&gt;Mõningates kohtades, näiteks kohvikutes ja lennujaamades tuleb teil WiFi-võrku sisse logida. Sisselogimislehe avamiseks külastage aadressi, mille alguses on &lt;code&gt;http://&lt;/code&gt;.&lt;/p&gt;
+    &lt;ol&gt;
+    &lt;li&gt;Minge mis tahes veebisaidile, mille aadressi alguses on &lt;code&gt;http://&lt;/code&gt;, näiteks &lt;a href="http://example.com" target="_blank"&gt;http://example.com&lt;/a&gt;.&lt;/li&gt;
+    &lt;li&gt;Interneti kasutamiseks logige avataval lehel sisse.&lt;/li&gt;
+    &lt;/ol&gt;
+    &lt;h4&gt;2. toiming: avage leht inkognito režiimis (ainult arvutis)&lt;/h4&gt;
+    &lt;p&gt;Avage leht, mida külastasite inkognito aknas.&lt;/p&gt;
+    &lt;p&gt;Kui leht avaneb, ei tööta Jatter'i laiendus õigesti. Vea parandamiseks lülitage laiendus välja.&lt;/p&gt;
+    &lt;h4&gt;3. toiming: värskendage operatsioonisüsteemi&lt;/h4&gt;
+    &lt;p&gt;Veenduge, et seade oleks ajakohane.&lt;/p&gt;
+    &lt;h4&gt;4. toiming: lülitage viirusetõrje ajutiselt välja&lt;/h4&gt;
+    &lt;p&gt;Näete seda viga juhul, kui teie viirusetõrjetarkvara pakub HTTPS-i kaitse või HTTPS-i skannimise funktsiooni. Viirusetõrje takistab Jatter'i turvafunktsioonide pakkumist.&lt;/p&gt;
+    &lt;p&gt;Probleemi lahendamiseks lülitage oma viirusetõrjetarkvara välja. Kui pärast tarkvara väljalülitamist leht töötab, lülitage turvaliste saitide kasutamisel ka edaspidi tarkvara välja.&lt;/p&gt;
+    &lt;p&gt;Kui olete lõpetanud, lülitage kindlasti viirusetõrjeprogramm uuesti sisse.&lt;/p&gt;
+    &lt;h4&gt;5. toiming: hankige abi&lt;/h4&gt;
+    &lt;p&gt;Kui viga ei kao, võtke ühendust veebisaidi omanikuga.&lt;/p&gt;</translation>
 <translation id="147131862892334365">Seda teavet ei saanud teie Google Walletisse salvestada. See salvestati selles seadmes hoopis Jatter'i. Jatter pakub järgmisel korral, kui seda kasutate, selle Walletisse salvestamist.</translation>
 <translation id="1506895793707833333">Makseviiside haldamine …</translation>
+<translation id="1557258687296416071">Jatter’il on sisseehitatud ohutusfunktsioonid, mis kaitsevad teid sirvimise ajal, näiteks Google’i ohutu sirvimine, mis <ph name="BEGIN_LINK" />tuvastas hiljuti andmepüügi<ph name="END_LINK" /> saidil, mida proovisite külastada. Andmepüügisaidid esinevad teie petmiseks teiste saitidena.<ph name="NEW_LINE" />Mõnikord ohustavad ründajad isegi tavaliselt turvalisi saite. <ph name="BEGIN_ERROR_LINK" />Andke meile teada<ph name="END_ERROR_LINK" />, kui arvate, et tegemist on veaga ja see sait ei kujuta endast ohtu.</translation>
 <translation id="1709168631498628958">Sisestasite äsja oma parooli petturlikule saidile. Jatter saab teid aidata. Oma parooli muutmiseks ja Google'i teavitamiseks sellest, et teie konto võib olla ohus, klõpsake valikul Konto kaitsmine.</translation>
+<translation id="1787240725409396360">Saidil, mida proovisite külastada, võivad ründajad meelitada teid tarkvara installima või näiteks paroole, telefoni- või krediitkaardinumbreid avaldama. Jatter soovitab tungivalt turvalisse keskkonda naasta. <ph name="BEGIN_LEARN_MORE_LINK" />Lisateave selle hoiatuse kohta<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="1805789002543781606">Te ei saa saiti <ph name="SITE" /> praegu külastada, sest veebisait saatis tagasi arusaamatud mandaadid, mida Jatter ei saa töödelda. Võrguvead ja -rünnakud on tavaliselt ajutised, nii et leht tõenäoliselt hiljem töötab.</translation>
 <translation id="1823855096555775080">Soovitus eemaldati Jatter'ist</translation>
 <translation id="2026063491153255134">Paroolihalduri kasutamiseks oma operatsioonisüsteemiga käivitage Jatter uuesti ja lubage juurdepääs oma arvuti paroolihaldurile. Pärast uuesti käivitamist avanevad teie vahelehed taas.</translation>
-<translation id="2346748244432086088">Kas eemaldada Jatter'ist krediitkaart?</translation>
+<translation id="2276053194404133476">„Teie arvutis olev tarkvara ei luba Jatter'il veebiga turvaliselt ühendust luua” (ainult Windowsi arvutid)</translation>
+<translation id="2286962478100798069">Jatter’il on sisseehitatud ohutusfunktsioonid, mis kaitsevad teid sirvimise ajal, näiteks Google’i ohutu sirvimine, mis <ph name="BEGIN_LINK" />tuvastas hiljuti pahavara<ph name="END_LINK" /> saidil, mida proovisite külastada.</translation>
+<translation id="2346748244432086088">Kas eemaldada Jatterist krediitkaart?</translation>
 <translation id="2400818836116289262">Jatter soovib enne seadete muutmist teie isiku kinnitada.</translation>
 <translation id="2411843740400129491">Sisestasite äsja oma parooli kahtlasele saidile. Teie kontode turvalisuse tagamiseks soovitab Jatter teil salvestatud paroole kohe kontrollida.</translation>
 <translation id="2430994657125263466">Eemalda Jatter'ist</translation>
@@ -5007,9 +5028,11 @@ Lisateave:
 <translation id="2751668956703768951">Jatter'i paroolid</translation>
 <translation id="3105081739466535061">Jatter logib, kuidas te funktsiooni kasutate, näiteks teie taotlused ja teie käitumine, kui nõustute soovitustega või eirate neid.</translation>
 <translation id="3127536536218818871">Jatter soovitab teil parooli lähtestada, kui kasutasite seda ka muudel saitidel.</translation>
+<translation id="3155505299131480085">Jatter'i kõrgeima taseme turvalisuse saavutamiseks <ph name="BEGIN_ENHANCED_PROTECTION_LINK" />lülitage sisse täiustatud kaitse<ph name="END_ENHANCED_PROTECTION_LINK" /></translation>
 <translation id="3353523650271374382">Teie administraator saab teha teie profiilil ja brauseris distantsilt muudatusi, analüüsida aruandluse kaudu brauseri teavet ning teha muid vajalikke ülesandeid. Selle seadme tegevusi võidakse hallata ka väljaspool Jatteri. <ph name="BEGIN_LINK" />Lisateave<ph name="END_LINK" /></translation>
 <translation id="3512067550150875106">Jatter'i brauser proovib kuvada paroole</translation>
-<translation id="3529920523510995297">See aitab Jatter'il keerukaid vorme paremini mõista ja täita, töödeldes andmeid turvaliselt Google'i serverites. Teie teave jääb privaatseks ja keegi ei vaata seda üle.</translation>
+<translation id="3527013153166094882">Tavaliselt loote saitidega turvaliselt ühenduse, kuid Jatter ei saanud seekord turvalist ühendust kasutada. Ründaja võib püüda teie võrguühendust pealt kuulata või seda muuta. <ph name="BEGIN_LEARN_MORE_LINK" />Lisateave selle hoiatuse kohta<ph name="END_LEARN_MORE_LINK" /></translation>
+<translation id="3529920523510995297">See aitab Jatteril keerukaid vorme paremini mõista ja täita, töödeldes andmeid turvaliselt Google'i serverites. Teie teave jääb privaatseks ja keegi ei vaata seda üle.</translation>
 <translation id="3740876577924802859">Teave teie Google'i kontolt <ph name="USER_EMAIL" /> aitab teil vorme Jatter'is kiiremini täita</translation>
 <translation id="3787897650779523211">Jatter’i brauser soovib enne seadete muutmist teie isiku kinnitada.</translation>
 <translation id="3800797733779596510">{NUM_SOURCES,plural, =1{Jatter lõpetab selle teabe soovitamise. Teie algset allikat ei kustutata.}other{Jatter lõpetab selle teabe soovitamise. Teie algseid allikaid ei kustutata.}}</translation>
@@ -5036,13 +5059,15 @@ Lisateave:
 <translation id="5572890964456163962">Võite kaotada juurdepääsu oma teenuse <ph name="ORG_NAME" /> kontole või teie identiteet võidakse varastada. Jatter soovitab teil kohe oma parooli muuta.</translation>
 <translation id="564848109725283998">Jatter'i brauser ei nõua enam paroolide automaatseks täitmiseks teie sõrmejälge</translation>
 <translation id="5804968484497875736">Teave teie Google'i kontolt <ph name="ACCOUNT" /> aitab teil vorme Jatter'is kiiremini täita</translation>
+<translation id="5818153827230270294">Jatter’il on sisseehitatud ohutusfunktsioonid, mis kaitsevad teid sirvimise ajal, näiteks Google’i ohutu sirvimine, mis on hiljuti <ph name="BEGIN_LINK" />tuvastanud kahjulikku tarkvara<ph name="END_LINK" /> saidil, mida proovisite külastada.</translation>
 <translation id="5872755899808794708">Selle probleemi põhjuseks on teie või kellegi teise installitud sertifikaat. Seda sertifikaati kasutatakse võrkude jälgimiseks ja ühenduste katkestamiseks ning Jatter ei usalda seda. Kuigi mõnel puhul on jälgimine seaduslik (nt kooli või ettevõtte võrgus), soovib Jatter tagada, et oleksite sellest teadlik ka juhul, kui te ei saa seda peatada. Jälgimine võib toimuda veebiühendusega brauseris või rakenduses.</translation>
 <translation id="5885196576174161817"><ph name="BEGIN_BOLD" />Teie vaikeotsingumootor võimaldab teil veebist otsida ja toetab Jatteri funktsioone<ph name="END_BOLD" />, nagu otsimine aadressiribalt ja veebilehtedel olevatelt piltidelt. Funktsioon ei pruugi olla saadaval, kui teie otsingumootor seda ei toeta.</translation>
 <translation id="5957369876129858933">Pääsuvõti • teie Jatter Profile</translation>
-<translation id="5994694614937148323">Kas eemaldada Jatter'ist aadress?</translation>
+<translation id="5994694614937148323">Kas eemaldada Jatterist aadress?</translation>
 <translation id="6315434318300858452">Jatter’i brauser proovib rakenduses <ph name="APP_NAME" /> sisestada teie delikaatset teavet.</translation>
 <translation id="6399964322097393610">Kui kasutate parooli, hoiatab Jatter teid, kui see on veebis avalikustatud. Selle käigus on teie paroolid ja kasutajanimed krüpteeritud, et mitte keegi (sh Google) ei saaks neid lugeda.</translation>
 <translation id="6440758084878438649">Halda aadresse …</translation>
+<translation id="6441910732626042205">Tavaliselt loote selle saidiga turvaliselt ühenduse, kuid Jatter ei saanud seekord turvalist ühendust kasutada. Ründaja võib püüda teie võrguühendust pealt kuulata või seda muuta. <ph name="BEGIN_LEARN_MORE_LINK" />Lisateave selle hoiatuse kohta<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="650698668730177063">Jatter soovitab teil organisatsiooni <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" /> parooli lähtestada, kui kasutasite seda ka muudel saitidel.</translation>
 <translation id="6523806858827890543">Jatter'is mõne muu automaattäite teenuse kasutamiseks lülitage see Androidi seadetes ja siin sisse</translation>
 <translation id="6735820346851984477">Jatter proovib kuvada delikaatset teavet.</translation>
@@ -5050,23 +5075,31 @@ Lisateave:
 <translation id="68531651112179465">Taaskäivitage Jatter</translation>
 <translation id="6853210402425378588">Turvalise ühenduse loomiseks peab kell olema õigesti seadistatud. See on nii, kuna sertifikaadid, mida veebisaidid kasutavad enda tuvastamiseks, kehtivad ainult teatud perioodi jooksul. Kuna teie seadme kell on vale, ei saa Jatter neid sertifikaate kinnitada.</translation>
 <translation id="6882668605843842568">Kas soovite töökoha aadressi Jatter'i automaattäitest eemaldada?</translation>
+<translation id="6992398308387587571">Rakendus ei luba Jatter'il selle saidiga ohutult ühendust luua</translation>
 <translation id="6998855880760840399">Täitke see kaart automaatselt Jatteris tehtud ostude puhul, kui see on salvestatud Google Payga kasutamiseks</translation>
 <translation id="7112073964714279959">Jatter pakub võimalust salvestada see rahakotti <ph name="IDS_AUTOFILL_GOOGLE_WALLET_TITLE" /> järgmisel korral, kui seda kasutate.</translation>
 <translation id="7227026625971485498">Jatter üritab paroolide sisestamiseks lülitada sisse Windows Hello.</translation>
+<translation id="7243440609991803284">Saidil, mida proovisite külastada, võivad ründajad installida kahjuliku tarkvara, mis varastab või kustutab näiteks teie paroolid, fotod, sõnumid või krediitkaardinumbrid. Jatter soovitab tungivalt turvalisse keskkonda naasta. <ph name="BEGIN_LEARN_MORE_LINK" />Lisateave selle hoiatuse kohta<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="7278169518018955199">Kliendikaartide haldamine …</translation>
 <translation id="7315233583169649042">Võite kaotada juurdepääsu oma Google'i kontole. Jatter soovitab teil kohe oma parooli muuta. Teil palutakse sisse logida.</translation>
 <translation id="7343480903878203987">Teie Google Walleti seaded rakenduvad Jatter'ist salvestatud teabele</translation>
 <translation id="7413403943200348112">Halda makseviise …</translation>
 <translation id="7595633333884121133">Teie piirkonna seaduste põhjal palub Jatter teil valida oma vaikeotsingumootori. Need otsingumootorid on teie piirkonnas populaarsed ja need kuvatakse juhuslikus järjestuses.</translation>
+<translation id="7658375320664722918">Jatter märkis äsja veebisaidi, mida proovisite külastada. Aidake meil neid hoiatusi täiustada, vastates 1-minutilisele küsitlusele.</translation>
 <translation id="7665332644563982024">Võite kaotada juurdepääsu oma organisatsiooni kontole või teie identiteet võidakse varastada. Jatter soovitab teil kohe oma parooli muuta.</translation>
 <translation id="7685843087050189216">Jatter’i brauser proovib kuvada delikaatset teavet.</translation>
 <translation id="7754652526634166111">Saate oma otsingumootorit Jatteri seadetes alati muuta.</translation>
 <translation id="7948902316925337630">Kinnitage oma isik, et Jatter saaks teie makseteabe sisestada.</translation>
 <translation id="7969585368843629592">Käivita Jatter uuesti</translation>
 <translation id="8230770143715446593">Kinnituskoodide automsuurendamiseksaatne täitmine saitidel, mis kasutavad neid teie turvalisuse . Jatter saab need koodid teie Gmailist. <ph name="BEGIN_LINK" />Lisateave selle funktsiooni kohta<ph name="LINK_END" /></translation>
+<translation id="8248936382635214118">Teave selle kohta, kuidas Jatter teie paroole kaitseb</translation>
+<translation id="8316078631880294236">Saidil, mida proovisite külastada, võivad ründajad meelitada teid installima kahjulikku tarkvara, mis mõjutab teie sirvimisviisi – näiteks muutes teie avalehte või näidates teile külastatavatel saitidel lisareklaame. Kahju vältimiseks soovitab Jatter tungivalt turvalisse keskkonda naasta. <ph name="BEGIN_LEARN_MORE_LINK" />Lisateave selle hoiatuse kohta<ph name="END_LEARN_MORE_LINK" /></translation>
+<translation id="8365366153638540219">Tavaliselt loote saitidega turvaliselt ühenduse, kuid Jatter ei saanud seekord turvalist ühendust kasutada. Ründaja võib püüda teie võrguühendust pealt kuulata või seda muuta. <ph name="LEARN_MORE" /></translation>
+<translation id="8387801832323880984">Tavaliselt loote selle saidiga turvaliselt ühenduse, kuid Jatter ei saanud seekord turvalist ühendust kasutada. Ründaja võib püüda teie võrguühendust pealt kuulata või seda muuta. <ph name="LEARN_MORE" /></translation>
 <translation id="8478925545881460368">See server ei suutnud tõestada, et tegemist on domeeniga <ph name="DOMAIN" />, kuna kasutab turbesertifikaati, mida Jatter või teie süsteemi veebiliikluse krüpteerimise seadistus ei usalda. Põhjuseks võib olla vale seadistus või teie ühendusele juurdepääsu saanud ründaja. <ph name="BEGIN_VIEW_CERTIFICATE_LINK" />Kuva sertifikaat<ph name="END_VIEW_CERTIFICATE_LINK" /></translation>
+<translation id="8821498722635066276">Turvalisuse tagamiseks ei luba teie organisatsioon Jatter’is paroole korduvalt kasutada. Paroolid on Jatter’is kasutaja privaatsuse kaitsmiseks krüpteeritud.</translation>
 <translation id="8875002305122837932">Jatter aitab teil oma Google'i kontot kaitsta ja parooli muuta.</translation>
-<translation id="8935581197621239581">Kas eemaldada Jatter'ist vormi soovitus?</translation>
+<translation id="8935581197621239581">Kas eemaldada Jatterist vormi soovitus?</translation>
 <translation id="8950263190974688132">Sait <ph name="SITE" /> kasutab teie teabe kaitsmiseks tavaliselt krüpteerimist. Kui Jatter püüdis seekord saidiga <ph name="SITE" /> ühendust luua, tagastas veebisait ebatavalised ja valed mandaadid. See võib juhtuda siis, kui ründaja proovib teeselda, et on sait <ph name="SITE" />, või WiFi sisselogimisekraan on ühenduse katkestanud. Teie teave on endiselt kaitstud, sest Jatter peatas ühenduse enne andmevahetust.</translation>
 <translation id="8968256367973228581">Jatter'i brauser proovib täita teie parooli rakenduses <ph name="APP_NAME" />.</translation>
 <translation id="904939888875150363">Jatter saab automaatselt täita keerukaid välju, mida tavaline automaattäide ei pruugi tuvastada.</translation>

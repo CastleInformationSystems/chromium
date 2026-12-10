@@ -4993,9 +4993,27 @@ Lisätietoja:
 <translation id="1145151315518622388">Hakukone Jatterissa</translation>
 <translation id="1334357516811420510">Jatter tulkitsee lomakkeita paremmin ja voi täyttää ne automaattisesti nopeammin</translation>
 <translation id="1373920417972778491">Jos haluat käyttää Salasanoja macOS-avainnipun kanssa, käynnistä Jatter uudelleen ja salli pääsy avainnippuun. Välilehdet avataan uudelleen uudelleenkäynnistyksen jälkeen.</translation>
+<translation id="1443640414502255716">&lt;h4&gt;Vaihe 1: Kirjaudu portaaliin&lt;/h4&gt;
+    &lt;p&gt;Kahviloiden, lentokenttien ja joidenkin muiden paikkojen Wi-Fi-verkot voivat edellyttää kirjautumista. Voit avata kirjautumissivun siirtymällä sivulle, jonka osoitteen alkuosa on &lt;code&gt;http://&lt;/code&gt;.&lt;/p&gt;
+    &lt;ol&gt;
+    &lt;li&gt;Siirry mille tahansa &lt;code&gt;http://&lt;/code&gt;-alkuiselle sivustolle, esim. &lt;a href="http://example.com" target="_blank"&gt;http://example.com&lt;/a&gt;.&lt;/li&gt;
+    &lt;li&gt;Kirjaudu sisään avautuvan sivun kautta, niin voit käyttää internetiä.&lt;/li&gt;
+    &lt;/ol&gt;
+    &lt;h4&gt;Vaihe 2: Avaa sivu incognito-tilassa (vain tietokoneella)&lt;/h4&gt;
+    &lt;p&gt;Avaa incognito-ikkunassa sivu, jolla olit.&lt;/p&gt;
+    &lt;p&gt;Jos sivu aukeaa, Jatter-laajennus ei toimi oikein. Voit korjata virheen poistamalla laajennuksen käytöstä.&lt;/p&gt;
+    &lt;h4&gt;Vaihe 3: Päivitä käyttöjärjestelmäsi&lt;/h4&gt;
+    &lt;p&gt;Varmista, että laitteesi on päivitetty.&lt;/p&gt;
+    &lt;h4&gt;Vaihe 4: Poista virustorjuntaohjelmisto käytöstä väliaikaisesti&lt;/h4&gt;
+    &lt;p&gt;Näet tämän virheen, jos käyttämäsi virustorjuntaohjelmiston HTTPS-suojaus tai HTTPS-skannaus estää Chromen tietoturvatoimintojen käytön.&lt;/p&gt;
+    &lt;p&gt;Voit korjata ongelman poistamalla virustorjuntaohjelmiston käytöstä. Jos sivu toimii ohjelmiston sammuttamisen jälkeen, poista ohjelmisto käytöstä käydessäsi turvallisilla sivustoilla.&lt;/p&gt;
+    &lt;p&gt;Muista ottaa virustorjuntaohjelmisto takaisin käyttöön, kun olet valmis.&lt;/p&gt;
+    &lt;h4&gt;Vaihe 5: Pyydä lisäapua&lt;/h4&gt;
+    &lt;p&gt;Jos näet virheen vieläkin, ota yhteyttä verkkosivuston omistajaan.&lt;/p&gt;</translation>
 <translation id="147131862892334365">Tietoja ei voitu tallentaa Google Walletiin. Ne on sen sijaan tallennettu Chromeen tällä laitteella. Jatter tarjoutuu tallentamaan tiedot Walletiin seuraavan kerran, kun käytät sitä.</translation>
 <translation id="1506895793707833333">Muuta maksutapoja…</translation>
 <translation id="1709168631498628958">Lisäsit juuri salasanasi petolliselle sivustolle. Jatter voi auttaa. Valitse Suojaa tili, niin voit vaihtaa salasanasi ja Googlelle ilmoitetaan tilin mahdollisesta vaarantumisesta.</translation>
+<translation id="1787240725409396360">Hyökkääjät sivustolla, jolle yritit siirtyä, voivat yrittää huijata sinua asentamaan ohjelmistoja tai paljastamaan esimerkiksi salasanojasi, puhelinnumeroitasi tai credit-korttisi numeroita. Jatter suosittelee, että siirryt takaisin turvalliselle sivustolle. <ph name="BEGIN_LEARN_MORE_LINK" />Lue lisää tästä varoituksesta<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="1805789002543781606">Et voi siirtyä sivustoon <ph name="SITE" /> tällä hetkellä, koska sivusto lähetti salatut kirjautumistiedot, joita Jatter ei osaa käsitellä. Verkkovirheet ja hyökkäykset ovat yleensä väliaikaisia, joten sivu toimii luultavasti myöhemmin.</translation>
 <translation id="2026063491153255134">Jos haluat käyttää Salasanoja käyttöjärjestelmäsi kanssa, käynnistä Jatter uudelleen ja salli pääsy tietokoneesi Salasanoihin. Välilehdet avataan uudelleen uudelleenkäynnistyksen jälkeen.</translation>
 <translation id="2346748244432086088">Poistetaanko luottokortti Jatterista?</translation>
@@ -5009,6 +5027,7 @@ Lisätietoja:
 <translation id="3127536536218818871">Jatter suosittelee salasanan vaihtamista, jos olet käyttänyt sitä myös muilla sivustoilla.</translation>
 <translation id="3353523650271374382">Järjestelmänvalvoja voi tehdä muutoksia profiiliin ja selaimeen etänä, analysoida selaimen tietoja raporttien avulla ja tehdä muita tarvittavia tehtäviä. Toimintaa tällä laitteella saatetaan ylläpitää myös Jatterin ulkopuolelta. <ph name="BEGIN_LINK" />Lue lisää<ph name="END_LINK" /></translation>
 <translation id="3512067550150875106">Jatter-selain yrittää näyttää salasanoja</translation>
+<translation id="3527013153166094882">Muodostat yleensä yhteyden sivustoihin suojatusti, mutta Jatter ei voinut tällä kertaa käyttää turvallista yhteyttä. Hyökkääjä saattaa yrittää salakuunnella tai muokata verkkoyhteyttäsi. <ph name="BEGIN_LEARN_MORE_LINK" />Lisätietoja tästä varoituksesta<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="3529920523510995297">Auta Jatteria ymmärtämään ja täyttämään monimutkaisia lomakkeita paremmin käsittelemällä dataa turvallisesti Googlen palvelimilla. Tietosi pysyvät yksityisinä, eikä niitä tarkasteta.</translation>
 <translation id="3787897650779523211">Jatter-selain haluaa vahvistaa henkilöllisyytesi ennen asetusten muuttamista</translation>
 <translation id="3800797733779596510">{NUM_SOURCES,plural, =1{Jatter ei enää ehdota näitä tietoja. Alkuperäistä lähdettä ei poisteta.}other{Jatter ei enää ehdota näitä tietoja. Alkuperäisiä lähteitä ei poisteta.}}</translation>
@@ -5038,6 +5057,7 @@ Lisätietoja:
 <translation id="6315434318300858452">Jatter-selain yrittää täyttää arkaluontoisia tietoja: <ph name="APP_NAME" />.</translation>
 <translation id="6399964322097393610">Kun käytät salasanaa, Jatter varoittaa, jos se on julkaistu verkossa. Tätä varten salasanat ja käyttäjänimet salataan, joten kukaan (myöskään Google) ei voi lukea niitä.</translation>
 <translation id="6440758084878438649">Hallinnoi osoitteita…</translation>
+<translation id="6441910732626042205">Muodostat yleensä yhteyden tähän sivustoon suojatusti, mutta Jatter ei voinut tällä kertaa käyttää turvallista yhteyttä. Hyökkääjä saattaa yrittää salakuunnella tai muokata verkkoyhteyttäsi. <ph name="BEGIN_LEARN_MORE_LINK" />Lisätietoja tästä varoituksesta<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="650698668730177063">Jatter suosittelee organisaation <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" /> salasanasi vaihtamista, jos olet käyttänyt sitä myös muilla sivustoilla.</translation>
 <translation id="6735820346851984477">Jatter yrittää näyttää arkaluontoisia tietoja</translation>
 <translation id="68531651112179465">Käynnistä Jatter uudelleen.</translation>
@@ -5045,16 +5065,22 @@ Lisätietoja:
 <translation id="6998855880760840399">Täytä kortin tiedot automaattisesti Jatterissa tehtäviä ostoksia varten, kun se on tallennettu Google Payhin</translation>
 <translation id="7112073964714279959">Jatter tarjoutuu tallentamaan tiedot (<ph name="IDS_AUTOFILL_GOOGLE_WALLET_TITLE" />) seuraavan kerran, kun käytät sitä</translation>
 <translation id="7227026625971485498">Jatter yrittää laittaa Windows Hellon päälle salasanojen täyttämistä varten.</translation>
+<translation id="7243440609991803284">Hyökkääjät sivustolla, jolle yritit siirtyä, voivat asentaa haittaohjelmia, jotka varastavat tai poistavat esimerkiksi salasanojasi, kuviasi, viestejäsi tai credit-korttisi numeroita. Jatter suosittelee, että siirryt takaisin turvalliselle sivustolle. <ph name="BEGIN_LEARN_MORE_LINK" />Lue lisää tästä varoituksesta<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="7278169518018955199">Hallinnoi kanta-asiakaskortteja…</translation>
 <translation id="7315233583169649042">Saatat menettää Google-tilisi käyttöoikeuden. Jatter suosittelee vaihtamaan salasanan nyt. Sinua pyydetään kirjautumaan sisään.</translation>
 <translation id="7413403943200348112">Hallinnoi maksutapoja…</translation>
 <translation id="7595633333884121133">Alueesi lakien perusteella Jatter pyytää sinua valitsemaan oletushakukoneen. Nämä hakukoneet ovat suosittuja alueellasi ja näkyvät satunnaisessa järjestyksessä.</translation>
+<translation id="7658375320664722918">Jatter on juuri tehnyt ilmoituksen sivustosta, jolle yritit siirtyä. Auta meitä parantamaan näitä varoituksia vastaamalla minuutin mittaiseen kyselyyn.</translation>
 <translation id="7665332644563982024">Voit menettää organisaatiosi tilin käyttöoikeuden tai joutua identiteettivarkauden uhriksi. Jatter suosittelee vaihtamaan salasanan välittömästi.</translation>
 <translation id="7685843087050189216">Jatter-selain yrittää näyttää arkaluontoisia tietoja</translation>
 <translation id="7754652526634166111">Voit vaihtaa hakukoneen milloin tahansa Jatterin asetuksista.</translation>
 <translation id="7948902316925337630">Vahvistaa henkilöllisyytesi, jotta Jatter voi täyttää maksutietosi.</translation>
 <translation id="7969585368843629592">Käynnistä Jatter uudelleen</translation>
 <translation id="8230770143715446593">Täytä automaattisesti vahvistuskoodit, joita sivustot käyttävät turvallisuuden parantamiseen. Jatter voi saada koodit Gmailista. <ph name="BEGIN_LINK" />Tutustu ominaisuuteen tarkemmin<ph name="LINK_END" /></translation>
+<translation id="8248936382635214118">Lue, miten Jatter suojelee salasanojasi.</translation>
+<translation id="8316078631880294236">Hyökkääjät sivustolla, jolle yritit siirtyä, voivat yrittää huijata sinua asentamaan haittaohjelmia, jotka vaikuttavat selauskokemukseen. Ne voivat esimerkiksi vaihtaa aloitussivusi tai näyttää ylimääräisiä mainoksia avaamillasi sivustoilla. Jatter suosittelee, että siirryt takaisin turvalliselle sivustolle. <ph name="BEGIN_LEARN_MORE_LINK" />Lisätietoja tästä varoituksesta<ph name="END_LEARN_MORE_LINK" /></translation>
+<translation id="8365366153638540219">Muodostat yleensä yhteyden sivustoihin suojatusti, mutta Jatter ei voinut tällä kertaa käyttää turvallista yhteyttä. Hyökkääjä saattaa yrittää salakuunnella tai muokata verkkoyhteyttäsi. <ph name="LEARN_MORE" /></translation>
+<translation id="8387801832323880984">Muodostat yleensä yhteyden tähän sivustoon suojatusti, mutta Jatter ei voinut tällä kertaa käyttää turvallista yhteyttä. Hyökkääjä saattaa yrittää salakuunnella tai muokata verkkoyhteyttäsi. <ph name="LEARN_MORE" /></translation>
 <translation id="8478925545881460368">Palvelin ei voinut todistaa olevansa <ph name="DOMAIN" />, koska se käyttää suojausvarmennetta, johon Jatter tai järjestelmän määritykset eivät luota verkkoliikenteen salauksessa. Tämä voi johtua määritysvirheestä tai yhteytesi siepanneesta hyökkääjästä. <ph name="BEGIN_VIEW_CERTIFICATE_LINK" />Näytä varmenne<ph name="END_VIEW_CERTIFICATE_LINK" /></translation>
 <translation id="8875002305122837932">Jatter voi auttaa suojaamaan Google-tiliäsi ja vaihtamaan salasanasi.</translation>
 <translation id="8935581197621239581">Poistetaanko lomake-ehdotus Jatterista?</translation>

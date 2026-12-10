@@ -4990,12 +4990,33 @@ Farðu í <ph name="BEGIN_LINK" />greiðslustillingar<ph name="END_LINK" /> til 
 <translation id="1334357516811420510">Jatter skilur eyðublöð betur og er fljótari að fylla þau út sjálfkrafa fyrir þig</translation>
 <translation id="1373920417972778491">Til að nota Aðgangsorðastjórnun með macOS Keychain skaltu endurræsa Jatter og veita Keychain aðgang. Fliparnir þínir opnast aftur eftir endurræsingu.</translation>
 <translation id="1431664605040449917">Þetta heimilisfang er vistað á Jatter eins og stendur. Til að nota það í Google-vörum skaltu vista það á Google-reikningnum þínum: <ph name="ACCOUNT" />.</translation>
+<translation id="1443640414502255716">&lt;h4&gt;Skref 1: Skráðu þig inn á gáttina&lt;/h4&gt;
+    &lt;p&gt;Þegar þú notar Wi-Fi net á stöðum eins og kaffihúsum og flugvöllum þarftu að skrá þig inn. Innskráningarsíðan birtist þegar þú ferð á síðu sem notar &lt;code&gt;http://&lt;/code&gt;.&lt;/p&gt;
+    &lt;ol&gt;
+    &lt;li&gt;Farðu á vefsvæði sem byrjar á &lt;code&gt;http://&lt;/code&gt;, eins og &lt;a href="http://example.com" target="_blank"&gt;http://example.com&lt;/a&gt;.&lt;/li&gt;
+    &lt;li&gt;Á innskráningarsíðunni sem opnast skráirðu þig inn til að nota internetið.&lt;/li&gt;
+    &lt;/ol&gt;
+    &lt;h4&gt;Skref 2: Opnaðu síðuna í huliðsstillingu (aðeins í tölvu)&lt;/h4&gt;
+    &lt;p&gt;Opnaðu síðuna sem þú fórst á í huliðsglugga.&lt;/p&gt;
+    &lt;p&gt;Ef síðan opnast er vandamálið það að viðbót í Jatter virkar ekki rétt. Slökktu á viðbótinni til að leysa vandann.&lt;/p&gt;
+    &lt;h4&gt;Skref 3: Uppfærðu stýrikerfið&lt;/h4&gt;
+    &lt;p&gt;Gakktu úr skugga um að nýjustu uppfærslur hafi verið settar upp í tækinu.&lt;/p&gt;
+    &lt;h4&gt;Skref 4: Slökktu tímabundið á vírusvörn&lt;/h4&gt;
+    &lt;p&gt;Þú sérð þessa villu ef þú notar vírusvörn sem býður upp á HTTPS-vörn eða HTTPS-skönnun. Vírusvörnin kemur í veg fyrir að Jatter geti tryggt öryggi.&lt;/p&gt;
+    &lt;p&gt;Til að leysa vandann skaltu slökkva á vírusvarnarforritinu. Ef síðan virkar eftir að þú slekkur á forritinu skaltu slökkva á því þegar þú ferð á örugg vefsvæði.&lt;/p&gt;
+    &lt;p&gt;Mundu að kveikja aftur á vírusvörninni að því loknu.&lt;/p&gt;
+    &lt;h4&gt;Skref 5: Leitaðu meiri hjálpar&lt;/h4&gt;
+    &lt;p&gt;Ef þú færð áfram sömu villu skaltu hafa samband við eiganda vefsvæðisins.&lt;/p&gt;</translation>
 <translation id="147131862892334365">Ekki tókst að vista þessar upplýsingar í Google-veski. Í staðinn voru þær vistaðar í Jatter í þessu tæki. Jatter mun bjóðast til að vista þær í Veski næst þegar þú notar það.</translation>
 <translation id="1506895793707833333">Stjórna greiðslumátum...</translation>
+<translation id="1557258687296416071">Jatter er með innbyggða öryggiseiginleika sem vernda þig þegar þú skoðar vefinn, t.d. örugg vefskoðun Google sem <ph name="BEGIN_LINK" />greindi nýlega vefveiðar<ph name="END_LINK" /> á vefsvæðinu sem þú reyndir að opna. Vefsvæði sem stunda vefveiðar birtast undir fölsku flaggi til að blekkja þig.<ph name="NEW_LINE" />Jafnvel vefsvæði sem eru almennt örugg eiga það til að lenda í klóm tölvuþrjóta. <ph name="BEGIN_ERROR_LINK" />Láttu okkur vita<ph name="END_ERROR_LINK" /> ef þú telur þetta vera mistök og að þetta vefsvæði sé ekki skaðlegt.</translation>
 <translation id="1709168631498628958">Þú varst að slá aðgangsorðið þitt inn á villandi vefsvæði. Jatter getur aðstoðað. Smelltu á „Vernda reikning“ til að breyta lykilorðinu þínu og láta Google vita að reikningurinn þinn sé hugsanlega í hættu.</translation>
+<translation id="1787240725409396360">Árásaraðilar á vefsvæðinu sem þú reyndir að opna gætu reynt að plata þig til að setja upp hugbúnað eða afhjúpa atriði á borð við aðgangsorðið þitt, símanúmer eða kreditkortanúmer. Jatter mælir eindregið með því að þú lokir vefsvæðinu. <ph name="BEGIN_LEARN_MORE_LINK" />Nánar um þessa viðvörun<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="1805789002543781606">Þú getur ekki heimsótt <ph name="SITE" /> í augnablikinu vegna þess að vefsvæðið sendi dulkóðuð skilríki sem Jatter getur ekki unnið úr. Netkerfisvillur og árásir ganga yfirleitt fljótt yfir svo síðan mun líklega virka aftur síðar.</translation>
 <translation id="1823855096555775080">Tillaga fjarlægð úr Jatter</translation>
 <translation id="2026063491153255134">Til að nota Aðgangsorðastjórnun með stýrikerfinu þínu skaltu endurræsa Jatter og veita aðgang að aðgangsorðastjórnun tölvunnar. Fliparnir þínir opnast aftur eftir endurræsingu.</translation>
+<translation id="2276053194404133476">„Hugbúnaður í tölvunni þinni hindrar Jatter í að tengjast netinu á öruggan máta“ (einungis Windows-tölvur)</translation>
+<translation id="2286962478100798069">Jatter er með innbyggða öryggiseiginleika sem vernda þig þegar þú skoðar vefinn, t.d. örugg vefskoðun Google sem <ph name="BEGIN_LINK" />greindi nýlega spilliforrit<ph name="END_LINK" /> á vefsvæðinu sem þú reyndir að opna.</translation>
 <translation id="2346748244432086088">Fjarlægja kreditkort úr Jatter?</translation>
 <translation id="2400818836116289262">Jatter vill staðfesta að þetta sért þú áður en þú breytir stillingum</translation>
 <translation id="2411843740400129491">Þú gafst upp aðgangsorðið þitt á svindlsíðu. Jatter mælir með því að þú athugir vistuðu aðgangsorðin þín núna til að tryggja öryggi reikninganna þinna.</translation>
@@ -5006,8 +5027,10 @@ Farðu í <ph name="BEGIN_LINK" />greiðslustillingar<ph name="END_LINK" /> til 
 <translation id="2751668956703768951">Aðgangsorð í Jatter</translation>
 <translation id="3105081739466535061">Jatter skráir hvernig þú notar eiginleikann, til dæmis beiðnirnar þínar og hegðun þína þegar þú samþykkir eða hunsar tillögur</translation>
 <translation id="3127536536218818871">Jatter mælir með því að þú endurstillir aðgangsorðið þitt ef þú notaðir það einnig á öðrum síðum.</translation>
+<translation id="3155505299131480085"><ph name="BEGIN_ENHANCED_PROTECTION_LINK" />Kveiktu á aukinni vörn<ph name="END_ENHANCED_PROTECTION_LINK" /> til að fá hámarksöryggi Jatter.</translation>
 <translation id="3353523650271374382">Kerfisstjórinn þinn getur breytt prófíl- og vafrastillingunum þínum með fjaraðgangi, greint upplýsingar um vafrann í gegnum tilkynningar og innt önnur nauðsynleg verkefni af hendi. Einnig er hægt er að hafa umsjón með aðgerðum í þessu tæki utan Jatter. <ph name="BEGIN_LINK" />Nánar<ph name="END_LINK" /></translation>
 <translation id="3512067550150875106">Jatter-vafri er að reyna að birta aðgangsorð</translation>
+<translation id="3527013153166094882">Yfirleitt tengistu vefsvæðum á öruggan hátt en Jatter gat ekki notað örugga tengingu í þetta sinn. Árásaraðili gæti verið að reyna að hlera eða breyta nettengingunni þinni. <ph name="BEGIN_LEARN_MORE_LINK" />Nánar um þessa viðvörun<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="3529920523510995297">Auðveldaðu Jatter að greina og fylla út flókin eyðublöð með því að vinna úr gögnum á öruggan hátt á þjónum Google. Upplýsingarnar þínar eru áfram lokaðar og enginn fer yfir þær.</translation>
 <translation id="3740876577924802859">Með upplýsingum af Google-reikningnum þínum <ph name="USER_EMAIL" /> geturðu fyllt eyðublöð út hraðar í Jatter</translation>
 <translation id="3787897650779523211">Jatter-vafrinn vill staðfesta að þetta sért þú áður en þú breytir stillingum</translation>
@@ -5019,7 +5042,7 @@ Farðu í <ph name="BEGIN_LINK" />greiðslustillingar<ph name="END_LINK" /> til 
 <translation id="4578429788436338836">Jatter <ph name="BEGIN_EMPHASIS" />vistar ekki<ph name="END_EMPHASIS" />:
           <ph name="BEGIN_LIST" />
             <ph name="LIST_ITEM" />Vafraferilinn þinn
-            <ph name="LIST_ITEM" />Fótspor og vefsvæðagögn
+            <ph name="LIST_ITEM" />Fótspor og vefvæðagögn
             <ph name="LIST_ITEM" />Upplýsingar sem eru færðar inn í eyðublöð
           <ph name="END_LIST" /></translation>
 <translation id="4740686722055949049">Þessi vafri er ekki í umsjón fyrirtækis eða stofnunar Hægt er að hafa umsjón með aðgerðum í þessu tæki utan Jatter. <ph name="BEGIN_LINK" />Nánar<ph name="END_LINK" /></translation>
@@ -5035,6 +5058,7 @@ Farðu í <ph name="BEGIN_LINK" />greiðslustillingar<ph name="END_LINK" /> til 
 <translation id="5572890964456163962">Þú gætir glatað aðganginum að <ph name="ORG_NAME" /> reikningnum þínum eða orðið fyrir auðkennisstuldi. Jatter mælir með því að þú skiptir um aðgangsorð núna.</translation>
 <translation id="564848109725283998">Jatter-vafri krefst ekki lengur fingrafars frá þér til að fylla aðgangsorð út sjálfvirkt</translation>
 <translation id="5804968484497875736">Með upplýsingum af Google-reikningnum þínum <ph name="ACCOUNT" /> geturðu fyllt eyðublöð út hraðar í Jatter</translation>
+<translation id="5818153827230270294">Jatter er með innbyggða öryggiseiginleika sem vernda þig þegar þú skoðar vefinn, t.d. örugg vefskoðun Google sem <ph name="BEGIN_LINK" />greindi nýlega skaðlegan hugbúnað<ph name="END_LINK" /> á vefsvæðinu sem þú reyndir að opna.</translation>
 <translation id="5872755899808794708">Þetta vandamál tengist vottorði sem þú eða einhver annar setti upp í tækinu þínu. Vitað er að þetta vottorð er notað til að fylgjast með og grípa inn í netkerfi og Jatter treystir því ekki. Þrátt fyrir að notkun þess geti í einhverjum tilvikum átt rétt á sér, svo sem á skóla- eða fyrirtækjaneti, vill Jatter tryggja að þú vitir af því, þótt þú getir ekki komið í veg fyrir notkun þess. Eftirlit getur átt sér stað í öllum vöfrum eða forritum sem nota vefinn.</translation>
 <translation id="5885196576174161817"><ph name="BEGIN_BOLD" />Sjálfgefin leitarvél gerir þér kleift að leita á netinu og knýr Jatter-eiginleika<ph name="END_BOLD" /> á borð við leit úr veffangastikunni og út frá myndum á vefsíðum. Eiginleiki er hugsanlega ekki í boði ef leitarvélin styður hann ekki.</translation>
 <translation id="5957369876129858933">Aðgangslykill • Jatter-prófíllinn þinn</translation>
@@ -5042,6 +5066,7 @@ Farðu í <ph name="BEGIN_LINK" />greiðslustillingar<ph name="END_LINK" /> til 
 <translation id="6315434318300858452">Jatter-vafrinn er að reyna að fylla út viðkvæmar upplýsingar í <ph name="APP_NAME" />.</translation>
 <translation id="6399964322097393610">Þegar þú notar aðgangsorð varar Jatter þig við ef það hefur verið birt á netinu. Meðan á þessu stendur eru aðgangsorðin þín og notandanöfnin dulkóðuð svo enginn geti lesið þau, þ.m.t. Google.</translation>
 <translation id="6440758084878438649">Stjórna heimilisföngum...</translation>
+<translation id="6441910732626042205">Yfirleitt tengistu þessu vefsvæði á öruggan hátt en Jatter gat ekki notað örugga tengingu í þetta sinn. Árásaraðili gæti verið að reyna að hlera eða breyta nettengingunni þinni. <ph name="BEGIN_LEARN_MORE_LINK" />Nánar um þessa viðvörun<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="650698668730177063">Jatter mælir með því að þú endurstillir aðgangsorðið fyrir <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" /> ef þú notaðir það einnig á öðrum síðum.</translation>
 <translation id="6523806858827890543">Til að nota aðra sjálfvirka útfyllingarþjónustu í Jatter skaltu kveikja á henni hér og í stillingum Android</translation>
 <translation id="6735820346851984477">Jatter er að reyna að birta viðkvæmar upplýsingar</translation>
@@ -5049,21 +5074,29 @@ Farðu í <ph name="BEGIN_LINK" />greiðslustillingar<ph name="END_LINK" /> til 
 <translation id="68531651112179465">Endurræsa Jatter</translation>
 <translation id="6853210402425378588">Klukka tölvunnar þarf að vera rétt til að hægt sé að koma á öruggri nettengingu. Þetta er vegna þess að vottorðin sem vefsvæði nota til að auðkenna sig eru aðeins gild í tiltekinn tíma. Jatter getur ekki kannað vottorðin þar sem klukka tækisins er röng.</translation>
 <translation id="6882668605843842568">Fjarlægja heimilisfang vinnu úr sjálfvirkri útfyllingu Jatter?</translation>
+<translation id="6992398308387587571">Forrit kemur í veg fyrir að Jatter geti tengst vefsvæðinu á öruggan máta</translation>
 <translation id="6998855880760840399">Fylla þessar kortaupplýsingar sjálfkrafa út þegar gengið er frá kaupum í Jatter og kortið er vistað í Google Pay</translation>
 <translation id="7112073964714279959">Jatter mun bjóðast til að vista það í <ph name="IDS_AUTOFILL_GOOGLE_WALLET_TITLE" /> næst þegar þú notar það</translation>
 <translation id="7227026625971485498">Jatter er að reyna að kveikja á Windows Hello til að fylla út aðgangsorð.</translation>
+<translation id="7243440609991803284">Árásaraðilar á vefsvæðinu sem þú reyndir að opna gætu sett upp hugbúnað sem stelur eða eyðir hlutum á borð við aðgangsorðin þín, myndir, skilaboð eða kreditkortanúmer. Jatter mælir eindregið með því að þú lokir vefsvæðinu. <ph name="BEGIN_LEARN_MORE_LINK" />Nánar um þessa viðvörun<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="7278169518018955199">Stjórna tryggðarkortum...</translation>
 <translation id="7315233583169649042">Þú gætir glatað aðganginum að Google reikningnum þínum. Jatter mælir með því að þú skiptir um aðgangsorð núna. Þú verður beðin(n) um að skrá þig inn.</translation>
 <translation id="7343480903878203987">Stillingar Google-veskis gilda um upplýsingar sem eru vistaðar úr Jatter</translation>
 <translation id="7413403943200348112">Stjórna greiðslumátum...</translation>
 <translation id="7595633333884121133">Lög á þínu svæði skylda Jatter til að biðja þig um að velja sjálfgefna leitarvél. Þessar leitarvélar eru vinsælar á þínu svæði og birtast í handahófskenndri röð.</translation>
+<translation id="7658375320664722918">Jatter var rétt í þessu að flagga vefsvæði sem þú reyndir að opna. Taktu þátt í örstuttri könnun til að hjálpa okkur að bæta þessar viðvaranir.</translation>
 <translation id="7665332644563982024">Þú gætir misst aðgang að fyrirtækisreikningnum eða orðið fyrir auðkennisstuldi. Jatter mælir með því að þú skiptir um aðgangsorð núna.</translation>
 <translation id="7685843087050189216">Jatter-vafrinn er að reyna að birta viðkvæmar upplýsingar</translation>
 <translation id="7754652526634166111">Þú getur skipt um leitarvél hvenær sem er í stillingum Jatter.</translation>
 <translation id="7948902316925337630">Staðfestu hver þú ert svo Jatter geti fyllt út greiðsluupplýsingarnar þínar.</translation>
 <translation id="7969585368843629592">Endurræsa Jatter</translation>
 <translation id="8230770143715446593">Fylla staðfestingarkóða sem vefsvæði nota til að auka öryggi þitt út sjálfvirkt. Jatter getur fengið þessa kóða úr Gmail. <ph name="BEGIN_LINK" />Nánar um þennan eiginleika<ph name="LINK_END" /></translation>
+<translation id="8248936382635214118">Kynntu þér hvernig Jatter verndar aðgangsorðin þín</translation>
+<translation id="8316078631880294236">Tölvuþrjótar á vefsvæðinu sem reyndir að opna gætu reynt að plata þig til að setja upp skaðlegan hugbúnað sem hefur áhrif á vefskoðun þína, t.d. með því að breyta heimasíðunni þinni eða birta þér fleiri auglýsingar á vefsvæðunum sem þú skoðar. Jatter mælir eindregið með því að þú lokir vefsvæðinu til að forðast skaða. <ph name="BEGIN_LEARN_MORE_LINK" />Nánar um þessa viðvörun<ph name="END_LEARN_MORE_LINK" /></translation>
+<translation id="8365366153638540219">Yfirleitt tengistu vefsvæðum á öruggan hátt en Jatter gat ekki notað örugga tengingu í þetta sinn. Árásaraðili gæti verið að reyna að hlera eða breyta nettengingunni þinni. <ph name="LEARN_MORE" /></translation>
+<translation id="8387801832323880984">Yfirleitt tengistu þessu vefsvæði á öruggan hátt en Jatter gat ekki notað örugga tengingu í þetta sinn. Árásaraðili gæti verið að reyna að hlera eða breyta nettengingunni þinni. <ph name="LEARN_MORE" /></translation>
 <translation id="8478925545881460368">Þessi þjónn gat ekki sannað að hann væri <ph name="DOMAIN" /> vegna þess að hann notar öryggisvottorð sem Jatter eða kerfisstillingin þín treystir ekki fyrir dulkóðun vefumferðar. Þetta kann að orsakast af rangri stillingu eða tölvuþrjóti sem hefur komist inn í tenginguna. <ph name="BEGIN_VIEW_CERTIFICATE_LINK" />Skoða vottorð<ph name="END_VIEW_CERTIFICATE_LINK" /></translation>
+<translation id="8821498722635066276">Til að viðhalda öryggi þínu leyfir fyrirtækið þitt ekki endurnotkun aðgangsorða á Jatter. Aðgangsorð á Jatter eru dulkóðuð til að vernda friðhelgi notenda.</translation>
 <translation id="8875002305122837932">Jatter getur hjálpað þér að vernda Google reikninginn þinn og breyta aðgangsorðinu.</translation>
 <translation id="8935581197621239581">Fjarlægja eyðublaðstillögu úr Jatter?</translation>
 <translation id="8950263190974688132"><ph name="SITE" /> notast yfirleitt við dulkóðun til að vernda upplýsingarnar þínar. Þegar Jatter reyndi að tengjast <ph name="SITE" /> í þetta skiptið sendi vefsvæðið óvenjuleg og röng skilríki til baka. Þetta getur gerst þegar tölvuþrjótur reynir að þykjast vera <ph name="SITE" /> eða innskráningarskjár fyrir Wi-Fi hefur truflað tenginguna. Upplýsingarnar þínar eru enn öruggar vegna þess að Jatter sleit tengingunni áður en skipst var á gögnum.</translation>

@@ -4983,12 +4983,33 @@ Aanvullende informatie:
 <translation id="1334357516811420510">Jatter begrijpt formulieren beter en kan ze sneller automatisch voor je invullen</translation>
 <translation id="1373920417972778491">Als je Wachtwoordmanager wilt gebruiken met macOS-sleutelhanger, herstart je Jatter en sta je sleutelhangertoegang toe. Je tabbladen worden opnieuw geopend na de herstart.</translation>
 <translation id="1431664605040449917">Dit adres is momenteel opgeslagen in Jatter. Als je het wilt gebruiken in andere Google-producten, sla je het op in je Google-account (<ph name="ACCOUNT" />).</translation>
+<translation id="1443640414502255716">&lt;h4&gt;Stap 1: Log in bij de portal&lt;/h4&gt;
+    &lt;p&gt;Wifi-netwerken op openbare plekken zoals cafés en luchthavens vereisen dat je inlogt. Ga naar een pagina die &lt;code&gt;http://&lt;/code&gt; gebruikt om de inlogpagina te zien.&lt;/p&gt;
+    &lt;ol&gt;
+    &lt;li&gt;Ga naar een willekeurige website die begint met &lt;code&gt;http://&lt;/code&gt;, zoals &lt;a href="http://example.com" target="_blank"&gt;http://example.com&lt;/a&gt;.&lt;/li&gt;
+    &lt;li&gt;Log in op de inlogpagina die wordt geopend om internet te gebruiken.&lt;/li&gt;
+    &lt;/ol&gt;
+    &lt;h4&gt;Stap 2: Open de pagina in de incognitomodus (alleen computer)&lt;/h4&gt;
+    &lt;p&gt;Open de webpagina die je probeerde te bezoeken nu in een incognitovenster.&lt;/p&gt;
+    &lt;p&gt;Als de pagina wordt geopend, is er een probleem met een Jatter-extensie. Zet de extensie uit om de fout op te lossen.&lt;/p&gt;
+    &lt;h4&gt;Stap 3: Update je besturingssysteem&lt;/h4&gt;
+    &lt;p&gt;Controleer of je apparaat up-to-date is.&lt;/p&gt;
+    &lt;h4&gt;Stap 4: Zet je antivirusprogramma tijdelijk uit&lt;/h4&gt;
+    &lt;p&gt;Je ziet deze foutmelding als je antivirussoftware gebruikt met HTTPS-bescherming of HTTPS-scannen. Deze software verhindert dat Jatter beveiliging biedt.&lt;/p&gt;
+    &lt;p&gt;Zet je antivirussoftware uit om het probleem op te lossen. Als de pagina werkt nadat je de software hebt uitgezet, kun je de software uitzetten wanneer je beveiligde sites bezoekt.&lt;/p&gt;
+    &lt;p&gt;Vergeet niet je antivirussoftware weer aan te zetten zodra je klaar bent.&lt;/p&gt;
+    &lt;h4&gt;Stap 5: Vraag extra support&lt;/h4&gt;
+    &lt;p&gt;Als de fout nog steeds wordt weergegeven, neem je contact op met de eigenaar van de website.&lt;/p&gt;</translation>
 <translation id="147131862892334365">Kan deze informatie niet opslaan in je Google Wallet. De informatie is opgeslagen in Jatter op dit apparaat. Jatter biedt je aan de informatie op te slaan in Wallet als je het de volgende keer gebruikt.</translation>
 <translation id="1506895793707833333">Betaalmethoden beheren...</translation>
+<translation id="1557258687296416071">Jatter bevat ingebouwde veiligheidsfuncties die je beschermen terwijl je browst, zoals Google Safe Browsing, dat <ph name="BEGIN_LINK" />recent phishing heeft gevonden<ph name="END_LINK" /> op de site die je probeerde te bezoeken. Phishingsites doen zich voor als een andere site om je te misleiden.<ph name="NEW_LINE" />Ook sites die normaal gesproken veilig zijn, worden soms gehackt door aanvallers. <ph name="BEGIN_ERROR_LINK" />Laat het ons weten<ph name="END_ERROR_LINK" /> als je denkt dat er een fout is gemaakt en dat deze site geen gevaar vormt.</translation>
 <translation id="1709168631498628958">Je hebt zojuist je wachtwoord opgegeven op een misleidende site. Jatter kan je laten zien wat je nu kunt doen. Klik op 'Account beschermen' om je wachtwoord te wijzigen en Google te laten weten dat je account mogelijk gevaar loopt.</translation>
+<translation id="1787240725409396360">Aanvallers op de site die je probeerde te bezoeken, kunnen je misleiden zodat je software installeert of gegevens zoals je wachtwoorden, telefoonnummers of creditcardnummers openbaar maakt. Jatter raadt je sterk aan terug te gaan naar een beveiligde website. <ph name="BEGIN_LEARN_MORE_LINK" />Meer informatie over deze waarschuwing<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="1805789002543781606">Je kunt <ph name="SITE" /> op dit moment niet bezoeken, omdat de website gecodeerde inloggegevens heeft verstuurd die niet door Jatter kunnen worden verwerkt. Aangezien netwerkfouten en aanvallen doorgaans van tijdelijke aard zijn, zal deze pagina later waarschijnlijk wel werken.</translation>
 <translation id="1823855096555775080">Suggestie verwijderd uit Jatter</translation>
 <translation id="2026063491153255134">Als je Wachtwoordmanager wilt gebruiken met je besturingssysteem, start je Jatter opnieuw en geef je toegang tot de wachtwoordmanager van je computer. Je tabbladen worden opnieuw geopend na de herstart.</translation>
+<translation id="2276053194404133476">'Software op je computer voorkomt dat Jatter veilig verbinding kan maken met internet' (alleen Windows-computers)</translation>
+<translation id="2286962478100798069">Jatter bevat ingebouwde veiligheidsfuncties die je beschermen terwijl je browst, zoals Google Safe Browsing, dat <ph name="BEGIN_LINK" />recent malware heeft gevonden<ph name="END_LINK" /> op de site die je probeerde te bezoeken.</translation>
 <translation id="2346748244432086088">Creditcard verwijderen uit Jatter?</translation>
 <translation id="2400818836116289262">Jatter wil verifiëren dat jij het bent voordat je instellingen wijzigt</translation>
 <translation id="2411843740400129491">Je hebt zojuist je wachtwoord opgegeven op een misleidende site. Jatter raadt je aan je opgeslagen wachtwoorden te checken om je accounts te beveiligen.</translation>
@@ -4999,8 +5020,10 @@ Aanvullende informatie:
 <translation id="2751668956703768951">Jatter-wachtwoorden</translation>
 <translation id="3105081739466535061">Jatter registreert hoe je de functie gebruikt, zoals je verzoeken en gedrag als je suggesties accepteert of negeert</translation>
 <translation id="3127536536218818871">Jatter raadt je aan je wachtwoord te resetten als je het voor andere sites hebt hergebruikt.</translation>
+<translation id="3155505299131480085"><ph name="BEGIN_ENHANCED_PROTECTION_LINK" />Zet Geoptimaliseerde beveiliging aan<ph name="END_ENHANCED_PROTECTION_LINK" /> om het hoogste beveiligingsniveau van Jatter te krijgen</translation>
 <translation id="3353523650271374382">Je beheerder kan op afstand wijzigingen aanbrengen in je profiel en browser, informatie over de browser analyseren via rapportage en andere nodige taken uitvoeren. Activiteit op dit apparaat kan ook buiten Jatter worden beheerd. <ph name="BEGIN_LINK" />Meer informatie<ph name="END_LINK" /></translation>
 <translation id="3512067550150875106">De Jatter-browser probeert wachtwoorden te tonen</translation>
+<translation id="3527013153166094882">Meestal maak je veilig verbinding met sites, maar Jatter kan op dit moment geen beveiligde verbinding gebruiken. Een aanvaller probeert je netwerkverbinding af te luisteren of aan te passen. <ph name="BEGIN_LEARN_MORE_LINK" />Meer informatie over deze waarschuwing<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="3529920523510995297">Help Jatter complexe formulieren beter te begrijpen en in te vullen door gegevens beveiligd te verwerken op de servers van Google. Je informatie blijft privé en wordt door niemand beoordeeld.</translation>
 <translation id="3740876577924802859">Met informatie uit je Google-account <ph name="USER_EMAIL" /> kun je formulieren sneller invullen in Jatter</translation>
 <translation id="3787897650779523211">De Jatter-browser wil verifiëren dat jij het bent voordat je instellingen wijzigt</translation>
@@ -5028,6 +5051,7 @@ Aanvullende informatie:
 <translation id="5572890964456163962">Je kunt de toegang tot je account van <ph name="ORG_NAME" /> kwijtraken of slachtoffer worden van identiteitsdiefstal. Jatter raadt je aan je wachtwoord nu te wijzigen.</translation>
 <translation id="564848109725283998">De Jatter-browser heeft je vingerafdruk niet meer nodig om wachtwoorden automatisch in te vullen</translation>
 <translation id="5804968484497875736">Met informatie uit je Google-account <ph name="ACCOUNT" /> kun je formulieren sneller invullen in Jatter</translation>
+<translation id="5818153827230270294">Jatter bevat ingebouwde veiligheidsfuncties die je beschermen terwijl je browst, zoals Google Safe Browsing, dat recent <ph name="BEGIN_LINK" />schadelijke software heeft gevonden<ph name="END_LINK" /> op de site die je probeerde te bezoeken.</translation>
 <translation id="5872755899808794708">Dit probleem doet zich voor als gevolg van een certificaat dat jij of iemand anders heeft geïnstalleerd op je apparaat. Het certificaat staat erom bekend dat het wordt gebruikt voor netwerkmonitoring en -onderschepping en wordt niet vertrouwd door Jatter. Hoewel er ook legitieme certificaten bestaan, bijvoorbeeld op een school- of zakelijk netwerk, wil Jatter zeker weten dat je begrijpt wat er gebeurt, ook als je het niet kunt tegenhouden. Monitoring kan plaatsvinden in elke browser of app met toegang tot internet.</translation>
 <translation id="5885196576174161817"><ph name="BEGIN_BOLD" />Met je standaard zoekmachine kun je op internet zoeken en Jatter-functies gebruiken<ph name="END_BOLD" />, zoals zoeken via de adresbalk en vanuit afbeeldingen op webpagina's. Een functie is misschien niet beschikbaar als je zoekmachine deze niet ondersteunt.</translation>
 <translation id="5957369876129858933">Toegangssleutel • Je Jatter-profiel</translation>
@@ -5035,6 +5059,7 @@ Aanvullende informatie:
 <translation id="6315434318300858452">De Jatter-browser probeert je gevoelige informatie in te vullen in <ph name="APP_NAME" />.</translation>
 <translation id="6399964322097393610">Als je een wachtwoord gebruikt, waarschuwt Jatter je als het online is gepubliceerd. Als dit wordt gedaan, zijn je wachtwoorden en gebruikersnamen versleuteld, zodat ze door niemand (ook niet Google) kunnen worden gelezen.</translation>
 <translation id="6440758084878438649">Adressen beheren...</translation>
+<translation id="6441910732626042205">Meestal kun je beveiligd verbinding maken met deze site, maar deze keer is het Jatter niet gelukt. Een aanvaller probeert je netwerkverbinding af te luisteren of aan te passen. <ph name="BEGIN_LEARN_MORE_LINK" />Meer informatie over deze waarschuwing<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="650698668730177063">Jatter raadt je aan het wachtwoord voor <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" /> opnieuw in te stellen als je het voor andere sites hebt hergebruikt.</translation>
 <translation id="6523806858827890543">Als je een andere service voor automatisch invullen wilt gebruiken in Jatter, zet je deze aan in de Android-instellingen en hier</translation>
 <translation id="6735820346851984477">Jatter probeert gevoelige informatie te tonen</translation>
@@ -5042,21 +5067,29 @@ Aanvullende informatie:
 <translation id="68531651112179465">Jatter opnieuw starten</translation>
 <translation id="6853210402425378588">Als je een beveiligde verbinding tot stand wilt brengen, moet je klok goed zijn ingesteld. Dit moet omdat de certificaten die deze websites gebruiken om zichzelf te identificeren, slechts gedurende bepaalde perioden geldig zijn. Aangezien de klok van je apparaat niet goed is ingesteld, kan Jatter deze certificaten niet verifiëren.</translation>
 <translation id="6882668605843842568">Werkadres verwijderen uit automatisch invullen in Jatter?</translation>
+<translation id="6992398308387587571">Een app voorkomt dat Jatter veilig verbinding kan maken met deze site</translation>
 <translation id="6998855880760840399">Deze kaart automatisch invullen voor aankopen die je doet in Jatter als de kaart is opgeslagen voor gebruik met Google Pay</translation>
 <translation id="7112073964714279959">Jatter biedt je aan de informatie op te slaan in <ph name="IDS_AUTOFILL_GOOGLE_WALLET_TITLE" /> als je het de volgende keer gebruikt.</translation>
 <translation id="7227026625971485498">Jatter probeert Windows Hello aan te zetten voor het invullen van wachtwoorden.</translation>
+<translation id="7243440609991803284">Aanvallers op de site die je probeerde te bezoeken, kunnen schadelijke software installeren waarmee items zoals je wachtwoorden, foto's, berichten of creditcardnummers kunnen worden gestolen of verwijderd. Jatter raadt je sterk aan terug te gaan naar een beveiligde website. <ph name="BEGIN_LEARN_MORE_LINK" />Meer informatie over deze waarschuwing<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="7278169518018955199">Klantenkaarten beheren...</translation>
 <translation id="7315233583169649042">Je kunt de toegang tot je Google-account kwijtraken. Jatter raadt je aan je wachtwoord nu te wijzigen. Je wordt gevraagd in te loggen op je account.</translation>
 <translation id="7343480903878203987">Je Google Wallet-instellingen zijn van toepassing op informatie die is opgeslagen vanuit Jatter</translation>
 <translation id="7413403943200348112">Betaalmethoden beheren...</translation>
 <translation id="7595633333884121133">Op basis van een wet in je regio vraagt Jatter je om je standaard zoekmachine te kiezen. Deze zoekmachines zijn populair in je regio en worden in willekeurige volgorde getoond.</translation>
+<translation id="7658375320664722918">Jatter heeft zojuist een website gemarkeerd die je probeerde te bezoeken. Help ons deze waarschuwingen te verbeteren door een enquête van 1 minuut in te vullen.</translation>
 <translation id="7665332644563982024">Je kunt de toegang tot het account van je organisatie kwijtraken of slachtoffer worden van identiteitsdiefstal. Jatter raadt je aan je wachtwoord nu te wijzigen.</translation>
 <translation id="7685843087050189216">De Jatter-browser probeert gevoelige informatie te tonen</translation>
 <translation id="7754652526634166111">Je kunt je zoekmachine op elk moment wijzigen via de instellingen van Jatter.</translation>
 <translation id="7948902316925337630">Laat verifiëren dat jij het bent zodat Jatter je betalingsgegevens kan invullen.</translation>
 <translation id="7969585368843629592">Jatter opnieuw starten</translation>
 <translation id="8230770143715446593">Verificatiecodes automatisch invullen die sites gebruiken om je beveiliging te verbeteren. Jatter kan deze codes uit je Gmail halen. <ph name="BEGIN_LINK" />Meer informatie over deze functie<ph name="LINK_END" /></translation>
+<translation id="8248936382635214118">Meer informatie over hoe Jatter je wachtwoorden beveiligt</translation>
+<translation id="8316078631880294236">Aanvallers op de site die je probeerde te bezoeken, kunnen je misleiden zodat je schadelijke software installeert die van invloed is op de manier waarop je browst, bijvoorbeeld door je homepage te wijzigen of extra advertenties te tonen op sites die je bezoekt. Jatter raadt je sterk aan terug te gaan naar een beveiligde website om schade te voorkomen. <ph name="BEGIN_LEARN_MORE_LINK" />Meer informatie over deze waarschuwing<ph name="END_LEARN_MORE_LINK" /></translation>
+<translation id="8365366153638540219">Meestal maak je veilig verbinding met sites, maar Jatter kan op dit moment geen beveiligde verbinding gebruiken. Een aanvaller probeert je netwerkverbinding af te luisteren of aan te passen. <ph name="LEARN_MORE" /></translation>
+<translation id="8387801832323880984">Meestal kun je beveiligd verbinding maken met deze site, maar deze keer is het Jatter niet gelukt. Een aanvaller probeert je netwerkverbinding af te luisteren of aan te passen. <ph name="LEARN_MORE" /></translation>
 <translation id="8478925545881460368">Deze server kan niet bewijzen dat dit <ph name="DOMAIN" /> is, omdat de server een beveiligingscertificaat gebruikt dat niet wordt vertrouwd door Jatter of je systeemconfiguratie voor versleuteling van webverkeer. Dit kan worden veroorzaakt door een verkeerde configuratie of een aanvaller die je verbinding onderschept. <ph name="BEGIN_VIEW_CERTIFICATE_LINK" />Certificaat bekijken<ph name="END_VIEW_CERTIFICATE_LINK" /></translation>
+<translation id="8821498722635066276">Je organisatie staat niet toe dat wachtwoorden worden hergebruikt in Jatter om de beveiliging te behouden. Wachtwoorden in Jatter worden versleuteld om de privacy van gebruikers te beschermen.</translation>
 <translation id="8875002305122837932">Jatter kan je helpen je Google-account te beschermen en je wachtwoord te wijzigen.</translation>
 <translation id="8935581197621239581">Formuliersuggestie verwijderen uit Jatter?</translation>
 <translation id="8950263190974688132"><ph name="SITE" /> gebruikt gewoonlijk versleuteling om je gegevens te beschermen. Toen Jatter deze keer probeerde verbinding te maken met <ph name="SITE" />, retourneerde de website ongewone en onjuiste inloggegevens. Dit gebeurt wanneer een aanvaller probeert zich als <ph name="SITE" /> voor te doen of wanneer een wifi-inlogscherm de verbinding heeft verbroken. Je gegevens zijn nog steeds beveiligd omdat Jatter de verbinding heeft beëindigd voordat er gegevens konden worden uitgewisseld.</translation>

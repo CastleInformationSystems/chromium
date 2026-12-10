@@ -4989,13 +4989,34 @@ További részletek:
 <translation id="1334357516811420510">A funkció segítségével a Jatter pontosabban megérti az űrlapokat, és gyorsabban tudja kitölteni őket.</translation>
 <translation id="1373920417972778491">Ha a Jelszókezelőt a macOS Keychain szolgáltatásával szeretné használni, indítsa újra a Jatterot, és engedélyezze a Keychain-hozzáférést. Megnyitott lapjai az újraindítás után újra meg fognak nyílni.</translation>
 <translation id="1431664605040449917">A címet jelenleg a Jatter-ba menti a rendszer. Ha szeretné más Google-termékekben is használni, mentse saját Google-fiókjába (<ph name="ACCOUNT" />).</translation>
+<translation id="1443640414502255716">&lt;h4&gt;1. lépés: Jelentkezzen be a portálra&lt;/h4&gt;
+    &lt;p&gt;Az olyan nyilvános helyek Wi-Fi-hálózatai esetében, mint a kávézók és a repterek, bejelentkezés szükséges. A bejelentkezési oldal megtekintéséhez keresse fel valamelyik olyan oldalt, amely a &lt;code&gt;http://&lt;/code&gt; előtaggal kezdődik.&lt;/p&gt;
+    &lt;ol&gt;
+    &lt;li&gt;Keresse fel valamelyik tetszőleges, &lt;code&gt;http://&lt;/code&gt; karakterlánccal kezdődő webhelyet, például a következőt: &lt;a href="http://example.com" target="_blank"&gt;http://example.com&lt;/a&gt;.&lt;/li&gt;
+    &lt;li&gt;Jelentkezzen be a megnyíló bejelentkezési oldalon az internet használatához.&lt;/li&gt;
+    &lt;/ol&gt;
+    &lt;h4&gt;2. lépés: Nyissa meg a weboldalt inkognitó módban (csak számítógépen)&lt;/h4&gt;
+    &lt;p&gt;Nyissa meg a felkeresett weboldalt inkognitó ablakban.&lt;/p&gt;
+    &lt;p&gt;Ha megnyílik az oldal, akkor valamelyik Jatter-bővítmény nem működik megfelelően. A hiba kijavításához kapcsolja ki a bővítményt.&lt;/p&gt;
+    &lt;h4&gt;3. lépés: Frissítse az operációs rendszert&lt;/h4&gt;
+    &lt;p&gt;Gondoskodjon arról, hogy az eszköz operációs rendszere naprakész legyen.&lt;/p&gt;
+    &lt;h4&gt;4. tipp: Ideiglenesen kapcsolja ki a vírusirtó szoftvert&lt;/h4&gt;
+    &lt;p&gt;Ezt a hibát akkor láthatja, ha „HTTPS-védelmet” vagy „HTTPS-vizsgálatot” biztosító vírusirtó szoftvert használ, amely megakadályozza, hogy a Jatter gondoskodhasson a védelemről.&lt;/p&gt;
+    &lt;p&gt;A probléma megoldásához kapcsolja ki vírusirtó szoftverét. Ha a weboldal a szoftver kikapcsolása után működik, minden alkalommal kapcsolja ki, ha biztonságos webhelyen jár.&lt;/p&gt;
+    &lt;p&gt;Ne feledje el újra bekapcsolni a vírusirtó programot, ha elkészült.&lt;/p&gt;
+    &lt;h4&gt;5. lépés: Vegyen igénybe külső segítséget&lt;/h4&gt;
+    &lt;p&gt;Ha a hiba továbbra is fennáll, lépjen kapcsolatba a webhely tulajdonosával.&lt;/p&gt;</translation>
 <translation id="147131862892334365">Nem sikerült elmenteni ezt az információt a Google Walletbe. Csak az eszköz Jatter alkalmazásába mentette a rendszer. A következő használatakor a Jatter felkínálja a Walletbe való mentését.</translation>
 <translation id="1506895793707833333">Fizetési módok kezelése…</translation>
+<translation id="1557258687296416071">A Jatter beépített biztonsági funkciókkal védi Önt böngészés közben – ilyen például a Google Biztonságos Böngészés, amely <ph name="BEGIN_LINK" />nemrég adathalászatot észlelt<ph name="END_LINK" /> az Ön által felkeresni kívánt webhelyen. Az adathalász webhelyek más webhelynek adják ki magukat, hogy félrevezessék a felhasználókat.<ph name="NEW_LINE" />A támadók néha még az alapvetően biztonságos webhelyekhez is hozzáférhetnek illetéktelenül. <ph name="BEGIN_ERROR_LINK" />Tudassa velünk<ph name="END_ERROR_LINK" />, ha úgy gondolja, hogy hiba történt, és ez a webhely nem jelent veszélyt.</translation>
 <translation id="1709168631498628958">Megtévesztő webhelyen adta meg jelszavát. A Jatter segíthet. Ha módosítani szeretné jelszavát, és értesíteni szeretné a Google-t arról, hogy fiókja veszélyben lehet, kattintson a Fiók védelme gombra.</translation>
+<translation id="1787240725409396360">Előfordulhat, hogy az Ön által felkeresni próbált webhelyen a támadók ráveszik Önt valamilyen szoftver telepítésére, illetve olyan adatok megadására, mint a jelszavai, a telefonszámai vagy a bankkártyaszámai. A Jatter kifejezetten javasolja, hogy térjen vissza biztonságos webhelyre. <ph name="BEGIN_LEARN_MORE_LINK" />További információ erről a figyelmeztetésről<ph name="END_LEARN_MORE_LINK" />.</translation>
 <translation id="1805789002543781606">Most nem keresheti fel a(z) <ph name="SITE" /> webhelyet, mert az zavaros, a Jatter által nem feldolgozható hitelesítő adatokat küldött. A hálózati hibák és támadások általában ideiglenesek, úgyhogy az oldal később valószínűleg megfelelően fog működni.</translation>
 <translation id="1823855096555775080">Javaslat eltávolítva a Jatter-ból</translation>
 <translation id="2026063491153255134">Ha az operációs rendszerrel szeretné használni a Jelszókezelőt, indítsa újra a Jatterot, és engedélyezze a számítógép jelszókezelőjéhez való hozzáférést. Megnyitott lapjai az újraindítás után újra meg fognak nyílni.</translation>
-<translation id="2346748244432086088">Eltávolítja a hitelkártyát a Jatter-ból?</translation>
+<translation id="2276053194404133476">„A számítógépen található valamelyik szoftver megakadályozza a Jatter-ot abban, hogy biztonságosan csatlakozzon az internetre” (csak Windows rendszerű számítógépeken)</translation>
+<translation id="2286962478100798069">A Jatter beépített biztonsági funkciókkal védi Önt böngészés közben – ilyen például a Google Biztonságos Böngészés, amely <ph name="BEGIN_LINK" />nemrég rosszindulatú programot talált<ph name="END_LINK" /> az Ön által felkeresni kívánt webhelyen.</translation>
+<translation id="2346748244432086088">Eltávolítja a hitelkártyát a Jatterból?</translation>
 <translation id="2400818836116289262">A Jatter szeretné ellenőrizni az Ön személyazonosságát a beállítások módosítása előtt</translation>
 <translation id="2411843740400129491">Megtévesztő webhelyen adta meg jelszavát. Fiókjai védelmében a Jatter azt javasolja, hogy ellenőrizze mentett jelszavait.</translation>
 <translation id="2430994657125263466">Eltávolítás a Jatter-ból</translation>
@@ -5005,9 +5026,11 @@ További részletek:
 <translation id="2751668956703768951">Jatter-jelszavak</translation>
 <translation id="3105081739466535061">A Jatter naplózza a funkció használatát, például az Ön kéréseit és a viselkedését a javaslatok elfogadásakor vagy figyelmen kívül hagyásakor.</translation>
 <translation id="3127536536218818871">A Jatter azt javasolja, hogy adjon meg új jelszót a régi helyett, ha azt más webhelyeken is használta.</translation>
+<translation id="3155505299131480085"><ph name="BEGIN_ENHANCED_PROTECTION_LINK" />Kapcsolja be a Speciális védelmet<ph name="END_ENHANCED_PROTECTION_LINK" />, hogy a Jatter a legmagasabb szintű biztonságot nyújthassa</translation>
 <translation id="3353523650271374382">A rendszergazda távolról módosításokat végezhet az Ön profiljában és böngészőjében, jelentésekkel elemezheti a böngészőadatait, és egyéb szükséges feladatokat is elvégezhet. Az is lehetséges, hogy az eszközön végzett tevékenységeket a Jatteron kívülről felügyelik. <ph name="BEGIN_LINK" />További információ<ph name="END_LINK" /></translation>
 <translation id="3512067550150875106">A Jatter böngésző megpróbálja megjeleníteni a jelszavakat</translation>
-<translation id="3529920523510995297">Segíthet a Jatter-nak az összetett űrlapok jobb megértésében és kitöltésében az adatainak a Google szerverein való biztonságos feldolgozásával. Adatai bizalmasak maradnak, és senki sem ellenőrzi őket.</translation>
+<translation id="3527013153166094882">Ön általában biztonságosan csatlakozik a webhelyekhez, de a Jatter ez alkalommal nem tudott biztonságos kapcsolatot használni. Előfordulhat, hogy egy támadó megpróbálja lehallgatni vagy módosítani az Ön hálózati kapcsolatát. <ph name="BEGIN_LEARN_MORE_LINK" />További információ erről a figyelmeztetésről<ph name="END_LEARN_MORE_LINK" />.</translation>
+<translation id="3529920523510995297">Segíthet a Jatternak az összetett űrlapok jobb megértésében és kitöltésében az adatainak a Google szerverein való biztonságos feldolgozásával. Adatai bizalmasak maradnak, és senki sem ellenőrzi őket.</translation>
 <translation id="3740876577924802859">A(z) <ph name="USER_EMAIL" /> Google-fiókból származó adatok segíthetnek az űrlapok gyorsabb kitöltésében a Jatter-ban</translation>
 <translation id="3787897650779523211">A Jatter böngésző szeretné ellenőrizni az Ön személyazonosságát a beállítások módosítása előtt</translation>
 <translation id="3800797733779596510">{NUM_SOURCES,plural, =1{A Jatter nem fogja javasolni ezt az információt. Az eredeti forrás nem fog törlődni.}other{A Jatter nem fogja javasolni ezeket az adatokat. Az eredeti források nem törlődnek.}}</translation>
@@ -5034,37 +5057,47 @@ További részletek:
 <translation id="5572890964456163962">Elveszítheti a hozzáférést <ph name="ORG_NAME" />-fiókjához, vagy visszaélhetnek személyes adataival. A Jatter azt javasolja, hogy azonnal módosítsa jelszavát.</translation>
 <translation id="564848109725283998">A Jatter böngésző a továbbiakban nem fogja előírni az ujjlenyomat használatát a jelszavak automatikus kitöltéséhez</translation>
 <translation id="5804968484497875736">A(z) <ph name="ACCOUNT" /> Google-fiókból származó adatok segíthetnek az űrlapok gyorsabb kitöltésében a Jatter-ban</translation>
+<translation id="5818153827230270294">A Jatter beépített biztonsági funkciókkal védi Önt böngészés közben – ilyen például a Google Biztonságos Böngészés, amely <ph name="BEGIN_LINK" />nemrég kártékony szoftvert talált<ph name="END_LINK" /> az Ön által felkeresni kívánt webhelyen.</translation>
 <translation id="5872755899808794708">A probléma oka az Ön vagy valaki más által az eszközre telepített egyik tanúsítvány. Erről a tanúsítványról tudni lehet, hogy hálózati forgalom megfigyelésére és elfogására használják, és a Jatter szerint nem megbízható. Bár a megfigyelésnek létezik néhány jogszerű formája (például iskolai vagy vállalati hálózatokon), a Jatter biztosra szeretne menni abban, hogy Ön ezzel tisztában van – még akkor is, ha Ön nem tud tenni ellene. A megfigyelés az internethez hozzáférő bármely böngészőben vagy alkalmazásban megtörténhet.</translation>
 <translation id="5885196576174161817"><ph name="BEGIN_BOLD" />Az alapértelmezett keresőmotor lehetővé teszi az internetes keresést, és támogatja a Jatter-funkciókat<ph name="END_BOLD" />, például a címsávból és a weboldalakon található képek alapján történő keresést. Előfordulhat, hogy egy funkció nem áll rendelkezésre, ha a keresőmotor nem támogatja.</translation>
 <translation id="5957369876129858933">Azonosítókulcs • Az Ön Jatter-profilja</translation>
-<translation id="5994694614937148323">Eltávolítja a címet a Jatter-ból?</translation>
+<translation id="5994694614937148323">Eltávolítja a címet a Jatterból?</translation>
 <translation id="6315434318300858452">A Jatter böngésző megpróbálja kitölteni az Ön bizalmas információit a(z) <ph name="APP_NAME" /> alkalmazásban.</translation>
 <translation id="6399964322097393610">Amikor Ön jelszavakat használ, a Jatter figyelmezteti, ha közzé lettek téve az interneten. Az eljárás során jelszavai és felhasználónevei titkosítva vannak, így senki nem láthatja őket, még a Google sem.</translation>
 <translation id="6440758084878438649">Címek kezelése…</translation>
+<translation id="6441910732626042205">Ön általában biztonságosan csatlakozik ehhez a webhelyhez, de a Jatter ez alkalommal nem tudott biztonságos kapcsolatot használni. Előfordulhat, hogy egy támadó megpróbálja lehallgatni vagy módosítani az Ön hálózati kapcsolatát. <ph name="BEGIN_LEARN_MORE_LINK" />További információ erről a figyelmeztetésről<ph name="END_LEARN_MORE_LINK" />.</translation>
 <translation id="650698668730177063">A Jatter azt javasolja, hogy adjon meg új <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" />-jelszót a régi helyett, ha azt más webhelyeken is használta.</translation>
 <translation id="6523806858827890543">Ha egy másik automatikus kitöltési szolgáltatást szeretne használni a Jatter-ban, kapcsolja be az Android-beállításokban és itt.</translation>
 <translation id="6735820346851984477">A Jatter megpróbál bizalmas információkat megjeleníteni</translation>
 <translation id="682064553899747044">Ha másik automatikus kitöltési szolgáltatást szeretne használni a Jatter-ban, válassza ki a kívánt automatikuskitöltés-szolgáltatót az Android-beállításokban.</translation>
-<translation id="68531651112179465">Indítsa újra a Jatter-ot</translation>
+<translation id="68531651112179465">Indítsa újra a Jatterot</translation>
 <translation id="6853210402425378588">Biztonságos kapcsolat létrehozásához az órát pontosan be kell állítani. Ez azért szükséges, mert a webhelyek által az azonosításukra használt tanúsítványok csak adott ideig érvényesek. Mivel az eszköz órája nem pontos, a Jatter nem tudja ellenőrizni ezeket a tanúsítványokat.</translation>
 <translation id="6882668605843842568">Eltávolítja a munkahelyi címet a Jatter automatikus kitöltés funkciójából?</translation>
+<translation id="6992398308387587571">Valamelyik alkalmazás megakadályozza a Jatter-ot abban, hogy biztonságosan csatlakozzon a webhelyhez</translation>
 <translation id="6998855880760840399">Automatikusan kitöltheti ezt a kártyát a Jatterban végzett vásárlások során, ha elmenti a Google Pay szolgáltatással való használatra</translation>
 <translation id="7112073964714279959">A következő használatakor a Jatter felkínálja a <ph name="IDS_AUTOFILL_GOOGLE_WALLET_TITLE" /> szolgáltatásba való mentését.</translation>
 <translation id="7227026625971485498">A Jatter megpróbálja bekapcsolni a Windows Hello szolgáltatást a jelszavak kitöltéséhez.</translation>
+<translation id="7243440609991803284">Előfordulhat, hogy az Ön által felkeresni próbált webhelyen a támadók olyan kártékony szoftvereket telepítenek, amelyek ellopják vagy törlik például az Ön jelszavait, fotóit, üzeneteit és bankkártyaszámait. A Jatter kifejezetten javasolja, hogy térjen vissza biztonságos webhelyre. <ph name="BEGIN_LEARN_MORE_LINK" />További információ erről a figyelmeztetésről<ph name="END_LEARN_MORE_LINK" />.</translation>
 <translation id="7278169518018955199">Hűségkártyák kezelése…</translation>
 <translation id="7315233583169649042">Elveszítheti a hozzáférést Google-fiókjához. A Jatter azt javasolja, hogy azonnal módosítsa jelszavát. Be kell majd jelentkeznie.</translation>
 <translation id="7343480903878203987">A Google Wallet beállításai a Jatter-ból mentett adatokra vonatkoznak</translation>
 <translation id="7413403943200348112">Fizetési módok kezelése…</translation>
 <translation id="7595633333884121133">A Jatter a régiójában hatályos jogszabályok alapján arra kéri Önt, hogy válassza ki az alapértelmezett keresőmotort. Ezek a keresőmotorok népszerűek az Ön régiójában, és véletlenszerű sorrendben jelennek meg.</translation>
+<translation id="7658375320664722918">A Jatter megjelölt egy webhelyet, amelyet Ön fel szeretett volna keresni. Segítsen nekünk a figyelmeztetések továbbfejlesztésében: ehhez töltse ki ezt az egy perces felmérést.</translation>
 <translation id="7665332644563982024">Elveszítheti a hozzáférést szervezete fiókjához, vagy visszaélhetnek személyes adataival. A Jatter azt javasolja, hogy azonnal módosítsa jelszavát.</translation>
 <translation id="7685843087050189216">A Jatter böngésző megpróbál bizalmas információkat megjeleníteni</translation>
 <translation id="7754652526634166111">Keresőmotorját bármikor módosíthatja a Jatter beállításai között</translation>
 <translation id="7948902316925337630">Igazolja személyazonosságát, hogy a Jatter kitölthesse a fizetési adatait.</translation>
 <translation id="7969585368843629592">A Jatter újraindítása</translation>
 <translation id="8230770143715446593">A webhelyek által a biztonság növelése érdekében használt ellenőrző kódok automatikus kitöltése. A Jatter megszerezheti ezeket a kódokat az Ön Gmail-fiókjából. <ph name="BEGIN_LINK" />További információ erről a funkcióról<ph name="LINK_END" />.</translation>
+<translation id="8248936382635214118">További információ arról, hogyan védi a Jatter a felhasználók jelszavait.</translation>
+<translation id="8316078631880294236">A felkeresni kívánt webhelyen tartózkodó támadók megpróbálhatják rávenni Önt olyan kártékony szoftver telepítésére, amely befolyásolja a böngészés módját – például módosítja a kezdőlapot, vagy további hirdetéseket jelenít meg a felkeresett webhelyeken. A Jatter kifejezetten javasolja, hogy a károk elkerülése érdekében térjen vissza biztonságos webhelyre. <ph name="BEGIN_LEARN_MORE_LINK" />További információ erről a figyelmeztetésről<ph name="END_LEARN_MORE_LINK" />.</translation>
+<translation id="8365366153638540219">Ön általában biztonságosan csatlakozik a webhelyekhez, de a Jatter ez alkalommal nem tudott biztonságos kapcsolatot használni. Előfordulhat, hogy támadó próbálja meg lehallgatni vagy módosítani az Ön hálózati kapcsolatát. <ph name="LEARN_MORE" /></translation>
+<translation id="8387801832323880984">Ön általában biztonságosan csatlakozik ehhez a webhelyhez, de a Jatter ez alkalommal nem tudott biztonságos kapcsolatot használni. Előfordulhat, hogy támadó próbálja meg lehallgatni vagy módosítani az Ön hálózati kapcsolatát. <ph name="LEARN_MORE" /></translation>
 <translation id="8478925545881460368">A szerver nem tudta bizonyítani, hogy valóban a(z) <ph name="DOMAIN" /> domain, mert olyan biztonsági tanúsítványt használ, amelyet a Jatter vagy a rendszerkonfiguráció nem tart megbízhatónak a webes forgalom titkosításához. Ezt okozhatja konfigurációs hiba, vagy az, hogy egy támadó eltérítette az Ön kapcsolatát. <ph name="BEGIN_VIEW_CERTIFICATE_LINK" />Tanúsítvány megtekintése<ph name="END_VIEW_CERTIFICATE_LINK" />.</translation>
+<translation id="8821498722635066276">Biztonsági okok miatt a szervezete nem engedélyezi a jelszavak újrafelhasználását a Jatter-ban. A Jatter-ban tárolt jelszavak titkosítva vannak a felhasználók adatainak védelme érdekében.</translation>
 <translation id="8875002305122837932">A Jatter segíthet a Google-fiók védelmében és a jelszó módosításában.</translation>
-<translation id="8935581197621239581">Eltávolítja a javaslatot a Jatter-ból?</translation>
+<translation id="8935581197621239581">Eltávolítja az űrlapjavaslatot a Jatterból?</translation>
 <translation id="8950263190974688132">A(z) <ph name="SITE" /> webhely rendes esetben titkosítást alkalmaz az Ön adatainak védelme érdekében. Amikor a Jatter most csatlakozni próbált, a(z) <ph name="SITE" /> webhely szokatlan és helytelen hitelesítési adatokat küldött vissza.Ez olyankor fordulhat elő, amikor egy támadó megpróbálja magát kiadni a(z) <ph name="SITE" /> webhelynek, vagy valamilyen Wi-Fi-bejelentkezési képernyő megszakította a kapcsolatot. Adatai továbbra is biztonságban vannak, mivel a Jatter még azt megelőzően megszakította a kapcsolatot, hogy bármiféle adatcserére sor kerülhetett volna.</translation>
 <translation id="8968256367973228581">A Jatter böngésző megpróbálja kitölteni a jelszavát itt: <ph name="APP_NAME" />.</translation>
 <translation id="904939888875150363">A Jatter automatikusan ki tudja tölteni azokat a nehéz mezőket, amelyeket a normál automatikus kitöltés adott esetben nem tud kitölteni</translation>

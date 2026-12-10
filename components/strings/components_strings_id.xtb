@@ -4987,12 +4987,33 @@ Untuk menyembunyikan opsi bayar nanti, buka <ph name="BEGIN_LINK" />setelan pemb
 <translation id="1334357516811420510">Jatter memahami formulir lebih baik dan dapat melakukan pengisian otomatis lebih cepat untuk Anda</translation>
 <translation id="1373920417972778491">Untuk menggunakan Pengelola Sandi dengan Rantai Kunci macOS, luncurkan kembali Jatter dan izinkan akses Rantai Kunci. Tab Anda akan dibuka lagi setelah peluncuran kembali.</translation>
 <translation id="1431664605040449917">Alamat ini disimpan ke Jatter untuk saat ini. Untuk menggunakannya di seluruh produk Google, simpan di Akun Google Anda, <ph name="ACCOUNT" />.</translation>
+<translation id="1443640414502255716">&lt;h4&gt;Langkah 1: Login ke portal&lt;/h4&gt;
+    &lt;p&gt;Jaringan Wi-Fi di tempat seperti kafe atau bandara mengharuskan Anda login. Untuk melihat halaman login, buka halaman yang menggunakan &lt;code&gt;http://&lt;/code&gt;.&lt;/p&gt;
+    &lt;ol&gt;
+    &lt;li&gt;Buka situs yang diawali dengan &lt;code&gt;http://&lt;/code&gt;, seperti &lt;a href="http://example.com" target="_blank"&gt;http://example.com&lt;/a&gt;.&lt;/li&gt;
+    &lt;li&gt;Di halaman login yang terbuka, silakan login untuk menggunakan internet.&lt;/li&gt;
+    &lt;/ol&gt;
+    &lt;h4&gt;Langkah 2: Buka halaman dalam mode Samaran (khusus komputer)&lt;/h4&gt;
+    &lt;p&gt;Buka halaman yang Anda akses sebelumnya dalam jendela Samaran.&lt;/p&gt;
+    &lt;p&gt;Jika halaman tersebut terbuka, ekstensi Jatter tidak berfungsi dengan baik. Untuk memperbaiki error, nonaktifkan ekstensi.&lt;/p&gt;
+    &lt;h4&gt;Langkah 3: Update sistem operasi&lt;/h4&gt;
+    &lt;p&gt;Pastikan perangkat sudah diupdate.&lt;/p&gt;
+    &lt;h4&gt;Langkah 4: Nonaktifkan antivirus untuk sementara waktu&lt;/h4&gt;
+    &lt;p&gt;Anda akan melihat error ini jika memiliki software antivirus yang menyediakan "perlindungan HTTPS" atau "pemindaian HTTPS". Antivirus mencegah Jatter memberikan perlindungan keamanan.&lt;/p&gt;. 
+    &lt;p&gt;Untuk memperbaiki masalah, nonaktifkan software antivirus. Jika halaman berfungsi setelah software antivirus dinonaktifkan, nonaktifkan antivirus saat Anda menggunakan situs yang aman.&lt;/p&gt;
+    &lt;p&gt;Ingat untuk menonaktifkan kembali program antivirus setelah Anda selesai.&lt;/p&gt;
+    &lt;h4&gt;Langkah 5: Dapatkan bantuan ekstra&lt;/h4&gt;
+    &lt;p&gt;Jika Anda masih melihat error, hubungi pemilik situs.&lt;/p&gt;</translation>
 <translation id="147131862892334365">Tidak dapat menyimpan info ini ke Google Wallet Anda. Sebaliknya, info tersebut disimpan ke Jatter di perangkat ini. Jatter akan menawarkan untuk menyimpannya ke Wallet saat Anda menggunakannya lagi.</translation>
 <translation id="1506895793707833333">Kelola Metode Pembayaran ...</translation>
+<translation id="1557258687296416071">Jatter memiliki fitur keamanan bawaan untuk melindungi Anda saat menjelajah — seperti Google Safe Browsing, yang <ph name="BEGIN_LINK" />baru-baru ini menemukan phishing<ph name="END_LINK" /> di situs yang Anda coba kunjungi. Situs phishing berpura-pura menjadi situs lain untuk mengelabui Anda.<ph name="NEW_LINE" />Bahkan situs yang biasanya aman terkadang disusupi oleh penyerang. <ph name="BEGIN_ERROR_LINK" />Beri tahu kami<ph name="END_ERROR_LINK" /> jika menurut Anda hal ini merupakan kekeliruan dan situs ini tidak berbahaya.</translation>
 <translation id="1709168631498628958">Anda baru saja memasukkan sandi ke situs tidak jujur. Jatter dapat membantu. Untuk mengubah sandi dan memberi tahu Google bahwa akun Anda mungkin berisiko, klik Lindungi Akun.</translation>
+<translation id="1787240725409396360">Penyerang di situs yang Anda coba kunjungi dapat mengelabui Anda agar menginstal software atau mengungkapkan hal-hal seperti sandi, nomor telepon, atau nomor kartu kredit Anda. Jatter sangat merekomendasikan untuk kembali agar aman. <ph name="BEGIN_LEARN_MORE_LINK" />Pelajari lebih lanjut peringatan ini<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="1805789002543781606">Anda tidak dapat mengunjungi <ph name="SITE" /> sekarang karena situs web mengirim kredensial tak beraturan yang tidak dapat diproses Jatter. Kesalahan jaringan dan serangan biasanya bersifat sementara, sehingga halaman ini mungkin akan bekerja nanti.</translation>
 <translation id="1823855096555775080">Saran dihapus dari Jatter</translation>
 <translation id="2026063491153255134">Untuk menggunakan Pengelola Sandi dengan sistem operasi Anda, luncurkan kembali Jatter dan izinkan akses ke pengelola sandi komputer. Tab Anda akan dibuka lagi setelah peluncuran kembali.</translation>
+<translation id="2276053194404133476">"Software di komputer mencegah Jatter terhubung dengan aman ke web" (khusus komputer Windows)</translation>
+<translation id="2286962478100798069">Jatter memiliki fitur keamanan bawaan untuk melindungi Anda saat menjelajah — seperti Google Safe Browsing, yang <ph name="BEGIN_LINK" />baru-baru ini menemukan malware<ph name="END_LINK" /> di situs yang Anda coba kunjungi.</translation>
 <translation id="2346748244432086088">Hapus kartu kredit dari Jatter?</translation>
 <translation id="2400818836116289262">Jatter ingin memverifikasi identitas Anda sebelum Anda mengubah setelan</translation>
 <translation id="2411843740400129491">Anda baru saja memasukkan sandi ke situs tidak jujur. Untuk mengamankan akun Anda, Jatter merekomendasikan pemeriksaan sandi tersimpan Anda.</translation>
@@ -5003,8 +5024,10 @@ Untuk menyembunyikan opsi bayar nanti, buka <ph name="BEGIN_LINK" />setelan pemb
 <translation id="2751668956703768951">Sandi Jatter</translation>
 <translation id="3105081739466535061">Jatter mencatat cara Anda menggunakan fitur ini, termasuk permintaan Anda serta perilaku Anda saat menerima atau mengabaikan saran</translation>
 <translation id="3127536536218818871">Jatter menyarankan untuk menyetel ulang sandi jika Anda juga menggunakannya di situs lain.</translation>
+<translation id="3155505299131480085"><ph name="BEGIN_ENHANCED_PROTECTION_LINK" />Aktifkan perlindungan yang ditingkatkan<ph name="END_ENHANCED_PROTECTION_LINK" /> untuk mendapatkan tingkat keamanan tertinggi Jatter</translation>
 <translation id="3353523650271374382">Administrator dapat melakukan perubahan pada profil dan browser Anda dari jarak jauh, menganalisis informasi tentang browser melalui pelaporan, dan melakukan tugas lain yang diperlukan. Aktivitas di perangkat ini mungkin juga dikelola di luar Jatter. <ph name="BEGIN_LINK" />Pelajari lebih lanjut<ph name="END_LINK" /></translation>
 <translation id="3512067550150875106">Browser Jatter mencoba menampilkan sandi</translation>
+<translation id="3527013153166094882">Anda biasanya terhubung ke situs dengan aman, tetapi Jatter tidak dapat menggunakan koneksi yang aman untuk saat ini. Penyerang mungkin mencoba menyadap atau mengubah koneksi jaringan Anda. <ph name="BEGIN_LEARN_MORE_LINK" />Pelajari lebih lanjut peringatan ini<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="3529920523510995297">Bantu Jatter memahami dan mengisi formulir yang kompleks dengan lebih baik melalui pemrosesan data secara aman di server Google. Info Anda akan tetap bersifat pribadi dan tidak akan ditinjau oleh siapa pun.</translation>
 <translation id="3740876577924802859">Info dari Akun Google Anda <ph name="USER_EMAIL" /> dapat membantu Anda mengisi formulir lebih cepat di Jatter</translation>
 <translation id="3787897650779523211">Browser Jatter ingin memverifikasi identitas Anda sebelum Anda mengubah setelan</translation>
@@ -5032,6 +5055,7 @@ Untuk menyembunyikan opsi bayar nanti, buka <ph name="BEGIN_LINK" />setelan pemb
 <translation id="5572890964456163962">Anda dapat kehilangan akses ke akun <ph name="ORG_NAME" /> atau mengalami pencurian identitas. Jatter menyarankan Anda untuk mengubah sandi sekarang.</translation>
 <translation id="564848109725283998">Browser Jatter tidak lagi memerlukan sidik jari Anda untuk mengisi otomatis sandi</translation>
 <translation id="5804968484497875736">Info dari Akun Google Anda <ph name="ACCOUNT" /> dapat membantu Anda mengisi formulir lebih cepat di Jatter</translation>
+<translation id="5818153827230270294">Jatter memiliki fitur keamanan bawaan untuk melindungi Anda saat menjelajah — seperti Google Safe Browsing, yang baru-baru ini <ph name="BEGIN_LINK" />menemukan software berbahaya<ph name="END_LINK" /> di situs yang Anda coba kunjungi.</translation>
 <translation id="5872755899808794708">Masalah ini terjadi karena sertifikat yang diinstal di perangkat oleh Anda atau orang lain. Sertifikat ini diketahui sebagai sertifikat yang digunakan untuk memantau dan melakukan intersepsi jaringan dan tidak dipercaya oleh Jatter. Walau terdapat beberapa kasus pemantauan yang sah, seperti pada jaringan sekolah atau perusahaan, Jatter ingin memastikan Anda menyadari terjadinya masalah tersebut, meskipun Anda tidak dapat menghentikannya. Pemantauan dapat terjadi di browser atau aplikasi yang mengakses web.</translation>
 <translation id="5885196576174161817"><ph name="BEGIN_BOLD" />Mesin telusur default memungkinkan Anda menelusuri web dan mendukung fitur Jatter<ph name="END_BOLD" /> seperti menelusuri dari kolom URL dan dari gambar di halaman web. Fitur mungkin tidak tersedia jika mesin telusur tidak mendukungnya.</translation>
 <translation id="5957369876129858933">Kunci sandi • Profil Jatter Anda</translation>
@@ -5039,30 +5063,39 @@ Untuk menyembunyikan opsi bayar nanti, buka <ph name="BEGIN_LINK" />setelan pemb
 <translation id="6315434318300858452">Browser Jatter mencoba mengisikan info sensitif Anda di <ph name="APP_NAME" />.</translation>
 <translation id="6399964322097393610">Jika Anda menggunakan sandi, Jatter akan memperingatkan Anda jika sandi telah dipublikasikan secara online. Saat pemeriksaan dilakukan, sandi dan nama pengguna Anda dienkripsi, sehingga tidak dapat dibaca oleh siapa pun, termasuk Google.</translation>
 <translation id="6440758084878438649">Kelola alamat...</translation>
+<translation id="6441910732626042205">Anda biasanya terhubung ke situs ini dengan aman, tetapi Jatter tidak dapat menggunakan koneksi yang aman untuk saat ini. Penyerang mungkin mencoba menyadap atau mengubah koneksi jaringan Anda. <ph name="BEGIN_LEARN_MORE_LINK" />Pelajari lebih lanjut peringatan ini<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="650698668730177063">Jatter menyarankan untuk menyetel ulang sandi <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" /> jika Anda juga menggunakannya di situs lain.</translation>
 <translation id="6523806858827890543">Untuk menggunakan layanan isi otomatis lain di Jatter, aktifkan layanan tersebut di setelan Android dan di sini</translation>
 <translation id="6735820346851984477">Jatter mencoba menampilkan info sensitif</translation>
 <translation id="682064553899747044">Untuk menggunakan layanan isi otomatis lain di Jatter, pilih penyedia isi otomatis Anda di setelan Android</translation>
-<translation id="68531651112179465">Mulai ulang Jatter</translation>
+<translation id="68531651112179465">Buka Ulang Jatter</translation>
 <translation id="6853210402425378588">Untuk membuat sambungan aman, jam perlu disetel dengan benar. Hal ini karena sertifikat yang digunakan situs web untuk mengidentifikasi situs web tersebut hanya valid untuk jangka waktu tertentu. Karena jam perangkat tidak benar, Jatter tidak dapat memverifikasi sertifikat ini.</translation>
 <translation id="6882668605843842568">Hapus alamat kantor dari isi otomatis Jatter?</translation>
+<translation id="6992398308387587571">Aplikasi membuat Jatter tidak terhubung dengan aman ke situs ini</translation>
 <translation id="6998855880760840399">Isi otomatis kartu ini untuk pembelian yang dilakukan di Jatter jika kartu tersebut disimpan untuk digunakan dengan Google Pay</translation>
 <translation id="7112073964714279959">Jatter akan menawarkan untuk menyimpannya ke <ph name="IDS_AUTOFILL_GOOGLE_WALLET_TITLE" /> saat Anda menggunakannya lagi</translation>
 <translation id="7227026625971485498">Jatter mencoba mengaktifkan Windows Hello untuk mengisi sandi.</translation>
+<translation id="7243440609991803284">Penyerang di situs yang Anda coba kunjungi dapat menginstal software berbahaya yang mencuri atau menghapus hal-hal seperti sandi, foto, pesan, atau nomor kartu kredit Anda. Jatter sangat merekomendasikan untuk kembali agar aman. <ph name="BEGIN_LEARN_MORE_LINK" />Pelajari lebih lanjut peringatan ini<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="7278169518018955199">Kelola Kartu Loyalitas...</translation>
 <translation id="7315233583169649042">Anda dapat kehilangan akses ke Akun Google Anda. Jatter merekomendasikan untuk mengubah sandi Anda sekarang. Anda akan diminta untuk login.</translation>
 <translation id="7343480903878203987">Setelan Google Wallet Anda berlaku untuk info yang disimpan dari Jatter</translation>
 <translation id="7413403943200348112">Kelola metode pembayaran...</translation>
 <translation id="7595633333884121133">Berdasarkan hukum di wilayah Anda, Jatter meminta Anda memilih mesin telusur default. Mesin telusur ini populer di wilayah Anda dan ditampilkan dalam urutan acak.</translation>
+<translation id="7658375320664722918">Jatter baru saja menandai situs yang Anda coba buka. Bantu kami meningkatkan kualitas peringatan ini dengan mengikuti survei 1 menit.</translation>
 <translation id="7665332644563982024">Anda dapat kehilangan akses ke akun organisasi atau mengalami pencurian identitas. Jatter menyarankan Anda untuk mengubah sandi sekarang.</translation>
 <translation id="7685843087050189216">Browser Jatter mencoba menampilkan info sensitif</translation>
 <translation id="7754652526634166111">Anda dapat mengubah mesin telusur kapan saja di setelan Jatter.</translation>
 <translation id="7948902316925337630">Verifikasi diri Anda agar Jatter dapat mengisi info pembayaran.</translation>
 <translation id="7969585368843629592">Luncurkan Ulang Jatter</translation>
 <translation id="8230770143715446593">Isi otomatis kode verifikasi yang digunakan situs untuk meningkatkan keamanan Anda. Jatter dapat memperoleh kode ini dari Gmail Anda. <ph name="BEGIN_LINK" />Pelajari lebih lanjut fitur ini<ph name="LINK_END" /></translation>
+<translation id="8248936382635214118">Pelajari cara Jatter melindungi sandi Anda</translation>
+<translation id="8316078631880294236">Penyerang di situs yang Anda coba kunjungi dapat mengelabui Anda agar menginstal software berbahaya yang memengaruhi cara Anda menjelajah — misalnya, dengan mengubah halaman beranda atau menampilkan iklan tambahan di situs yang Anda kunjungi. Jatter sangat merekomendasikan untuk kembali agar aman dari bahaya. <ph name="BEGIN_LEARN_MORE_LINK" />Pelajari lebih lanjut peringatan ini<ph name="END_LEARN_MORE_LINK" /></translation>
+<translation id="8365366153638540219">Anda biasanya terhubung ke situs dengan aman, tetapi Jatter tidak dapat menggunakan koneksi yang aman untuk saat ini. Penyerang mungkin mencoba menyadap atau mengubah koneksi jaringan Anda. <ph name="LEARN_MORE" /></translation>
+<translation id="8387801832323880984">Anda biasanya terhubung ke situs ini dengan aman, tetapi Jatter tidak dapat menggunakan koneksi yang aman untuk saat ini. Penyerang mungkin mencoba menyadap atau mengubah koneksi jaringan Anda. <ph name="LEARN_MORE" /></translation>
 <translation id="8478925545881460368">Server ini tidak dapat membuktikan bahwa ini adalah <ph name="DOMAIN" /> karena menggunakan sertifikat keamanan yang tidak dipercaya oleh Jatter atau konfigurasi sistem Anda untuk enkripsi traffic web. Hal ini mungkin disebabkan oleh kesalahan konfigurasi, atau ada penyerang yang menyadap koneksi Anda. <ph name="BEGIN_VIEW_CERTIFICATE_LINK" />Lihat Sertifikat<ph name="END_VIEW_CERTIFICATE_LINK" /></translation>
+<translation id="8821498722635066276">Untuk menjaga keamanan, organisasi Anda tidak mengizinkan sandi digunakan kembali di Jatter. Sandi di Jatter dienkripsi untuk melindungi privasi pengguna.</translation>
 <translation id="8875002305122837932">Jatter dapat membantu Anda melindungi Akun Google dan mengubah sandi Anda.</translation>
-<translation id="8935581197621239581">Hapus sebagai saran dari Jatter?</translation>
+<translation id="8935581197621239581">Hapus saran formulir dari Jatter?</translation>
 <translation id="8950263190974688132"><ph name="SITE" /> biasanya menggunakan enkripsi untuk melindungi informasi Anda. Saat Jatter mencoba menyambung ke <ph name="SITE" /> kali ini, situs web mengembalikan kredensial yang salah dan tidak biasa. Hal ini dapat terjadi jika ada penyerang yang berpura-pura menjadi <ph name="SITE" />, atau layar masuk Wi-Fi mengganggu sambungan. Informasi Anda masih aman karena Jatter menghentikan sambungan sebelum terjadi pertukaran data apa pun.</translation>
 <translation id="8968256367973228581">Browser Jatter mencoba mengisi sandi Anda di <ph name="APP_NAME" />.</translation>
 <translation id="904939888875150363">Jatter dapat mengisi otomatis kolom sulit yang mungkin dilewati fitur isi otomatis standar</translation>

@@ -4992,12 +4992,33 @@ Detalii suplimentare:
 <translation id="1334357516811420510">Jatter înțelege mai bine formularele și le poate completa automat mai rapid</translation>
 <translation id="1373920417972778491">Pentru a folosi Managerul de parole cu macOS Keychain, relansează Jatter și permite accesul pentru Keychain. Filele se vor redeschide după relansare.</translation>
 <translation id="1431664605040449917">Această adresă se salvează momentan în Jatter. Pentru a o folosi în toate produsele Google, salveaz-o în Contul Google, <ph name="ACCOUNT" />.</translation>
+<translation id="1443640414502255716">&lt;h4&gt;Pasul 1: conectează-te la portal&lt;/h4&gt;
+    &lt;p&gt;Pentru rețelele Wi-Fi din locuri precum cafenele sau aeroporturi este necesar să te conectezi. Pentru a vedea pagina de conectare, accesează o pagină care folosește &lt;code&gt;http://&lt;/code&gt;.&lt;/p&gt;
+    &lt;ol&gt;
+    &lt;li&gt;Accesează orice site care începe cu &lt;code&gt;http://&lt;/code&gt;, cum ar fi &lt;a href="http://example.com" target="_blank"&gt;http://example.com&lt;/a&gt;.&lt;/li&gt;
+    &lt;li&gt;Pe pagina de conectare care se deschide, conectează-te pentru a avea acces la internet.&lt;/li&gt;
+    &lt;/ol&gt;
+    &lt;h4&gt;Pasul 2: deschide pagina în modul incognito (numai pe computer)&lt;/h4&gt;
+    &lt;p&gt;Deschide pagina accesată într-o fereastră incognito.&lt;/p&gt;
+    &lt;p&gt;Dacă pagina se deschide, o extensie Jatter nu funcționează corespunzător. Pentru a remedia eroarea, dezactivează extensia.&lt;/p&gt;
+    &lt;h4&gt;Pasul 3: actualizează-ți sistemul de operare&lt;/h4&gt;
+    &lt;p&gt;Asigură-te că dispozitivul este actualizat.&lt;/p&gt;
+    &lt;h4&gt;Pasul 4: dezactivează temporar software-ul antivirus&lt;/h4&gt;
+    &lt;p&gt;Această eroare se va afișa dacă ai un software antivirus care oferă „protecție HTTPS” sau „scanare HTTPS”. Antivirusul împiedică browserul Jatter să ofere securitate.&lt;/p&gt;
+    &lt;p&gt;Pentru a remedia problema, dezactivează software-ul antivirus. Dacă pagina funcționează după ce dezactivezi software-ul, dezactivează software-ul respectiv când folosești site-uri securizate.&lt;/p&gt;
+    &lt;p&gt;Nu uita să activezi din nou programul antivirus după ce ai terminat.&lt;/p&gt;
+    &lt;h4&gt;Pasul 5: primește ajutor suplimentar&lt;/h4&gt;
+    &lt;p&gt;Dacă eroarea apare în continuare, contactează proprietarul site-ului.&lt;/p&gt;</translation>
 <translation id="147131862892334365">Informațiile nu au putut fi salvate în Portofelul Google. Au fost salvate în Jatter pe acest dispozitiv. Jatter îți va oferi opțiunea de a le salva în Portofel data viitoare când le folosești.</translation>
 <translation id="1506895793707833333">Gestionează metodele de plată…</translation>
+<translation id="1557258687296416071">Jatter are funcții de siguranță încorporate pentru a te proteja în timp ce navighezi, cum ar fi Navigarea sigură Google, care <ph name="BEGIN_LINK" />a detectat recent activități de phishing<ph name="END_LINK" /> pe site-ul pe care ai încercat să-l accesezi. Site-urile de phishing falsifică alte site-uri pentru a te înșela.<ph name="NEW_LINE" />Chiar și site-urile care sunt de obicei sigure sunt uneori compromise de atacatori. <ph name="BEGIN_ERROR_LINK" />Anunță-ne<ph name="END_ERROR_LINK" /> dacă ești de părere că este o greșeală și că acest site nu reprezintă un pericol.</translation>
 <translation id="1709168631498628958">Ai introdus parola pe un site înșelător. Jatter te poate ajuta. Ca să schimbi parola și să anunți Google că respectivul cont poate fi în pericol, dă clic pe Protejează contul.</translation>
+<translation id="1787240725409396360">Atacatorii de pe site-ul pe care ai încercat să-l accesezi te pot păcăli să instalezi software sau să dezvălui informații cum ar fi parolele, numărul de telefon sau numerele de carduri de credit. Jatter recomandă insistent să închizi pagina. <ph name="BEGIN_LEARN_MORE_LINK" />Află mai multe despre acest avertisment<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="1805789002543781606">Nu poți accesa acum <ph name="SITE" />, deoarece site-ul a trimis date de conectare într-un format necunoscut pe care Jatter nu le poate procesa. Erorile de rețea și atacurile sunt de obicei temporare și probabil că această pagină va funcționa mai târziu.</translation>
 <translation id="1823855096555775080">Sugestia a fost eliminată din Jatter</translation>
 <translation id="2026063491153255134">Pentru a folosi Managerul de parole cu sistemul tău de operare, relansează Jatter și permite accesul la managerul de parole de pe computer. Filele se vor redeschide după relansare.</translation>
+<translation id="2276053194404133476">„Pe computer există software care împiedică browserul Jatter să se conecteze în siguranță la internet” (doar pentru computerele Windows)</translation>
+<translation id="2286962478100798069">Jatter are funcții de siguranță încorporate pentru a te proteja în timp ce navighezi, cum ar fi Navigarea sigură Google, care <ph name="BEGIN_LINK" />a detectat recent programe malware<ph name="END_LINK" /> pe site-ul pe care ai încercat să-l accesezi.</translation>
 <translation id="2346748244432086088">Elimini cardul de credit din Jatter?</translation>
 <translation id="2400818836116289262">Jatter solicită să-ți confirmi identitatea înainte să modifici setările.</translation>
 <translation id="2411843740400129491">Ai introdus parola pe un site înșelător. Pentru a-ți proteja conturile, Jatter recomandă să verifici parolele salvate.</translation>
@@ -5008,8 +5029,10 @@ Detalii suplimentare:
 <translation id="2751668956703768951">Parole Jatter</translation>
 <translation id="3105081739466535061">Jatter înregistrează modul în care folosești funcția, de exemplu, solicitările și comportamentul tău când accepți sau ignori sugestii</translation>
 <translation id="3127536536218818871">Jatter îți recomandă să resetezi parola dacă ai folosit-o și pe alte site-uri.</translation>
+<translation id="3155505299131480085"><ph name="BEGIN_ENHANCED_PROTECTION_LINK" />Activează Protecția îmbunătățită<ph name="END_ENHANCED_PROTECTION_LINK" /> pentru a beneficia de cel mai înalt nivel de securitate oferit de Jatter</translation>
 <translation id="3353523650271374382">Administratorul poate să modifice profilul și browserul de la distanță, să analizeze informațiile despre browser cu ajutorul rapoartelor și să finalizeze alte activități necesare. Este posibil ca activitatea de pe acest dispozitiv să fie gestionată și din afara Jatter. <ph name="BEGIN_LINK" />Află mai multe<ph name="END_LINK" /></translation>
 <translation id="3512067550150875106">Browserul Jatter încearcă să afișeze parolele</translation>
+<translation id="3527013153166094882">De obicei, te conectezi în siguranță la site-uri, dar Jatter nu a putut folosi o conexiune securizată de data aceasta. Un atacator ar putea încerca să intercepteze sau să modifice conexiunea la rețea. <ph name="BEGIN_LEARN_MORE_LINK" />Află mai multe despre acest mesaj de avertisment<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="3529920523510995297">Ajută Jatter să înțeleagă și să completeze mai bine formulare complexe, procesând în siguranță datele pe serverele Google. Informațiile tale rămân private și nimeni nu le examinează.</translation>
 <translation id="3740876577924802859">Informațiile din Contul Google <ph name="USER_EMAIL" /> te pot ajuta să completezi mai rapid formularele în Jatter</translation>
 <translation id="3787897650779523211">Browserul Jatter solicită să-ți confirmi identitatea înainte să modifici setările.</translation>
@@ -5037,6 +5060,7 @@ Detalii suplimentare:
 <translation id="5572890964456163962">Este posibil să pierzi accesul la contul <ph name="ORG_NAME" /> sau să fii victima unui furt de identitate. Jatter îți recomandă să îți schimbi acum parola.</translation>
 <translation id="564848109725283998">Browserul Jatter nu va mai avea nevoie de amprente pentru a completa automat parolele</translation>
 <translation id="5804968484497875736">Informațiile din Contul Google <ph name="ACCOUNT" /> te pot ajuta să completezi mai rapid formularele în Jatter</translation>
+<translation id="5818153827230270294">Jatter are funcții de siguranță încorporate pentru a te proteja în timp ce navighezi, cum ar fi Navigarea sigură Google, care <ph name="BEGIN_LINK" />a detectat recent software dăunător<ph name="END_LINK" /> pe site-ul pe care ai încercat să-l accesezi.</translation>
 <translation id="5872755899808794708">Această problemă apare din cauza unui certificat pe care tu sau altcineva l-ați instalat pe dispozitiv. Certificatul este folosit pentru a monitoriza și a intercepta rețelele, nefiind autorizat de Jatter. Deși există cazuri legitime pentru monitorizare, de exemplu, într-o rețea de la școală sau de la serviciu, Jatter vrea să se asigure că știi ce se întâmplă, chiar dacă nu poți opri acest lucru. Monitorizarea se poate face în orice browser sau aplicație care intră pe web.</translation>
 <translation id="5885196576174161817"><ph name="BEGIN_BOLD" />Motorul de căutare prestabilit te ajută să cauți pe web și oferă funcții Jatter<ph name="END_BOLD" />, cum ar fi căutarea din bara de adrese și din imaginile de pe paginile web. Este posibil ca o funcție să nu fie disponibilă dacă motorul de căutare nu o acceptă.</translation>
 <translation id="5957369876129858933">Cheie de acces • profilul Jatter</translation>
@@ -5044,6 +5068,7 @@ Detalii suplimentare:
 <translation id="6315434318300858452">Browserul Jatter încearcă să completeze informații sensibile în <ph name="APP_NAME" />.</translation>
 <translation id="6399964322097393610">Când folosești o parolă, Jatter te avertizează dacă a fost publicată online. Când face acest lucru, parolele și numele tale de utilizator sunt criptate, astfel încât să nu fie descifrate de nimeni, nici măcar de Google.</translation>
 <translation id="6440758084878438649">Gestionează adresele...</translation>
+<translation id="6441910732626042205">De obicei, te conectezi în siguranță la acest site, dar Jatter nu a putut folosi o conexiune securizată de data aceasta. Un atacator ar putea încerca să intercepteze sau să modifice conexiunea la rețea. <ph name="BEGIN_LEARN_MORE_LINK" />Află mai multe despre acest mesaj de avertisment<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="650698668730177063">Jatter îți recomandă să resetezi parola pentru <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" /> dacă ai folosit-o și pe alte site-uri.</translation>
 <translation id="6523806858827890543">Pentru a folosi alt serviciu de completare automată în Jatter, activează-l în setările Android și aici</translation>
 <translation id="6735820346851984477">Jatter încearcă să afișeze informații sensibile.</translation>
@@ -5051,21 +5076,29 @@ Detalii suplimentare:
 <translation id="68531651112179465">repornește Jatter;</translation>
 <translation id="6853210402425378588">Pentru a stabili o conexiune securizată, ceasul trebuie să fie setat corect. Aceasta deoarece certificatele pe care site-urile le folosesc pentru a se identifica sunt valabile numai pentru anumite intervale de timp. Din moment ce ora de pe dispozitiv este incorectă, Jatter nu poate verifica aceste certificate.</translation>
 <translation id="6882668605843842568">Elimini adresa de serviciu din completarea automată din Jatter?</translation>
+<translation id="6992398308387587571">O aplicație împiedică browserul Jatter să se conecteze în siguranță la acest site</translation>
 <translation id="6998855880760840399">Completează automat acest card pentru achizițiile făcute în Jatter când este salvat pentru a fi folosit cu Google Pay</translation>
 <translation id="7112073964714279959">Jatter îți va oferi opțiunea de a le salva în <ph name="IDS_AUTOFILL_GOOGLE_WALLET_TITLE" /> data viitoare când le folosești</translation>
 <translation id="7227026625971485498">Jatter încearcă să activeze Windows Hello pentru completarea parolelor.</translation>
+<translation id="7243440609991803284">Atacatorii de pe site-ul pe care ai încercat să-l accesezi pot să instaleze software dăunător care fură sau șterge informații cum ar fi parolele, fotografiile, mesajele sau numerele de carduri de credit. Jatter recomandă insistent să închizi pagina. <ph name="BEGIN_LEARN_MORE_LINK" />Află mai multe despre acest avertisment<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="7278169518018955199">Gestionează cardurile de fidelitate...</translation>
 <translation id="7315233583169649042">Este posibil să pierzi accesul la Contul Google. Jatter îți recomandă să îți schimbi parola acum. Ți se va cere să te conectezi.</translation>
 <translation id="7343480903878203987">Setările Portofelului Google se aplică informațiilor salvate din Jatter</translation>
 <translation id="7413403943200348112">Gestionează metodele de plată...</translation>
 <translation id="7595633333884121133">În baza unei legi din regiunea ta, Jatter îți solicită să alegi motorul de căutare prestabilit. Aceste motoare de căutare sunt populare în regiunea ta și se afișează în ordine aleatorie.</translation>
+<translation id="7658375320664722918">Jatter tocmai a semnalat un site pe care încercai să-l accesezi. Ajută-ne să îmbunătățim aceste avertismente, răspunzând la un sondaj de un minut.</translation>
 <translation id="7665332644563982024">Este posibil să pierzi accesul la contul organizației sau să fii victima unui furt de identitate. Jatter îți recomandă să îți schimbi acum parola.</translation>
 <translation id="7685843087050189216">Browserul Jatter încearcă să afișeze informații sensibile.</translation>
 <translation id="7754652526634166111">Poți să schimbi oricând motorul de căutare din setările Jatter.</translation>
 <translation id="7948902316925337630">Confirmă-ți identitatea pentru ca Jatter să-ți completeze informațiile de plată.</translation>
 <translation id="7969585368843629592">Relansați Jatter</translation>
 <translation id="8230770143715446593">Completează automat codurile de verificare pe care site-urile le folosesc pentru a-ți îmbunătăți securitatea. Jatter poate obține aceste coduri din Gmail. <ph name="BEGIN_LINK" />Află mai multe despre această funcție<ph name="LINK_END" /></translation>
+<translation id="8248936382635214118">Află mai multe despre modul în care Jatter îți protejează parolele</translation>
+<translation id="8316078631880294236">Atacatorii de pe site-ul pe care ai încercat să-l accesezi te pot păcăli să instalezi software dăunător care afectează modul în care navighezi, de exemplu, schimbând pagina principală sau afișând anunțuri suplimentare pe site-urile pe care le accesezi. Jatter recomandă insistent să închizi pagina pentru a evita pericolele. <ph name="BEGIN_LEARN_MORE_LINK" />Află mai multe despre acest mesaj de avertisment<ph name="END_LEARN_MORE_LINK" /></translation>
+<translation id="8365366153638540219">De obicei, te conectezi în siguranță la site-uri, dar Jatter nu a putut folosi o conexiune securizată de data aceasta. Un atacator ar putea încerca să intercepteze sau să modifice conexiunea la rețea. <ph name="LEARN_MORE" /></translation>
+<translation id="8387801832323880984">De obicei, te conectezi în siguranță la acest site, dar Jatter nu a putut folosi o conexiune securizată de data aceasta. Un atacator ar putea încerca să intercepteze sau să modifice conexiunea la rețea. <ph name="LEARN_MORE" /></translation>
 <translation id="8478925545881460368">Acest server nu a putut dovedi că este <ph name="DOMAIN" />, deoarece folosește un certificat de securitate în care Jatter sau configurația sistemului pentru criptarea traficului web nu are încredere. Cauza poate fi o eroare de configurare sau interceptarea conexiunii de către un atacator. <ph name="BEGIN_VIEW_CERTIFICATE_LINK" />Vezi certificatul<ph name="END_VIEW_CERTIFICATE_LINK" /></translation>
+<translation id="8821498722635066276">Pentru a menține securitatea, organizația ta nu permite ca parolele să fie refolosite în Jatter. Parolele din Jatter sunt criptate pentru a proteja confidențialitatea utilizatorilor.</translation>
 <translation id="8875002305122837932">Jatter te poate ajuta să îți protejezi Contul Google și să îți schimbi parola.</translation>
 <translation id="8935581197621239581">Elimini sugestia pentru formular din Jatter?</translation>
 <translation id="8950263190974688132">Site-ul <ph name="SITE" /> folosește în mod obișnuit criptarea pentru a-ți proteja informațiile. Când Jatter a încercat să se conecteze la <ph name="SITE" /> de această dată, site-ul a returnat date de conectare neobișnuite și incorecte. Acest lucru s-a întâmplat fie pentru că un atacator încearcă să falsifice site-ul <ph name="SITE" />, fie pentru că un ecran de conectare Wi-Fi a întrerupt conexiunea. Securitatea informațiilor tale nu a fost afectată, deoarece Jatter a oprit conexiunea înainte ca datele să fie transferate.</translation>

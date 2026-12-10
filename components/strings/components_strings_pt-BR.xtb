@@ -4992,12 +4992,33 @@ incomuns e incorretas. Isso pode acontecer quando um invasor está fingindo ser 
 <translation id="1145151315518622388">Seu mecanismo de pesquisa no Jatter</translation>
 <translation id="1334357516811420510">O Jatter entende melhor os formulários e pode preenchê-los automaticamente com mais rapidez</translation>
 <translation id="1431664605040449917">Este endereço está salvo no Jatter. Para usá-lo nos produtos do Google, salve-o na sua conta, <ph name="ACCOUNT" />.</translation>
+<translation id="1443640414502255716">&lt;h4&gt;Etapa 1: fazer login no portal&lt;/h4&gt;
+    &lt;p&gt;Redes Wi-Fi em lugares como cafés ou aeroportos exigem que você faça login. Para acessar a página de login, visite uma página que use &lt;code&gt;http://&lt;/code&gt;.&lt;/p&gt;
+    &lt;ol&gt;
+    &lt;li&gt;Acesse qualquer site que comece com &lt;code&gt;http://&lt;/code&gt;, como &lt;a href="http://example.com" target="_blank"&gt;http://example.com&lt;/a&gt;.&lt;/li&gt;
+    &lt;li&gt;Na página de login que for aberta, faça login para usar a Internet.&lt;/li&gt;
+    &lt;/ol&gt;
+    &lt;h4&gt;Etapa 2: abrir a página no modo de navegação anônima (somente no computador)&lt;/h4&gt;
+    &lt;p&gt;Abra a página que você estava visitando em uma janela anônima.&lt;/p&gt;
+    &lt;p&gt;Se a página for aberta, isso significa que uma extensão do Jatter não está funcionando corretamente. Para corrigir o erro, desative a extensão.&lt;/p&gt;
+    &lt;h4&gt;Etapa 3: atualizar o sistema operacional&lt;/h4&gt;
+    &lt;p&gt;Verifique se seu dispositivo está atualizado.&lt;/p&gt;
+    &lt;h4&gt;Etapa 4: desativar temporariamente o antivírus&lt;/h4&gt;
+    &lt;p&gt;Você verá esse erro se tiver um software antivírus que oferece "proteção de HTTPS" ou "verificação de HTTPS". O antivírus está impedindo que o Jatter forneça segurança.&lt;/p&gt;
+    &lt;p&gt;Para corrigir o problema, desative o software antivírus. Se a página funcionar após a desativação do software, desative-o ao usar sites seguros.&lt;/p&gt;
+    &lt;p&gt;Lembre-se de reativar o programa antivírus quando terminar.&lt;/p&gt;
+    &lt;h4&gt;Etapa 5: conseguir ajuda extra&lt;/h4&gt;
+    &lt;p&gt;Se o erro persistir, entre em contato com o proprietário do site.&lt;/p&gt;</translation>
 <translation id="147131862892334365">Não foi possível salvar essas informações na sua Carteira do Google. Elas foram salvas no Jatter deste dispositivo. Quando você usar a Carteira de novo, o Jatter vai oferecer a opção de salvar essas informações nela.</translation>
 <translation id="1506895793707833333">Gerenciar formas de pagamento…</translation>
+<translation id="1557258687296416071">O Jatter tem recursos de segurança integrados para proteger você, como a Navegação segura do Google, que <ph name="BEGIN_LINK" />encontrou phishing recentemente<ph name="END_LINK" /> no site que você tentou acessar. Sites de phishing fingem ser outros sites para enganar você.<ph name="NEW_LINE" />Até mesmo sites normalmente seguros podem ser comprometidos por invasores. <ph name="BEGIN_ERROR_LINK" />Entre em contato<ph name="END_ERROR_LINK" /> se você acreditar que houve um engano e que este site não é perigoso.</translation>
 <translation id="1709168631498628958">Você acabou de digitar sua senha em um site suspeito. O Jatter pode ajudar. Para mudar a senha e notificar o Google de que sua conta pode estar em risco, clique em "Proteger conta".</translation>
+<translation id="1787240725409396360">Invasores no site que você tentou acessar podem induzir você a instalar um software ou compartilhar dados como senhas, telefone ou números de cartões de crédito. O Jatter recomenda voltar a uma página segura. <ph name="BEGIN_LEARN_MORE_LINK" />Saiba mais sobre este aviso<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="1805789002543781606">Você não pode visitar <ph name="SITE" /> agora porque o website enviou credenciais embaralhadas que o Jatter não consegue processar. Erros de rede e ataques são geralmente temporários, de modo que esta página provavelmente funcionará mais tarde.</translation>
 <translation id="1823855096555775080">Sugestão removida do Jatter</translation>
 <translation id="2026063491153255134">Para usar o Gerenciador de senhas com seu sistema operacional, reinicie o Jatter e permita o acesso ao gerenciador de senhas do computador. Suas guias serão reabertas após a reinicialização.</translation>
+<translation id="2276053194404133476">"Algum software no seu computador está impedindo o Jatter de se conectar com segurança à Web" (somente computadores Windows)</translation>
+<translation id="2286962478100798069">O Jatter tem recursos de segurança integrados para proteger você, como a Navegação segura do Google, que <ph name="BEGIN_LINK" />encontrou malware recentemente<ph name="END_LINK" /> no site que você tentou acessar.</translation>
 <translation id="2346748244432086088">Remover cartão de crédito do Jatter?</translation>
 <translation id="2400818836116289262">O Jatter quer confirmar sua identidade antes de mudar as configurações</translation>
 <translation id="2411843740400129491">Você acabou de digitar sua senha em um site suspeito. Para proteger suas contas, o Jatter recomenda conferir as senhas salvas.</translation>
@@ -5008,8 +5029,10 @@ incomuns e incorretas. Isso pode acontecer quando um invasor está fingindo ser 
 <translation id="2751668956703768951">Senhas do Jatter</translation>
 <translation id="3105081739466535061">O Jatter registra seu uso do recurso, como suas solicitações e seu comportamento ao aceitar ou ignorar sugestões</translation>
 <translation id="3127536536218818871">O Jatter recomenda redefinir sua senha se você a reutilizou em outros sites.</translation>
+<translation id="3155505299131480085"><ph name="BEGIN_ENHANCED_PROTECTION_LINK" />Ative a proteção reforçada<ph name="END_ENHANCED_PROTECTION_LINK" /> para ter o nível mais alto de segurança do Jatter</translation>
 <translation id="3353523650271374382">O administrador pode fazer mudanças no seu perfil e no seu navegador remotamente, analisar informações sobre o navegador com relatórios e realizar outras tarefas necessárias. A atividade deste dispositivo também pode ser gerenciada fora do Jatter. <ph name="BEGIN_LINK" />Saiba mais<ph name="END_LINK" /></translation>
 <translation id="3512067550150875106">O navegador Jatter está tentando mostrar senhas</translation>
+<translation id="3527013153166094882">A conexão com estes sites costuma ser segura, mas o Jatter não conseguiu garantir isso desta vez. Um invasor pode estar tentando espionar ou modificar sua conexão de rede. <ph name="BEGIN_LEARN_MORE_LINK" />Saiba mais sobre este aviso<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="3529920523510995297">Ajude o Jatter a melhorar a compreensão e o preenchimento de formulários complexos por meio do processamento seguro de dados nos servidores do Google. Suas informações permanecem privadas e não são revisadas por ninguém.</translation>
 <translation id="3740876577924802859">As informações da sua Conta do Google <ph name="USER_EMAIL" /> podem te ajudar a preencher formulários mais rápido no Jatter</translation>
 <translation id="3787897650779523211">O navegador Jatter quer confirmar sua identidade antes de mudar as configurações</translation>
@@ -5037,6 +5060,7 @@ incomuns e incorretas. Isso pode acontecer quando um invasor está fingindo ser 
 <translation id="5572890964456163962">Você pode perder o acesso à sua conta de <ph name="ORG_NAME" /> ou ter sua identidade roubada. O Jatter recomenda que sua senha seja alterada agora.</translation>
 <translation id="564848109725283998">O navegador Jatter não vai mais exigir sua impressão digital para preencher senhas automaticamente</translation>
 <translation id="5804968484497875736">As informações da sua Conta do Google <ph name="ACCOUNT" /> podem te ajudar a preencher formulários mais rápido no Jatter</translation>
+<translation id="5818153827230270294">O Jatter tem recursos de segurança integrados para proteger você, como a Navegação segura do Google, que <ph name="BEGIN_LINK" />encontrou softwares nocivos recentemente<ph name="END_LINK" /> no site que você tentou acessar.</translation>
 <translation id="5872755899808794708">Esse problema acontece devido a um certificado que você ou outra pessoa instalou no dispositivo. O certificado é conhecido por ser usado para monitorar e interceptar redes, e o Jatter não o considera confiável. Embora casos legítimos de monitoramento existam, como em redes de escolas ou empresas, o Jatter quer ter certeza de que você está ciente de tudo o que está acontecendo, mesmo que você não possa fazer nada para impedir isso. O monitoramento pode acontecer em qualquer navegador ou aplicativo que acesse a Web.</translation>
 <translation id="5885196576174161817"><ph name="BEGIN_BOLD" />O mecanismo de pesquisa padrão permite que você faça pesquisas na Web e use recursos do Jatter<ph name="END_BOLD" />, como a pesquisa na barra de endereço e em imagens de páginas da Web. Um recurso poderá ficar indisponível se o mecanismo de pesquisa não tiver suporte para ele.</translation>
 <translation id="5957369876129858933">Chave de acesso • seu perfil do Jatter</translation>
@@ -5044,6 +5068,7 @@ incomuns e incorretas. Isso pode acontecer quando um invasor está fingindo ser 
 <translation id="6315434318300858452">O navegador Jatter está tentando preencher suas informações sensíveis no app <ph name="APP_NAME" />.</translation>
 <translation id="6399964322097393610">Quando você usa uma senha, o Jatter avisa se ela foi publicada on-line. Quando isso é feito, as senhas e os nomes de usuário são criptografados para que não possam ser lidos por ninguém, nem mesmo o Google.</translation>
 <translation id="6440758084878438649">Gerenciar endereços…</translation>
+<translation id="6441910732626042205">A conexão com este site costuma ser segura, mas o Jatter não conseguiu garantir isso desta vez. Um invasor pode estar tentando espionar ou modificar sua conexão de rede. <ph name="BEGIN_LEARN_MORE_LINK" />Saiba mais sobre este aviso<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="650698668730177063">O Jatter recomenda redefinir sua senha de <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" /> se você a reutilizou em outros sites.</translation>
 <translation id="6523806858827890543">Para usar outro preenchimento automático no Jatter, ative o serviço nas configurações do Android e aqui</translation>
 <translation id="6735820346851984477">O Jatter está tentando mostrar informações sensíveis</translation>
@@ -5051,21 +5076,29 @@ incomuns e incorretas. Isso pode acontecer quando um invasor está fingindo ser 
 <translation id="68531651112179465">Reiniciar o Jatter</translation>
 <translation id="6853210402425378588">Para estabelecer uma conexão segura, o relógio precisa ser ajustado corretamente. Isso ocorre porque os certificados que os websites usam para se identificar são válidos apenas por períodos específicos. Como o relógio do seu dispositivo está incorreto, o Jatter não pode verificar esses certificados.</translation>
 <translation id="6882668605843842568">Remover o endereço de trabalho do preenchimento automático do Jatter?</translation>
+<translation id="6992398308387587571">Um aplicativo está impedindo que o Jatter se conecte com segurança a este site</translation>
 <translation id="6998855880760840399">Os dados deste cartão serão preenchidos automaticamente para compras feitas no Jatter quando ele for salvo para uso com o Google Pay</translation>
 <translation id="7112073964714279959">Quando você usar a <ph name="IDS_AUTOFILL_GOOGLE_WALLET_TITLE" /> de novo, o Jatter vai oferecer a opção de salvar essas informações nela.</translation>
 <translation id="7227026625971485498">O Jatter está tentando ativar o Windows Hello para preencher senhas.</translation>
+<translation id="7243440609991803284">Invasores no site que você tentou acessar podem instalar softwares nocivos que roubam ou excluem itens como senhas, fotos, mensagens ou números de cartões de crédito. O Jatter recomenda voltar a uma página segura. <ph name="BEGIN_LEARN_MORE_LINK" />Saiba mais sobre este aviso<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="7278169518018955199">Gerenciar cartões fidelidade…</translation>
 <translation id="7315233583169649042">Você pode perder o acesso à sua Conta do Google. O Jatter recomenda que sua senha seja alterada agora. Solicitaremos que você faça login.</translation>
 <translation id="7343480903878203987">As configurações da Carteira do Google são válidas para as informações salvas do Jatter</translation>
 <translation id="7413403943200348112">Gerenciar formas de pagamento…</translation>
 <translation id="7595633333884121133">Com base na legislação da sua região, o Jatter pede que você escolha o mecanismo de pesquisa padrão. Esses mecanismos são famosos na sua região e estão em ordem aleatória.</translation>
+<translation id="7658375320664722918">O Jatter acabou de sinalizar um site que você estava tentando acessar. Responda a essa pesquisa de um minuto e ajude a melhorar esses avisos.</translation>
 <translation id="7665332644563982024">Você pode perder o acesso à conta da sua organização ou sofrer roubo de identidade. O Jatter recomenda que você altere sua senha agora.</translation>
 <translation id="7685843087050189216">O navegador Jatter está tentando mostrar informações sensíveis</translation>
 <translation id="7754652526634166111">Você pode mudar o mecanismo de pesquisa quando quiser nas configurações do Jatter.</translation>
 <translation id="7948902316925337630">Confirme sua identidade no Jatter para preencher suas informações de pagamento.</translation>
 <translation id="7969585368843629592">Reiniciar o Jatter</translation>
 <translation id="8230770143715446593">Preencher automaticamente os códigos de verificação que os sites usam para melhorar sua segurança. O Jatter pode acessar esses códigos no seu Gmail. <ph name="BEGIN_LINK" />Saiba mais sobre esse recurso<ph name="LINK_END" /></translation>
+<translation id="8248936382635214118">Saiba mais sobre como o Jatter protege suas senhas</translation>
+<translation id="8316078631880294236">Invasores no site que você tentou acessar podem induzir você a instalar softwares nocivos que afetam a navegação, por exemplo, ao mudar sua página inicial ou mostrar mais anúncios nos sites que você visita. O Jatter recomenda voltar a uma página segura para evitar danos. <ph name="BEGIN_LEARN_MORE_LINK" />Saiba mais sobre este aviso<ph name="END_LEARN_MORE_LINK" /></translation>
+<translation id="8365366153638540219">A conexão com estes sites costuma ser segura, mas o Jatter não conseguiu garantir isso desta vez. Um invasor pode estar tentando espionar ou modificar sua conexão de rede. <ph name="LEARN_MORE" /></translation>
+<translation id="8387801832323880984">A conexão com este site costuma ser segura, mas o Jatter não conseguiu garantir isso desta vez. Um invasor pode estar tentando espionar ou modificar sua conexão de rede. <ph name="LEARN_MORE" /></translation>
 <translation id="8478925545881460368">Este servidor não conseguiu provar que é <ph name="DOMAIN" /> porque está usando um certificado de segurança que não é confiável para o Jatter ou sua configuração do sistema para criptografia de tráfego da Web. Isso pode ser causado por uma configuração incorreta ou por um invasor que tenha interceptado sua conexão. <ph name="BEGIN_VIEW_CERTIFICATE_LINK" />Ver certificado<ph name="END_VIEW_CERTIFICATE_LINK" /></translation>
+<translation id="8821498722635066276">Por segurança, sua organização não permite que senhas sejam reutilizadas no Jatter. As senhas no Jatter são criptografadas para proteger a privacidade do usuário.</translation>
 <translation id="8875002305122837932">No Jatter, você pode receber ajuda para proteger sua Conta do Google e alterar sua senha.</translation>
 <translation id="8935581197621239581">Remover sugestão de formulário do Jatter?</translation>
 <translation id="8950263190974688132">O site <ph name="SITE" /> geralmente usa criptografia para proteger suas informações. Quando o Jatter tentou se conectar a <ph name="SITE" /> dessa vez, o website retornou credenciais

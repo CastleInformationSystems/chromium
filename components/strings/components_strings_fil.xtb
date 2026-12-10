@@ -4991,13 +4991,34 @@ Mga karagdagang detalye:
 <translation id="1334357516811420510">Mas naiintindihan ng Jatter ang mga form at mas mabilis nitong mao-autofill ang mga ito para sa iyo</translation>
 <translation id="1373920417972778491">Para magamit ang Password Manager sa macOS Keychain, ilunsad ulit ang Jatter at payagan ang access sa Keychain. Bubukas ulit ang iyong mga tab pagkatapos malunsad ulit.</translation>
 <translation id="1431664605040449917">Kasalukuyang naka-save ang address na ito sa Jatter. Para gamitin ito sa mga produkto ng Google, i-save ito sa iyong Google Account na <ph name="ACCOUNT" />.</translation>
+<translation id="1443640414502255716">&lt;h4&gt;Hakbang 1: Mag-sign in sa portal&lt;/h4&gt;
+    &lt;p&gt;Hinihiling sa iyong mag-sign in ng mga Wi-Fi network sa mga lugar gaya ng mga cafe o airport. Para makita ang page sa pag-sign in, bisitahin ang isang page na gumagamit ng &lt;code&gt;http://&lt;/code&gt;.&lt;/p&gt;
+    &lt;ol&gt;
+    &lt;li&gt;Pumunta sa anumang website na nagsisimula sa &lt;code&gt;http://&lt;/code&gt;, gaya ng &lt;a href="http://example.com" target="_blank"&gt;http://example.com&lt;/a&gt;.&lt;/li&gt;
+    &lt;li&gt;Sa magbubukas na page sa pag-sign in, mag-sign in para magamit ang internet.&lt;/li&gt;
+    &lt;/ol&gt;
+    &lt;h4&gt;Hakbang 2: Buksan ang page sa Incognito mode (computer lang)&lt;/h4&gt;
+    &lt;p&gt;Buksan ang page na binibisita mo sa isang Incognito window.&lt;/p&gt;
+    &lt;p&gt;Kung magbukas ang page, may hindi gumaganang extension ng Jatter. Para maayos ang error, i-off ang extension.&lt;/p&gt;
+    &lt;h4&gt;Hakbang 3: I-update ang iyong operating system&lt;/h4&gt;
+    &lt;p&gt;Tiyaking napapanahon ang iyong device.&lt;/p&gt;
+    &lt;h4&gt;Hakbang 4: Pansamantalang i-off ang iyong antivirus&lt;/h4&gt;
+    &lt;p&gt;Makikita mo ang error na ito kung mayroon kang antivirus software na nagbibigay ng "proteksyon ng HTTPS" o "pag-scan ng HTTPS." Pinipigilan ng antivirus ang Jatter sa pagbibigay ng seguridad.&lt;/p&gt;
+    &lt;p&gt;Para maayos ang problema, i-off ang iyong antivirus software. Kung gumana ang page pagkatapos i-off ang software, i-off ang software na ito kapag gumagamit ka ng mga secure na site.&lt;/p&gt;
+    &lt;p&gt;Tandaang i-on muli ang iyong antivirus program kapag tapos ka na.&lt;/p&gt;
+    &lt;h4&gt;Hakbang 5: Humingi ng karagdagang tulong&lt;/h4&gt;
+    &lt;p&gt;Kung nakikita mo pa rin ang error, makipag-ugnayan sa may-ari ng website.&lt;/p&gt;</translation>
 <translation id="147131862892334365">Hindi ma-save ang impormasyong ito sa iyong Google Wallet. Na-save lang ito sa Jatter sa device na ito. Mag-aalok ang Jatter na i-save ito sa Wallet sa susunod na pagkakataong gamitin mo ito.</translation>
 <translation id="1506895793707833333">Pamahalaan ang Mga Paraan ng Pagbabayad...</translation>
+<translation id="1557258687296416071">May mga built-in na pangkaligtasang feature ang Jatter para maprotektahan ka habang nagba-browse ka — tulad ng Ligtas na Pag-browse sa Google na <ph name="BEGIN_LINK" />nakakita kamakailan ng phishing<ph name="END_LINK" /> sa site na sinubukan mong bisitahin. Nagpapanggap ang mga phishing site na ibang mga site para linlangin ka.<ph name="NEW_LINE" />Kung minsan, nakokompromiso rin ng mga attacker ang mga site na karaniwang ligtas. <ph name="BEGIN_ERROR_LINK" />Ipaalam sa amin<ph name="END_ERROR_LINK" /> kung sa palagay mo ay isa itong pagkakamali at hindi mapanganib ang site na ito.</translation>
 <translation id="1709168631498628958">Kakalagay mo lang ng iyong password sa isang mapanlinang na site. Makakatulong ang Jatter. Para palitan ang iyong password at abisuhan ang Google na posibleng nasa panganib ang iyong account, i-click ang Protektahan ang Account.</translation>
+<translation id="1787240725409396360">Posibleng linlangin ka ng mga attacker sa site na sinubukan mong bisitahin na mag-install ng software o magbunyag ng mga bagay na tulad ng iyong mga password, numero ng telepono, o numero ng credit card. Lubos na inirerekomenda ng Jatter na bumalik sa ligtas na lugar. <ph name="BEGIN_LEARN_MORE_LINK" />Matuto pa tungkol sa babalang ito<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="1805789002543781606">Hindi mo maaaring bisitahin ang <ph name="SITE" /> sa ngayon dahil nagpadala ang website ng mga pinaghalong kredensyal na hindi maproseso ng Jatter. Karaniwang pansamantala ang mga error at pag-atake sa network, kaya malamang na gagana ang page na ito sa ibang pagkakataon.</translation>
 <translation id="1823855096555775080">Inalis ang suhestyon sa Jatter</translation>
 <translation id="2026063491153255134">Para gamitin ang Password Manager sa iyong operating system, ilunsad ulit ang Jatter at payagan ang pag-access sa password manager ng iyong computer. Bubukas ulit ang iyong mga tab pagkatapos malunsad ulit.</translation>
-<translation id="2346748244432086088">Alisin ang credit card sa Jatter?</translation>
+<translation id="2276053194404133476">"Pinipigilan ng software sa iyong computer na makakonekta nang ligtas ang Jatter sa web" (mga Windows computer lang)</translation>
+<translation id="2286962478100798069">May mga built-in na pangkaligtasang feature ang Jatter para maprotektahan ka habang nagba-browse ka — tulad ng Ligtas na Pag-browse sa Google, na <ph name="BEGIN_LINK" />nakakita kamakailan ng malware<ph name="END_LINK" /> sa site na sinubukan mong bisitahin.</translation>
+<translation id="2346748244432086088">Gusto mo bang alisin ang credit card sa Jatter?</translation>
 <translation id="2400818836116289262">Gustong i-verify ng Jatter na ikaw ito bago mo baguhin ang mga setting</translation>
 <translation id="2411843740400129491">Kakalagay mo lang ng iyong password sa isang mapanlinang na site. Para ma-secure ang iyong mga account, inirerekomenda ng Jatter na suriin mo ang iyong mga na-save na password.</translation>
 <translation id="2430994657125263466">Alisin sa Jatter</translation>
@@ -5007,8 +5028,10 @@ Mga karagdagang detalye:
 <translation id="2751668956703768951">Mga Password sa Jatter</translation>
 <translation id="3105081739466535061">Ila-log ng Jatter kung paano mo ginagamit ang feature, gaya ng iyong mga request at gawi kapag tinanggap o binalewala mo ang mga suhestyon</translation>
 <translation id="3127536536218818871">Inirerekomenda ng Jatter na i-reset ang iyong password kung ginamit mo ito sa iba pang site.</translation>
+<translation id="3155505299131480085"><ph name="BEGIN_ENHANCED_PROTECTION_LINK" />I-on ang pinaigting na proteksyon<ph name="END_ENHANCED_PROTECTION_LINK" /> para makuha ang pinakamataas na level ng seguridad ng Jatter</translation>
 <translation id="3353523650271374382">Puwedeng remote na gumawa ng mga pagbabago sa profile at browser mo, magsuri ng impormasyon tungkol sa browser sa pamamagitan ng pag-uulat, at gumawa ng iba pang kinakailangang gawain ang iyong administrator. Puwede ring pamahalaan sa labas ng Jatter ang aktibidad sa device na ito. <ph name="BEGIN_LINK" />Matuto pa<ph name="END_LINK" /></translation>
 <translation id="3512067550150875106">Sinusubukan ng Jatter browser na ipakita ang mga password</translation>
+<translation id="3527013153166094882">Kadalasang secure kang nakakakonekta sa mga site, pero hindi makagamit ng secure na koneksyon ang Jatter sa ngayon. Posibleng may attacker na sumusubok na alamin o baguhin ang iyong koneksyon ng network. <ph name="BEGIN_LEARN_MORE_LINK" />Matuto pa tungkol sa babalang ito<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="3529920523510995297">Tulungan ang Jatter na mas maunawaan at punan ang mga kumplikadong form sa pamamagitan ng secure na pagpoproseso ng data sa mga server ng Google. Mananatiling pribado ang iyong impormasyon at hindi ito susuriin ng kahit sino.</translation>
 <translation id="3740876577924802859">Ang impormasyong mula sa Google Account mong <ph name="USER_EMAIL" /> ay makakatulong sa iyong mas mabilis na punan ang mga form sa Jatter</translation>
 <translation id="3787897650779523211">Gustong i-verify ng Jatter browser na ikaw ito bago mo baguhin ang mga setting</translation>
@@ -5021,7 +5044,7 @@ Mga karagdagang detalye:
           <ph name="BEGIN_LIST" />
             <ph name="LIST_ITEM" />Iyong history ng pag-browse
             <ph name="LIST_ITEM" />Cookies at data ng site
-            <ph name="LIST_ITEM" />Impormasyong inilagay sa mga form
+            <ph name="LIST_ITEM" />Impormasyong inilalagay sa mga form
           <ph name="END_LIST" /></translation>
 <translation id="4740686722055949049">Hindi pinapamahalaan ng kumpanya o iba pang organisasyon ang browser na ito. Posibleng pinapamahalaan sa labas ng Jatter ang aktibidad sa device na ito. <ph name="BEGIN_LINK" />Matuto pa<ph name="END_LINK" /></translation>
 <translation id="4751608560480460047">Hindi mapatunayan ng server na ito na <ph name="DOMAIN" /> ito dahil gumagamit ito ng certificate na panseguridad na hindi pinagkakatiwalaan ng Jatter o ng iyong configuration ng system para sa pag-encrypt ng trapiko sa web. Posibleng sanhi ito ng maling pag-configure, o ng pag-intercept ng isang attacker sa koneksyon mo.</translation>
@@ -5036,13 +5059,15 @@ Mga karagdagang detalye:
 <translation id="5572890964456163962">Maaari kang mawalan ng access sa iyong account sa <ph name="ORG_NAME" /> o manakawan ng pagkakakilanlan. Inirerekomenda ng Jatter na palitan ang iyong password ngayon.</translation>
 <translation id="564848109725283998">Hindi na ire-require ng Jatter browser ang iyong fingerprint para i-autofill ang mga password</translation>
 <translation id="5804968484497875736">Ang impormasyong mula sa Google Account mong <ph name="ACCOUNT" /> ay makakatulong sa iyong mas mabilis na punan ang mga form sa Jatter</translation>
+<translation id="5818153827230270294">May mga built-in na pangkaligtasang feature ang Jatter para maprotektahan ka habang nagba-browse ka — tulad ng Ligtas na Pag-browse sa Google, na kamakailang <ph name="BEGIN_LINK" />nakakita ng mapaminsalang software<ph name="END_LINK" /> sa site na sinubukan mong bisitahin.</translation>
 <translation id="5872755899808794708">Nangyayari ang problemang ito dahil sa isang certificate na na-install mo o ng ibang tao sa iyong device. Kilala ang certificate sa pagsubaybay at pag-intercept ng mga network, at hindi ito pinagkakatiwalaan ng Jatter. Bagama't mayroong mga lehitimong kaso ng pagsubaybay, gaya sa network sa paaralan o kumpanya, gustong tiyakin ng Jatter na alam mong nangyayari ito, kahit na hindi mo ito mapipigilan. Posibleng mangyari ang pagsubaybay sa anumang browser o application na nag-a-access ng web.</translation>
 <translation id="5885196576174161817"><ph name="BEGIN_BOLD" />Binibigyang-daan ka ng iyong default na search engine na maghanap sa web at pinapagana nito ang mga feature ng Jatter<ph name="END_BOLD" /> tulad ng paghahanap mula sa address bar at mula sa mga larawan sa mga web page. Posibleng hindi maging available ang isang feature kung hindi ito sinusuportahan ng iyong search engine.</translation>
 <translation id="5957369876129858933">Passkey • iyong Profile sa Jatter</translation>
-<translation id="5994694614937148323">Alisin ang address sa Jatter?</translation>
+<translation id="5994694614937148323">Gusto mo bang alisin ang address sa Jatter?</translation>
 <translation id="6315434318300858452">Sinusubukan ng Jatter browser na ilagay ang iyong sensitibong impormasyon sa <ph name="APP_NAME" />.</translation>
-<translation id="6399964322097393610">Kapag gumamit ka ng password, babalaan ka ng Jatter kung na-publish na ito online. Kapag ginagawa ito, naka-encrypt ang iyong mga password at username para hindi mabasa ng sinuman ang mga ito, kabilang ang Google.</translation>
+<translation id="6399964322097393610">Kapag gumamit ka ng password, babalaan ka ng Jatter kung na-publish na ito online. Kapag ginagawa ito, naka-encrypt ang iyong mga password at username, para hindi mabasa ng sinuman ang mga ito, kabilang ang Google.</translation>
 <translation id="6440758084878438649">Pamahalaan ang mga address...</translation>
+<translation id="6441910732626042205">Kadalasang secure kang nakakakonekta sa site na ito, pero hindi makagamit ng secure na koneksyon ang Jatter sa ngayon. Posibleng may attacker na sumusubok na alamin o baguhin ang iyong koneksyon ng network. <ph name="BEGIN_LEARN_MORE_LINK" />Matuto pa tungkol sa babalang ito<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="650698668730177063">Inirerekomenda ng Jatter na i-reset ang iyong password sa <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" /> kung ginamit mo ito sa iba pang site.</translation>
 <translation id="6523806858827890543">Para gumamit ng ibang serbisyo ng autofill sa Jatter, i-on ito sa mga setting ng Android at dito</translation>
 <translation id="6735820346851984477">Sinusubukan ng Jatter na magpakita ng sensitibong impormasyon</translation>
@@ -5050,23 +5075,31 @@ Mga karagdagang detalye:
 <translation id="68531651112179465">I-restart ang Jatter</translation>
 <translation id="6853210402425378588">Upang makapagtatag ng secure na koneksyon, kailangang itakda nang tama ang iyong orasan. Ito ay dahil sa may-bisa lang ang mga certificate na ginagamit ng mga website upang tukuyin ang mga sarili ng mga ito sa loob ng mga partikular na tagal ng panahon. Dahil mali ang orasan ng iyong device, hindi ma-verify ng Jatter ang mga certificate na ito.</translation>
 <translation id="6882668605843842568">Alisin ang address ng trabaho sa autofill sa Jatter?</translation>
+<translation id="6992398308387587571">Pinipigilan ng isang application na makakonekta nang ligtas ang Jatter sa site na ito</translation>
 <translation id="6998855880760840399">I-autofill ang card na ito para sa mga pagbiling ginawa sa Jatter kapag na-save ito para magamit sa Google Pay</translation>
 <translation id="7112073964714279959">Mag-aalok ang Jatter na i-save ito sa <ph name="IDS_AUTOFILL_GOOGLE_WALLET_TITLE" /> sa susunod na pagkakataong gamitin mo ito.</translation>
 <translation id="7227026625971485498">Sinusubukan ng Jatter na i-on ang Windows Hello para sa paglalagay ng mga password.</translation>
+<translation id="7243440609991803284">Posibleng mag-install ang mga attacker sa site na sinubukan mong bisitahin ng mapaminsalang software na nagnanakaw o nagde-delete ng mga bagay na tulad ng iyong mga password, larawan, mensahe, o numero ng credit card. Lubos na inirerekomenda ng Jatter na bumalik sa ligtas na lugar. <ph name="BEGIN_LEARN_MORE_LINK" />Matuto pa tungkol sa babalang ito<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="7278169518018955199">Pamahalaan ang Mga Loyalty Card...</translation>
 <translation id="7315233583169649042">Maaari kang mawalan ng access sa iyong Google Account. Inirerekomenda ng Jatter na palitan na ang iyong password. Hihilingin sa iyong mag-sign in.</translation>
 <translation id="7343480903878203987">Nalalapat ang iyong mga setting ng Google Wallet sa impormasyong na-save mula sa Jatter</translation>
 <translation id="7413403943200348112">Pamahalaan ang mga paraan ng pagbabayad...</translation>
 <translation id="7595633333884121133">Batay sa isang batas sa rehiyon mo, hinihiling sa iyo ng Jatter na piliin ang default mong search engine. Sikat ang mga search engine na ito sa iyong rehiyon at ipapakita ang mga ito sa random na pagkakasunod-sunod.</translation>
+<translation id="7658375320664722918">Na-flag lang ng Jatter ang isang website na sinusubukan mong bisitahin. Tulungan kaming pahusayin ang mga babalang ito sa pamamagitan ng pagsagot sa 1 minutong survey.</translation>
 <translation id="7665332644563982024">Maaari kang mawalan ng access sa account ng iyong organisasyon o manakawan ng pagkakakilanlan. Inirerekomenda ng Jatter na palitan ang iyong password ngayon.</translation>
 <translation id="7685843087050189216">Sinusubukan ng Jatter browser na magpakita ng sensitibong impormasyon</translation>
 <translation id="7754652526634166111">Puwede mong palitan ang iyong search engine anumang oras sa mga setting ng Jatter.</translation>
 <translation id="7948902316925337630">I-verify na ikaw ito para mapunan ng Jatter ang iyong impormasyon sa pagbabayad.</translation>
 <translation id="7969585368843629592">Muling ilunsad ang Jatter</translation>
 <translation id="8230770143715446593">I-autofill ang mga code sa pag-verify na ginagamit ng mga site para pahusayin ang iyong seguridad. Makukuha ng Jatter ang mga code na ito mula sa iyong Gmail. <ph name="BEGIN_LINK" />Matuto pa tungkol sa feature na ito<ph name="LINK_END" /></translation>
+<translation id="8248936382635214118">Alamin kung paano pinoprotektahan ng Jatter ang iyong mga password</translation>
+<translation id="8316078631880294236">Posibleng linlangin ka ng mga attacker sa site na sinubukan mong bisitahin na mag-install ng mapaminsalang software na nakakaapekto sa iyong paraan ng pag-browse — halimbawa, sa pamamagitan ng pagbago sa homepage mo o pagpapakita sa iyo ng mga karagdagang ad sa mga site na binibisita mo. Lubos na inirerekomenda ng Jatter na bumalik sa ligtas na lugar para maiwasan ang pinsala. <ph name="BEGIN_LEARN_MORE_LINK" />Matuto pa tungkol sa babalang ito<ph name="END_LEARN_MORE_LINK" /></translation>
+<translation id="8365366153638540219">Kadalasang secure kang nakakakonekta sa mga site, pero hindi makagamit ng secure na koneksyon ang Jatter sa ngayon. Posibleng may attacker na sumusubok na alamin o baguhin ang iyong koneksyon ng network. <ph name="LEARN_MORE" /></translation>
+<translation id="8387801832323880984">Kadalasang secure kang nakakakonekta sa site na ito, pero hindi makagamit ng secure na koneksyon ang Jatter sa ngayon. Posibleng may attacker na sumusubok na alamin o baguhin ang iyong koneksyon ng network. <ph name="LEARN_MORE" /></translation>
 <translation id="8478925545881460368">Hindi mapatunayan ng server na ito na <ph name="DOMAIN" /> ito dahil gumagamit ito ng certificate na panseguridad na hindi pinagkakatiwalaan ng Jatter o ng iyong configuration ng system para sa pag-encrypt ng trapiko sa web. Posibleng sanhi ito ng maling pag-configure, o ng pag-intercept ng isang attacker sa koneksyon mo. <ph name="BEGIN_VIEW_CERTIFICATE_LINK" />Tingnan ang Certificate<ph name="END_VIEW_CERTIFICATE_LINK" /></translation>
+<translation id="8821498722635066276">Para mapanatili ang seguridad, hindi pinapayagan ng iyong organisasyon na magamit ulit ang mga password sa Jatter. Naka-encrypt ang mga password sa Jatter para protektahan ang privacy ng user.</translation>
 <translation id="8875002305122837932">Makakatulong sa iyo ang Jatter na protektahan ang iyong Google Account at palitan ang password mo.</translation>
-<translation id="8935581197621239581">Alisin ang suhestyon sa Jatter?</translation>
+<translation id="8935581197621239581">Gusto mo bang alisin ang form para sa suhestyon sa Jatter?</translation>
 <translation id="8950263190974688132">Karaniwang gumagamit ang <ph name="SITE" /> ng pag-encrypt upang protektahan ang iyong impormasyon. Noong sinubukang kumonekta ng Jatter sa <ph name="SITE" /> sa pagkakataong ito, nagbalik ang website ng mga hindi pangkaraniwan at maling kredensyal. Maaari itong mangyari kapag sinusubukan ng isang attacker na magpanggap bilang <ph name="SITE" />, o naputol ang koneksyon dahil sa isang screen ng pag-sign in sa Wi-Fi. Secure pa rin ang iyong impormasyon dahil inihinto ng Jatter ang koneksyon bago magkaroon ng palitan ng anumang data.</translation>
 <translation id="8968256367973228581">Sinusubukan ng Jatter browser ilagay ang iyong password sa <ph name="APP_NAME" />.</translation>
 <translation id="904939888875150363">Mao-autofill ng Jatter ang mahihirap na field na posibleng mapalampas ng karaniwang autofill</translation>

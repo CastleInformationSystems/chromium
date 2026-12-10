@@ -4986,13 +4986,34 @@
 <translation id="1334357516811420510">Jatter 可以更好地理解表单，并更快地为您自动填充表单</translation>
 <translation id="1373920417972778491">若要将密码管理工具与 macOS 钥匙串搭配使用，请重新启动 Jatter 并允许访问钥匙串。您的标签页会在重新启动后重新打开。</translation>
 <translation id="1431664605040449917">此地址目前已保存在 Jatter 中。如需在各 Google 产品中通用，请将其保存到您的 Google 账号：<ph name="ACCOUNT" />。</translation>
+<translation id="1443640414502255716">&lt;h4&gt;第 1 步：登录门户网站&lt;/h4&gt;
+    &lt;p&gt;咖啡馆或机场等地方的 Wi-Fi 网络会要求用户进行登录。您只需随意访问一个以 &lt;code&gt;http://&lt;/code&gt; 开头的网页，即可看到登录页面。&lt;/p&gt;
+    &lt;ol&gt;
+    &lt;li&gt;前往任意一个以 &lt;code&gt;http://&lt;/code&gt; 开头的网站，例如 &lt;a href="http://example.com" target="_blank"&gt;http://example.com&lt;/a&gt;。&lt;/li&gt;
+    &lt;li&gt;在随即打开的登录页面中，登录以使用互联网。&lt;/li&gt;
+    &lt;/ol&gt;
+    &lt;h4&gt;第 2 步：在无痕模式下打开该网页（仅限计算机）&lt;/h4&gt;
+    &lt;p&gt;在无痕式窗口中打开您在第 1 步中访问的那个网页。&lt;/p&gt;
+    &lt;p&gt;如果该页面顺利打开了，则说明某个 Jatter 扩展程序出现了异常。要想解决该问题，请关闭这款扩展程序。&lt;/p&gt;
+    &lt;h4&gt;第 3 步：更新您的操作系统&lt;/h4&gt;
+    &lt;p&gt;确保您的设备运行的是最新版操作系统。&lt;/p&gt;
+    &lt;h4&gt;第 4 步：暂时关闭您的杀毒软件&lt;/h4&gt;
+    &lt;p&gt;如果您安装了可提供“HTTPS 保护”或“HTTPS 扫描”功能的杀毒软件，您就会看到这条出错提示。此类杀毒软件会阻止 Jatter 提供安全保护。&lt;/p&gt;
+    &lt;p&gt;要想解决该问题，请关闭您的杀毒软件。如果关闭杀毒软件后该网页可以正常打开，那么当您使用安全网站时，请一定关闭此软件。&lt;/p&gt;
+    &lt;p&gt;事后请记得要重新开启您的杀毒程序。&lt;/p&gt;
+    &lt;h4&gt;第 5 步：获取额外帮助&lt;/h4&gt;
+    &lt;p&gt;如果您仍会看到这条出错提示，请与网站所有者联系。&lt;/p&gt;</translation>
 <translation id="147131862892334365">无法将此信息保存到您的 Google 钱包中。已改为保存到此设备上的 Jatter 中。Jatter 会在您下次使用时询问您是否将其保存到 Google 钱包。</translation>
 <translation id="1506895793707833333">管理支付方式…</translation>
+<translation id="1557258687296416071">Jatter 内置的安全功能可在您浏览网页时为您提供保护，例如 Google 安全浏览功能近期在您尝试访问的网站上<ph name="BEGIN_LINK" />发现了钓鱼式攻击<ph name="END_LINK" />。钓鱼式攻击网站会假冒其他网站来诱骗您。<ph name="NEW_LINE" />即使是通常很安全的网站，有时也会遭到攻击者的入侵。如果您认为我们的判定有误，并认为此网站不会构成危险，请<ph name="BEGIN_ERROR_LINK" />告知我们<ph name="END_ERROR_LINK" />。</translation>
 <translation id="1709168631498628958">您刚刚在一个诈骗网站中输入了密码。Jatter 可以为您提供帮助。若要更改密码并让 Google 知晓您的账号可能处于危险状态，请点击“保护账号”。</translation>
+<translation id="1787240725409396360">您尝试访问的网站上的攻击者可能会诱使您安装软件或泄露某些信息，例如您的密码、手机号码或信用卡号码。Jatter 强烈建议您返回到安全的浏览环境。<ph name="BEGIN_LEARN_MORE_LINK" />详细了解此警告<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="1805789002543781606">您目前无法访问 <ph name="SITE" />，因为此网站发送了 Jatter 无法处理的杂乱凭据。网络错误和攻击通常是暂时的，因此，此网页稍后可能会恢复正常。</translation>
 <translation id="1823855096555775080">已从 Jatter 中移除建议</translation>
 <translation id="2026063491153255134">若要在您的操作系统中使用密码管理工具，请重新启动 Jatter 并允许使用计算机的密码管理工具。待 Jatter 重新启动后，您的标签页会自动重新打开。</translation>
-<translation id="2346748244432086088">从 Jatter 中移除信用卡信息？</translation>
+<translation id="2276053194404133476">“您计算机上的软件导致 Jatter 无法安全地连接到网络”（仅限 Windows 计算机）</translation>
+<translation id="2286962478100798069">Jatter 内置的安全功能可在您浏览网页时为您提供保护，例如 Google 安全浏览功能近期在您尝试访问的网站上<ph name="BEGIN_LINK" />发现了恶意软件<ph name="END_LINK" />。</translation>
+<translation id="2346748244432086088">要从 Jatter 中移除信用卡吗？</translation>
 <translation id="2400818836116289262">Jatter 需要先验证您的身份，才能更改设置</translation>
 <translation id="2411843740400129491">您刚刚在一个诈骗网站中输入了密码。为保护您的账号安全，Jatter 建议检查您已保存的密码。</translation>
 <translation id="2430994657125263466">从 Jatter 中移除</translation>
@@ -5002,8 +5023,10 @@
 <translation id="2751668956703768951">Jatter 密码</translation>
 <translation id="3105081739466535061">Jatter 会记录您对该功能的使用情况，例如您的请求以及您在面对建议时是选择接受还是忽略</translation>
 <translation id="3127536536218818871">如果您在其他网站上重复使用了您的密码，Jatter 建议您重置该密码。</translation>
+<translation id="3155505299131480085"><ph name="BEGIN_ENHANCED_PROTECTION_LINK" />开启增强型保护<ph name="END_ENHANCED_PROTECTION_LINK" />，获享 Jatter 的最高级别安全防护</translation>
 <translation id="3353523650271374382">您的管理员可以远程更改您的个人资料和浏览器设置，通过报告分析浏览器的相关信息，以及执行其他必要的任务。此设备上的活动可能也在接受 Jatter 外部的管理。<ph name="BEGIN_LINK" />了解详情<ph name="END_LINK" /></translation>
 <translation id="3512067550150875106">Jatter 浏览器正在尝试显示密码</translation>
+<translation id="3527013153166094882">您通常可以安全地连接到网站，但目前 Jatter 无法使用安全连接。攻击者可能会试图对您的网络连接进行窃听或修改。<ph name="BEGIN_LEARN_MORE_LINK" />详细了解此警告<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="3529920523510995297">在 Google 的服务器上安全地处理数据，帮助 Jatter 更好地理解和填写复杂的表单。您的信息将保持私密，且不会被任何人查看。</translation>
 <translation id="3740876577924802859">您可以使用 Google 账号 <ph name="USER_EMAIL" /> 中的信息快速填写 Jatter 中的表单</translation>
 <translation id="3787897650779523211">Jatter 浏览器需要先验证您的身份，才能更改设置</translation>
@@ -5031,13 +5054,15 @@
 <translation id="5572890964456163962">您可能会无法再访问自己的 <ph name="ORG_NAME" /> 账号，或者身份信息遭到盗用。Jatter 建议您立即更改密码。</translation>
 <translation id="564848109725283998">Jatter 浏览器将不再需要您的指纹来自动填充密码</translation>
 <translation id="5804968484497875736">您可以使用 Google 账号 <ph name="ACCOUNT" /> 中的信息快速填写 Jatter 中的表单</translation>
+<translation id="5818153827230270294">Jatter 内置的安全功能可在您浏览网页时为您提供保护，例如 Google 安全浏览功能近期在您尝试访问的网站上<ph name="BEGIN_LINK" />发现了有害软件<ph name="END_LINK" />。</translation>
 <translation id="5872755899808794708">此问题是由您或他人在您设备上安装的某个证书导致的。该证书已知被用于监控和拦截网络，因此不受 Jatter 信任。尽管某些情况下的监控确实是合理的（例如监控学校网络或公司网络），但 Jatter 想确保您知道自己正被监控，即使您无法改变这一事实。监控可能会发生在已联网的任何浏览器或应用中。</translation>
 <translation id="5885196576174161817"><ph name="BEGIN_BOLD" />默认搜索引擎让您可在网络中搜索信息，并支持某些 Jatter 功能<ph name="END_BOLD" />，例如通过地址栏和网页上的图片进行搜索。如果您所用的搜索引擎不支持某项功能，您可能无法使用该功能。</translation>
 <translation id="5957369876129858933">通行密钥 • 您的 Jatter 资料</translation>
-<translation id="5994694614937148323">从 Jatter 中移除地址？</translation>
+<translation id="5994694614937148323">要从 Jatter 中移除地址吗？</translation>
 <translation id="6315434318300858452">Jatter 浏览器正尝试在 <ph name="APP_NAME" /> 上填充您的敏感信息。</translation>
-<translation id="6399964322097393610">如果 Jatter 发现您使用的某个密码已被发布到网上，就会发出警告。在这个过程中，您的密码和用户名始终加密，任何人员/任何一方（包括 Google）都无法读取。</translation>
+<translation id="6399964322097393610">当您使用某个密码时，如果 Jatter 发现它已被在线发布，就会向您发出警告。当 Jatter 进行这项检查时，您的密码和用户名都会被加密，所以绝不会被任何人员/任何一方（包括 Google）读取。</translation>
 <translation id="6440758084878438649">管理地址…</translation>
+<translation id="6441910732626042205">您通常可以安全地连接到此网站，但目前 Jatter 无法使用安全连接。攻击者可能会试图对您的网络连接进行窃听或修改。<ph name="BEGIN_LEARN_MORE_LINK" />详细了解此警告<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="650698668730177063">如果您在其他网站上重复使用了您的 <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" /> 密码，Jatter 建议您重置该密码。</translation>
 <translation id="6523806858827890543">如要在 Jatter 中使用其他自动填充服务，请在 Android 设置中和此处开启该服务</translation>
 <translation id="6735820346851984477">Jatter 正在尝试显示敏感信息</translation>
@@ -5045,23 +5070,31 @@
 <translation id="68531651112179465">重新启动 Jatter</translation>
 <translation id="6853210402425378588">要建立安全连接，您的时钟设置必须正确。这是因为，网站用于证明身份的证书仅在特定时间段有效。由于您设备的时钟不正确，因此 Jatter 无法验证这些证书。</translation>
 <translation id="6882668605843842568">要从 Jatter 自动填充中移除工作地址吗？</translation>
+<translation id="6992398308387587571">有一款应用正在阻止 Jatter 安全地连接到此网站</translation>
 <translation id="6998855880760840399">如果将此卡保存到 Google Pay 中，那么在 Jatter 中购物时可以自动填充此卡的信息</translation>
 <translation id="7112073964714279959">Jatter 会在您下次使用时询问您是否将其保存到 <ph name="IDS_AUTOFILL_GOOGLE_WALLET_TITLE" /></translation>
 <translation id="7227026625971485498">Jatter 正在尝试开启 Windows Hello 来填充密码。</translation>
+<translation id="7243440609991803284">您尝试访问的网站上的攻击者可能会安装有害软件，以窃取或删除某些信息，例如您的密码、照片、消息或信用卡号码。Jatter 强烈建议您返回到安全的浏览环境。<ph name="BEGIN_LEARN_MORE_LINK" />详细了解此警告<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="7278169518018955199">管理会员卡…</translation>
 <translation id="7315233583169649042">您可能会无法再访问自己的 Google 账号。Jatter 建议您立即更改密码。系统会要求您登录。</translation>
 <translation id="7343480903878203987">您的 Google 钱包设置适用于从 Jatter 保存的信息</translation>
 <translation id="7413403943200348112">管理支付方式…</translation>
 <translation id="7595633333884121133">根据您所在地区的法律，Jatter 要求您选择默认搜索引擎。这些搜索引擎在您所在的地区非常热门，是按随机顺序显示的。</translation>
+<translation id="7658375320664722918">Jatter 刚刚标记了您尝试访问的一个网站。请花 1 分钟时间填写调查问卷，帮助我们改进这些警告。</translation>
 <translation id="7665332644563982024">您可能会无法再访问所属组织的账号，或被他人盗用身份信息。Jatter 建议您立即更改密码。</translation>
 <translation id="7685843087050189216">Jatter 浏览器正在尝试显示敏感信息</translation>
 <translation id="7754652526634166111">您可以随时在 Jatter 的设置中更改搜索引擎。</translation>
 <translation id="7948902316925337630">验证您的身份，以便 Jatter 能填写您的付款信息。</translation>
 <translation id="7969585368843629592">重启 Jatter</translation>
 <translation id="8230770143715446593">自动填充网站用来提高安全性的验证码。Jatter 可以从您的 Gmail 中获取这些验证码。<ph name="BEGIN_LINK" />详细了解此功能<ph name="LINK_END" /></translation>
+<translation id="8248936382635214118">了解 Jatter 如何保护您的密码</translation>
+<translation id="8316078631880294236">您尝试访问的网站上的攻击者可能会诱使您安装影响浏览体验的有害软件，例如，更改您的主页或在您访问的网站上展示额外的广告。Jatter 强烈建议您返回到安全的浏览环境，以免造成损害。<ph name="BEGIN_LEARN_MORE_LINK" />详细了解此警告<ph name="END_LEARN_MORE_LINK" /></translation>
+<translation id="8365366153638540219">您通常可以安全地连接到网站，但目前 Jatter 无法使用安全连接。攻击者可能会试图窃听或篡改您的网络连接。<ph name="LEARN_MORE" /></translation>
+<translation id="8387801832323880984">您通常可以安全地连接到此网站，但目前 Jatter 无法使用安全连接。攻击者可能会试图窃听或篡改您的网络连接。<ph name="LEARN_MORE" /></translation>
 <translation id="8478925545881460368">此服务器无法证明其所在网域是 <ph name="DOMAIN" />，因为它使用的安全证书不受 Jatter 或您系统的网站流量加密配置所信任。出现此问题的原因可能是配置有误，或是有攻击者拦截您的连接。<ph name="BEGIN_VIEW_CERTIFICATE_LINK" />查看证书<ph name="END_VIEW_CERTIFICATE_LINK" /></translation>
+<translation id="8821498722635066276">为确保安全，您的组织不允许在 Jatter 中重复使用密码。Jatter 中的密码会加密，以保护用户隐私。</translation>
 <translation id="8875002305122837932">Jatter 可以帮助您保护您的 Google 账号和更改密码。</translation>
-<translation id="8935581197621239581">从 Jatter 中移除表单建议？</translation>
+<translation id="8935581197621239581">要从 Jatter 中移除表单填写建议吗？</translation>
 <translation id="8950263190974688132"><ph name="SITE" /> 通常会使用加密技术来保护您的信息。Jatter 此次尝试连接到 <ph name="SITE" /> 时，此网站发回了异常的错误凭据。这可能是因为有攻击者在试图冒充 <ph name="SITE" />，或 Wi-Fi 登录屏幕中断了此次连接。请放心，您的信息仍然是安全的，因为 Jatter 尚未进行任何数据交换便停止了连接。</translation>
 <translation id="8968256367973228581">Jatter 浏览器正尝试在 <ph name="APP_NAME" /> 上填充您的密码。</translation>
 <translation id="904939888875150363">Jatter 可自动填充标准自动填充功能可能会遗漏的复杂字段</translation>

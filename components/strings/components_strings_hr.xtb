@@ -4992,9 +4992,12 @@ i netočne vjerodajnice. To može značiti da se neki napadač pokušava predsta
 <translation id="1373920417972778491">Da biste upotrebljavali Upravitelj zaporki s macOS Keychainom, ponovo pokrenite Jatter i dopustite pristup Keychainu. Kartice će se ponovo otvoriti nakon ponovnog pokretanja.</translation>
 <translation id="147131862892334365">Spremanje podataka u Google Wallet nije uspjelo. Spremljeni su u Jatter na ovom uređaju. Jatter će vam ponuditi da ih spremite u Wallet prilikom sljedeće upotrebe.</translation>
 <translation id="1506895793707833333">Upravljanje načinima plaćanja...</translation>
+<translation id="1557258687296416071">Jatter ima integrirane sigurnosne značajke koje vas štite dok pregledavate, na primjer Google sigurno pregledavanje koje je <ph name="BEGIN_LINK" />nedavno pronašlo krađu identiteta<ph name="END_LINK" /> na web-lokaciji koju ste pokušali posjetiti. Web-lokacije za krađu identiteta predstavljaju se kao druge web-lokacije kako bi vas prevarile.<ph name="NEW_LINE" />Napadači ponekad ugrožavaju čak i web-lokacije koje su inače sigurne. <ph name="BEGIN_ERROR_LINK" />Obavijestite nas<ph name="END_ERROR_LINK" /> ako smatrate da je došlo do pogreške i da ta web-lokacija ne predstavlja opasnost.</translation>
 <translation id="1709168631498628958">Upravo ste unijeli zaporku na obmanjujućoj web-lokaciji. Jatter može pomoći. Da biste promijenili zaporku i obavijestili Google da je vaš račun možda ugrožen, kliknite Zaštitite račun.</translation>
+<translation id="1787240725409396360">Napadači na web-lokaciji koju ste pokušali posjetiti mogu vas na prijevaru navesti da instalirate softver ili otkrijete podatke kao što su vaša zaporka, telefonski broj ili broj kreditne kartice. Jatter preporučuje da se vratite na sigurno. <ph name="BEGIN_LEARN_MORE_LINK" />Saznajte više o tom upozorenju<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="1805789002543781606">Trenutačno ne možete otvoriti <ph name="SITE" /> jer je web-lokacija poslala šifrirane vjerodajnice koje Jatter ne može obraditi. Mrežne pogreške i napadi obično su privremeni, tako da će stranica kasnije vjerojatno funkcionirati.</translation>
 <translation id="2026063491153255134">Da biste upotrebljavali Upravitelj zaporki sa svojim operativnim sustavom, ponovo pokrenite Jatter i dopustite pristup upravitelju zaporki računala. Kartice će se ponovo otvoriti nakon ponovnog pokretanja.</translation>
+<translation id="2286962478100798069">Jatter ima integrirane sigurnosne značajke koje vas štite dok pregledavate, na primjer Google sigurno pregledavanje koje je <ph name="BEGIN_LINK" />nedavno pronašlo zlonamjerni softver<ph name="END_LINK" /> na web-lokaciji koju ste pokušali posjetiti.</translation>
 <translation id="2346748244432086088">Želite li ukloniti kreditnu karticu iz Jattera?</translation>
 <translation id="2400818836116289262">Jatter želi potvrditi vaš identitet prije nego što promijenite postavke</translation>
 <translation id="2411843740400129491">Upravo ste unijeli zaporku na obmanjujućoj web-lokaciji. Da bi zaštitio vaše račune, Jatter preporučuje da provjerite spremljene zaporke.</translation>
@@ -5006,6 +5009,7 @@ i netočne vjerodajnice. To može značiti da se neki napadač pokušava predsta
 <translation id="3127536536218818871">Jatter preporučuje poništavanje zaporke ako ste je upotrebljavali za druge web-lokacije.</translation>
 <translation id="3353523650271374382">Vaš administrator može daljinski unositi promjene u vaš profil i preglednik, analizirati podatke o pregledniku putem izvješćivanja i izvršavati druge potrebne zadatke. Aktivnostima na ovom uređaju može se upravljati i izvan Jattera. <ph name="BEGIN_LINK" />Saznajte više<ph name="END_LINK" /></translation>
 <translation id="3512067550150875106">Preglednik Jatter pokušava prikazati zaporke</translation>
+<translation id="3527013153166094882">Obično se sigurno povezujete s web-lokacijama, no Jatter ovaj put nije mogao upotrijebiti sigurnu vezu. Napadač možda pokušava prisluškivati ili izmijeniti vašu mrežnu vezu. <ph name="BEGIN_LEARN_MORE_LINK" />Saznajte više o tom upozorenju<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="3529920523510995297">Pomozite Jatteru da bolje razumije i ispuni složene obrasce sigurnom obradom podataka na Googleovim poslužiteljima. Vaši podaci ostaju privatni i nitko ih ne pregledava.</translation>
 <translation id="3787897650779523211">Preglednik Jatter želi potvrditi vaš identitet prije nego što promijenite postavke</translation>
 <translation id="3800797733779596510">{NUM_SOURCES,plural, =1{Jatter će prestati predlagati te podatke. Vaš se izvorni unos neće izbrisati.}one{Jatter će prestati predlagati te podatke. Vaši se izvorni unosi neće izbrisati.}few{Jatter će prestati predlagati te podatke. Vaši se izvorni unosi neće izbrisati.}other{Jatter će prestati predlagati te podatke. Vaši se izvorni unosi neće izbrisati.}}</translation>
@@ -5015,7 +5019,7 @@ i netočne vjerodajnice. To može značiti da se neki napadač pokušava predsta
           <ph name="BEGIN_LIST" />
             <ph name="LIST_ITEM" />vašu povijest pregledavanja
             <ph name="LIST_ITEM" />kolačiće i podatke web-lokacije
-            <ph name="LIST_ITEM" />podatke unesene u obrasce.
+            <ph name="LIST_ITEM" />podatke koje unesete u obrasce.
           <ph name="END_LIST" /></translation>
 <translation id="4740686722055949049">Preglednikom ne upravlja tvrtka ili neka druga organizacija. Aktivnostima na ovom uređaju možda se upravlja izvan Jattera. <ph name="BEGIN_LINK" />Saznajte više<ph name="END_LINK" /></translation>
 <translation id="4751608560480460047">Poslužitelj nije mogao dokazati da je riječ o domeni <ph name="DOMAIN" /> jer upotrebljava sigurnosni certifikat koji Jatter ili konfiguracija vašeg sustava za šifriranje web-prometa ne smatraju pouzdanim. Razlog može biti pogrešna konfiguracija ili napad na vašu vezu.</translation>
@@ -5028,28 +5032,37 @@ i netočne vjerodajnice. To može značiti da se neki napadač pokušava predsta
 <translation id="5324697910020579054">Tražilicu uvijek možete promijeniti u postavkama Jattera. Ako ne vidite željenu tražilicu, možete izvršiti pretraživanje s njezine web-lokacije. Ta će se tražilica prikazivati na popisu nedavno posjećenih tražilica u postavkama Jattera i možete je postaviti kao zadanu.</translation>
 <translation id="5572890964456163962">Mogli biste izgubiti pristup svojem <ph name="ORG_NAME" /> računu ili bi netko mogao ukrasti vaš identitet. Jatter preporučuje da odmah promijenite zaporku.</translation>
 <translation id="564848109725283998">Preglednik Jatter više neće zahtijevati vaš otisak prsta za automatsko popunjavanje zaporki</translation>
+<translation id="5818153827230270294">Jatter ima integrirane sigurnosne značajke koje vas štite dok pregledavate, na primjer Google sigurno pregledavanje koje je nedavno <ph name="BEGIN_LINK" />pronašlo zlonamjerni softver<ph name="END_LINK" /> na web-lokaciji koju ste pokušali posjetiti.</translation>
+<translation id="5872755899808794708">Do ovog problema dolazi zbog certifikata koji ste vi ili neka druga osoba instalirali na ovaj uređaj. Certifikat se upotrebljava za nadzor i presretanje mreža i Jatter ga ne smatra pouzdanim. Iako postoje opravdani razlozi za nadziranje, kao na primjer na školskoj mreži ili mreži tvrtke, Jatter želi da budete svjesni da se to događa, čak i ako to ne možete spriječiti. Nadziranje je moguće u bilo kojem pregledniku ili aplikaciji koja pristupa webu.</translation>
 <translation id="5885196576174161817"><ph name="BEGIN_BOLD" />Vaša zadana tražilica omogućuje vam pretraživanje weba i omogućuje značajke Jattera<ph name="END_BOLD" /> kao što su pretraživanje iz adresne trake i slika na web-stranicama. Značajka možda neće biti dostupna ako je vaša tražilica ne podržava.</translation>
 <translation id="5994694614937148323">Želite li ukloniti adresu iz Jattera?</translation>
 <translation id="6315434318300858452">Preglednik Jatter pokušava unijeti vaše osjetljive podatke u aplikaciji <ph name="APP_NAME" />.</translation>
 <translation id="6399964322097393610">Kad upotrijebite zaporku, Jatter vas upozorava ako je objavljena online. Tom su prilikom vaše zaporke i korisnička imena šifrirani, tako da ih nitko ne može pročitati, uključujući Google.</translation>
 <translation id="6440758084878438649">Upravljajte adresama...</translation>
+<translation id="6441910732626042205">Obično se sigurno povezujete s ovom web-lokacijom, no Jatter ovaj put nije mogao upotrijebiti sigurnu vezu. Napadač možda pokušava prisluškivati ili izmijeniti vašu mrežnu vezu. <ph name="BEGIN_LEARN_MORE_LINK" />Saznajte više o tom upozorenju<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="650698668730177063">Jatter preporučuje poništavanje zaporke za organizaciju <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" /> ako ste je upotrebljavali za druge web-lokacije.</translation>
 <translation id="6735820346851984477">Jatter pokušava prikazati osjetljive podatke</translation>
-<translation id="68531651112179465">Ponovno pokreni Jatter</translation>
+<translation id="68531651112179465">Ponovo pokrenite Jatter</translation>
 <translation id="6853210402425378588">Za uspostavu sigurne veze sat mora biti točno postavljen. To je zato što certifikati koje web-lokacije upotrebljavaju za međusobnu identifikaciju vrijede samo određeno vrijeme. Budući da sat na vašem uređaju nije točan, Jatter ne može potvrditi te certifikate.</translation>
 <translation id="6998855880760840399">Podaci te kartice automatski se popunjavaju za kupnje u Jatteru kad je kartica spremljena za upotrebu s Google Payom</translation>
 <translation id="7112073964714279959">Jatter će vam ponuditi da ih spremite u <ph name="IDS_AUTOFILL_GOOGLE_WALLET_TITLE" /> prilikom sljedeće upotrebe</translation>
 <translation id="7227026625971485498">Jatter pokušava uključiti Windows Hello za unos zaporki.</translation>
+<translation id="7243440609991803284">Napadači na web-lokaciji koju ste pokušali posjetiti mogu instalirati štetan softver koji krade ili briše stavke kao što su vaše zaporke, fotografije, poruke ili brojevi kreditnih kartica. Jatter preporučuje da se vratite na sigurno. <ph name="BEGIN_LEARN_MORE_LINK" />Saznajte više o tom upozorenju<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="7278169518018955199">Upravljajte karticama vjernosti...</translation>
 <translation id="7315233583169649042">Mogli biste izgubiti pristup svojem Google računu. Jatter preporučuje da odmah promijenite zaporku. Morat ćete se prijaviti.</translation>
 <translation id="7413403943200348112">Upravljajte načinima plaćanja...</translation>
 <translation id="7595633333884121133">Na temelju zakona u vašoj regiji Jatter traži da odaberete zadanu tražilicu. Te su tražilice popularne u vašoj regiji i prikazuju se nasumičnim redoslijedom.</translation>
+<translation id="7658375320664722918">Jatter je upravo označio web-lokaciju koju ste pokušali posjetiti. Pomozite nam da poboljšamo ta upozorenja ispunjavanjem jednominutne ankete.</translation>
 <translation id="7665332644563982024">Mogli biste izgubiti pristup računu svoje organizacije ili bi netko mogao ukrasti vaš identitet. Jatter preporučuje da odmah promijenite zaporku.</translation>
 <translation id="7685843087050189216">Preglednik Jatter pokušava prikazati osjetljive podatke</translation>
 <translation id="7754652526634166111">Tražilicu uvijek možete promijeniti u postavkama Jattera.</translation>
 <translation id="7948902316925337630">Potvrdite svoj identitet kako bi Jatter mogao unijeti vaše podatke o plaćanju.</translation>
 <translation id="7969585368843629592">Ponovo pokrenite Jatter</translation>
 <translation id="8230770143715446593">Automatsko popunjavanje kontrolnih kodova koje web-lokacije upotrebljavaju za poboljšanje vaše sigurnosti. Jatter može dobiti te kodove s vašeg Gmaila. <ph name="BEGIN_LINK" />Saznajte više o toj značajci<ph name="LINK_END" /></translation>
+<translation id="8248936382635214118">Saznajte više o tome kako Jatter štiti vaše zaporke</translation>
+<translation id="8316078631880294236">Napadači na web-lokaciji koju ste pokušali posjetiti mogu vas na prijevaru navesti da instalirate štetan softver koji utječe na način na koji pregledavate, primjerice promjenom početne stranice ili prikazivanjem dodatnih oglasa na web-lokacijama koje posjetite. Jatter preporučuje da se vratite na sigurno kako biste izbjegli štetu. <ph name="BEGIN_LEARN_MORE_LINK" />Saznajte više o tom upozorenju<ph name="END_LEARN_MORE_LINK" /></translation>
+<translation id="8365366153638540219">Obično se sigurno povezujete s web-lokacijama, no Jatter ovaj put nije mogao upotrijebiti sigurnu vezu. Napadač možda pokušava priluškivati ili izmijeniti vašu mrežnu vezu. <ph name="LEARN_MORE" /></translation>
+<translation id="8387801832323880984">Obično se sigurno povezujete s ovom web-lokacijom, no Jatter ovaj put nije mogao upotrijebiti sigurnu vezu. Napadač možda pokušava priluškivati ili izmijeniti vašu mrežnu vezu. <ph name="LEARN_MORE" /></translation>
 <translation id="8478925545881460368">Poslužitelj nije mogao dokazati da je riječ o domeni <ph name="DOMAIN" /> jer upotrebljava sigurnosni certifikat koji Jatter ili konfiguracija vašeg sustava za šifriranje web-prometa ne smatraju pouzdanim. Razlog može biti pogrešna konfiguracija ili napad na vašu vezu. <ph name="BEGIN_VIEW_CERTIFICATE_LINK" />Prikaži certifikat<ph name="END_VIEW_CERTIFICATE_LINK" /></translation>
 <translation id="8875002305122837932">Jatter vam može pomoći da zaštitite svoj Google račun i promijenite zaporku.</translation>
 <translation id="8935581197621239581">Želite li ukloniti prijedlog iz Jattera?</translation>
