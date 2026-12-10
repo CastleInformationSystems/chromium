@@ -55,6 +55,8 @@ import org.chromium.net.test.EmbeddedTestServer;
 import org.chromium.ui.base.DeviceFormFactor;
 
 /** Test the showing of the PWA Universal Install Bottom Sheet dialog. */
+// Jatter: android_webapps_strings.grd names Jatter (strings decision D8),
+// so the shortcut option reads "Shortcuts open in Jatter".
 @RunWith(ChromeJUnit4ClassRunner.class)
 @Batch(Batch.PER_CLASS)
 public class PwaUniversalInstallBottomSheetIntegrationTest {
@@ -178,7 +180,7 @@ public class PwaUniversalInstallBottomSheetIntegrationTest {
         onView(withText("Install")).check(matches(isDisplayed()));
         onView(withText("Checking if app can be installed…")).check(matches(isDisplayed()));
         onView(withText("Create shortcut")).check(matches(isDisplayed()));
-        onView(withText("Shortcuts open in Chrome")).check(matches(isDisplayed()));
+        onView(withText("Shortcuts open in Jatter")).check(matches(isDisplayed()));
 
         // The spinners should both be visible.
         onView(withId(R.id.spinny_install)).check(matches(isDisplayed()));
@@ -192,7 +194,7 @@ public class PwaUniversalInstallBottomSheetIntegrationTest {
         onView(withText("Install")).check(matches(isDisplayed()));
         onView(withText("This app cannot be installed.")).check(matches(isDisplayed()));
         onView(withText("Create shortcut")).check(matches(isDisplayed()));
-        onView(withText("Shortcuts open in Chrome")).check(matches(isDisplayed()));
+        onView(withText("Shortcuts open in Jatter")).check(matches(isDisplayed()));
 
         // The spinners should not be visible (not waiting on anything).
         onView(withId(R.id.spinny_install)).check(matches(not(isDisplayed())));
@@ -205,7 +207,7 @@ public class PwaUniversalInstallBottomSheetIntegrationTest {
     private void assertDialogShowsInstallable() {
         onView(withText("Install")).check(matches(isDisplayed()));
         onView(withText("Create shortcut")).check(matches(isDisplayed()));
-        onView(withText("Shortcuts open in Chrome")).check(matches(isDisplayed()));
+        onView(withText("Shortcuts open in Jatter")).check(matches(isDisplayed()));
 
         // The spinners should not be visible (not waiting on anything).
         onView(withId(R.id.spinny_install)).check(matches(not(isDisplayed())));
@@ -218,7 +220,7 @@ public class PwaUniversalInstallBottomSheetIntegrationTest {
     private void assertDialogShowsInstallableDiy() {
         onView(withText("Install page as app")).check(matches(isDisplayed()));
         onView(withText("Create shortcut")).check(matches(isDisplayed()));
-        onView(withText("Shortcuts open in Chrome")).check(matches(isDisplayed()));
+        onView(withText("Shortcuts open in Jatter")).check(matches(isDisplayed()));
 
         // The spinners should not be visible (not waiting on anything).
         onView(withId(R.id.spinny_install)).check(matches(not(isDisplayed())));
@@ -232,7 +234,7 @@ public class PwaUniversalInstallBottomSheetIntegrationTest {
         onView(withText("This app is already installed")).check(matches(isDisplayed()));
         onView(withText("Click to open the app instead")).check(matches(isDisplayed()));
         onView(withText("Create shortcut")).check(matches(isDisplayed()));
-        onView(withText("Shortcuts open in Chrome")).check(matches(isDisplayed()));
+        onView(withText("Shortcuts open in Jatter")).check(matches(isDisplayed()));
 
         // The spinners should both be visible (still waiting on icons).
         onView(withId(R.id.spinny_install)).check(matches(isDisplayed()));
@@ -246,7 +248,7 @@ public class PwaUniversalInstallBottomSheetIntegrationTest {
         onView(withText("This app is already installed")).check(matches(isDisplayed()));
         onView(withText("Click to open the app instead")).check(matches(isDisplayed()));
         onView(withText("Create shortcut")).check(matches(isDisplayed()));
-        onView(withText("Shortcuts open in Chrome")).check(matches(isDisplayed()));
+        onView(withText("Shortcuts open in Jatter")).check(matches(isDisplayed()));
 
         // The spinners should not be visible (not waiting on anything).
         onView(withId(R.id.spinny_install)).check(matches(not(isDisplayed())));

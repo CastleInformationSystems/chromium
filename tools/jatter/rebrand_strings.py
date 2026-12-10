@@ -350,6 +350,21 @@ MANAGED_SINCE_M159 = [
     ('components/permissions_strings.grdp', SOURCE, SCRUB_CHROME, FLAG_CHROME),
     ('components/personal_context_strings.grdp', SOURCE, SCRUB_CHROME,
      FLAG_CHROME),
+    # Extensions, Android and iOS, one message each but extensions':
+    # "Try restarting Jatter…" (curated: the store's title "Chrome Web Store",
+    # Google's store, stays), "Shortcuts open in Jatter", "Customize and
+    # control Jatter", "On your iPhone or iPad, open Jatter.". Not managed:
+    # ui/accessibility/extensions (Google's own extensions, published on its
+    # store, not part of the browser) and chrome/credential_provider (Google's
+    # sign-in for Windows, which needs Chrome installed).
+    ('extensions/strings/extensions_strings.grd', SOURCE, SCRUB_CHROME,
+     FLAG_CHROME),
+    ('components/webapps/browser/android/android_webapps_strings.grd', SOURCE,
+     SCRUB_CHROME, FLAG_CHROME),
+    ('ui/android/java/strings/android_ui_strings.grd', SOURCE, SCRUB_CHROME,
+     FLAG_CHROME),
+    ('ios/chrome/browser/whats_new/ui/strings/m143_strings.grdp', SOURCE,
+     IOS_SOURCE, FLAG_CHROME),
 ]
 FAMILIES += MANAGED_SINCE_M159
 KEEP_UPSTREAM_TRANSLATION = frozenset(

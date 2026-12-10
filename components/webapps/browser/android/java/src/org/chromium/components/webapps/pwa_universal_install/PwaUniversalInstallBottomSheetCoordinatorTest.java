@@ -37,6 +37,8 @@ import org.chromium.content_public.browser.test.mock.MockWebContents;
 import org.chromium.url.GURL;
 
 /** Instrumentation tests for PWA Universal Install bottom sheet. */
+// Jatter: android_webapps_strings.grd names Jatter (strings decision D8),
+// so the shortcut option reads "Shortcuts open in Jatter".
 @RunWith(BaseRobolectricTestRunner.class)
 public class PwaUniversalInstallBottomSheetCoordinatorTest {
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
@@ -99,7 +101,7 @@ public class PwaUniversalInstallBottomSheetCoordinatorTest {
                             "Create shortcut",
                             ((TextView) view.findViewById(R.id.option_text_shortcut)).getText());
                     Assert.assertEquals(
-                            "Shortcuts open in Chrome",
+                            "Shortcuts open in Jatter",
                             ((TextView) view.findViewById(R.id.option_text_shortcut_explanation))
                                     .getText());
 
