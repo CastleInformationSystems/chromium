@@ -4988,12 +4988,16 @@ Lisateave:
 <translation id="1038446801886111792">Jatter'i brauser soovib kasutada paroolide automaattäitmiseks sõrmejälge</translation>
 <translation id="1099483944941400651">Jatter üritab paroolide sisestamiseks lülitada sisse Windows Hello.</translation>
 <translation id="1123316876414802001">iOS-i seadetes Jatter'i süsteemi vaikebrauseriks määramine</translation>
+<translation id="1129056400232510528">Kaardid ja aadressid pärinevad Jatter'ist ning teie Google'i kontolt (<ph name="ACCOUNT_EMAIL" />). Neid saate hallata menüüs <ph name="BEGIN_LINK" />Seaded<ph name="END_LINK" />.</translation>
 <translation id="1140914256308800361">Sea Jatter vaikebrauseriks</translation>
 <translation id="1145151315518622388">Teie otsingumootor Jatteris</translation>
 <translation id="1152588575896349950"><ph name="MANAGE_ADDRESSES_FOCUSED_FRIENDLY_MATCH_TEXT" />, vajutage Jatter'i seadetes aadresside lisamiseks ja haldamiseks tabulaatorit ja seejärel sisestusklahvi</translation>
 <translation id="1165683196498046985"><ph name="RUN_CHROME_SAFETY_CHECK_FOCUSED_FRIENDLY_MATCH_TEXT" />. Vajutage tabulaatorit, seejärel sisestusklahvi, et minna seadetes Jatter'i ohutuskontrollilehele</translation>
+<translation id="1188367133726831625">Seda IBAN-it ei saanud teie Google'i kontole salvestada. See salvestati selles seadmes hoopis Jatter'i. Kui kasutate seda IBAN-it järgmine kord, küsib Jatter teilt seda uuesti.</translation>
 <translation id="1300399102924946763">Nupp Juurdepääsetavuse seadete haldamine, aktiveerige nupp Jatter'i seadetes oma juurdepääsetavuse tööriistade isikupärastamiseks</translation>
+<translation id="132120384280556827">Jatter üritab teie isikut kinnitada, et teie makseteave sisestada.</translation>
 <translation id="1334357516811420510">Jatter mõistab vorme paremini ja saab need teie eest automaatselt täita</translation>
+<translation id="1349959172034692970">Jatter pakub võimalust salvestada kaardid teie Google'i kontole, kuna olete sisse logitud. Seda käitumist saab seadetes muuta.</translation>
 <translation id="1373920417972778491">Paroolihalduri kasutamiseks koos macOS Keychainiga taaskäivitage Jatter ja lubage juurdepääs Keychainile. Teie vahelehed avanevad pärast taaskäivitamist uuesti.</translation>
 <translation id="1426752354383295064">Kaamera kasutamiseks andke Jatter'ile juurdepääs jaotises <ph name="LINK" />.</translation>
 <translation id="1431664605040449917">See aadress on praegu salvestatud Jatter'i. Kui soovite seda Google'i teenustes kasutada, salvestage see oma Google'i kontole <ph name="ACCOUNT" />.</translation>
@@ -5020,6 +5024,7 @@ Lisateave:
 <translation id="1557258687296416071">Jatter’il on sisseehitatud ohutusfunktsioonid, mis kaitsevad teid sirvimise ajal, näiteks Google’i ohutu sirvimine, mis <ph name="BEGIN_LINK" />tuvastas hiljuti andmepüügi<ph name="END_LINK" /> saidil, mida proovisite külastada. Andmepüügisaidid esinevad teie petmiseks teiste saitidena.<ph name="NEW_LINE" />Mõnikord ohustavad ründajad isegi tavaliselt turvalisi saite. <ph name="BEGIN_ERROR_LINK" />Andke meile teada<ph name="END_ERROR_LINK" />, kui arvate, et tegemist on veaga ja see sait ei kujuta endast ohtu.</translation>
 <translation id="1585446851191822939">Hallake Jatter'i seadetes küpsiste eelistusi</translation>
 <translation id="1709168631498628958">Sisestasite äsja oma parooli petturlikule saidile. Jatter saab teid aidata. Oma parooli muutmiseks ja Google'i teavitamiseks sellest, et teie konto võib olla ohus, klõpsake valikul Konto kaitsmine.</translation>
+<translation id="171152040948380149">Kui teie kaart on salvestatud, saate kiiremini maksta. Kaardi andmed salvestatakse teie seadmes Jatter'i.</translation>
 <translation id="172206115023196365">Nupp Aadresside haldamine, aktiveerige nupp, et Jatter'i seadetes aadresse lisada ja hallata</translation>
 <translation id="1787240725409396360">Saidil, mida proovisite külastada, võivad ründajad meelitada teid tarkvara installima või näiteks paroole, telefoni- või krediitkaardinumbreid avaldama. Jatter soovitab tungivalt turvalisse keskkonda naasta. <ph name="BEGIN_LEARN_MORE_LINK" />Lisateave selle hoiatuse kohta<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="1805789002543781606">Te ei saa saiti <ph name="SITE" /> praegu külastada, sest veebisait saatis tagasi arusaamatud mandaadid, mida Jatter ei saa töödelda. Võrguvead ja -rünnakud on tavaliselt ajutised, nii et leht tõenäoliselt hiljem töötab.</translation>
@@ -5039,16 +5044,19 @@ Lisateave:
 <translation id="2392193393464091978"><ph name="MANAGE_CHROME_ACCESSIBILITY_FOCUSED_FRIENDLY_MATCH_TEXT" />, Jatter'i seadetes oma juurdepääsetavuse tööriistade isikupärastamiseks vajutage tabulaatorit ja seejärel sisestusklahvi</translation>
 <translation id="2400818836116289262">Jatter soovib enne seadete muutmist teie isiku kinnitada.</translation>
 <translation id="2411843740400129491">Sisestasite äsja oma parooli kahtlasele saidile. Teie kontode turvalisuse tagamiseks soovitab Jatter teil salvestatud paroole kohe kontrollida.</translation>
+<translation id="2423415620704899512">Kui teete Jatter'is oste, näete valikus ka kaardita makseviise</translation>
 <translation id="2430994657125263466">Eemalda Jatter'ist</translation>
 <translation id="2443371307821653176">Nupp Makseviiside haldamine, aktiveerige nupp, et hallata Jatter'i seadetes oma makseid ja krediitkaardi teavet</translation>
 <translation id="250802348211230245">Täitke see kaart automaatselt Jatteris tehtud ostude puhul, kui see on sellesse seadmesse salvestatud</translation>
 <translation id="2523703365774233403">Jatter proovib rakenduses <ph name="APP_NAME" /> sisestada teie delikaatset teavet.</translation>
+<translation id="2618976337554757830">Seda kaarti ei saanud Google Walletisse salvestada. See salvestati selles seadmes hoopis Jatter'i.</translation>
 <translation id="2652834021504046907">Jatter proovib muuta makseviiside sisestamise seadeid.</translation>
 <translation id="2751668956703768951">Jatter'i paroolid</translation>
 <translation id="2804731744865700394">Hallake Jatter'i seadetes Google'i ohutut sirvimist ja muud</translation>
 <translation id="2836693968443245496">Avage Jatter'i ohutuskontroll</translation>
 <translation id="2846141214040992903">Teie Google’i kontole salvestatava Jatter’i teabe haldamine</translation>
 <translation id="2933110260380924207">Nupp Mängi Jatter'i dinosaurusemängu, aktiveerige nupp Jatter'i dinosaurusemängu mängimiseks.</translation>
+<translation id="3057130068706678475">Makske Jatter'is oma pangarakendust kasutamata</translation>
 <translation id="3105081739466535061">Jatter logib, kuidas te funktsiooni kasutate, näiteks teie taotlused ja teie käitumine, kui nõustute soovitustega või eirate neid.</translation>
 <translation id="3127536536218818871">Jatter soovitab teil parooli lähtestada, kui kasutasite seda ka muudel saitidel.</translation>
 <translation id="3155505299131480085">Jatter'i kõrgeima taseme turvalisuse saavutamiseks <ph name="BEGIN_ENHANCED_PROTECTION_LINK" />lülitage sisse täiustatud kaitse<ph name="END_ENHANCED_PROTECTION_LINK" /></translation>
@@ -5060,13 +5068,17 @@ Lisateave:
 <translation id="3452062469618616526"><ph name="UPDATE_CHROME_FOCUSED_FRIENDLY_MATCH_TEXT" />, vajutage Jatter'i seadetes Jatter'i värskendamiseks tabulaatorit ja seejärel sisestusklahvi</translation>
 <translation id="347426686060844361">Jatter tuvastas tunnuseid, mis on levinud andmepüügi, pahavara või pettustega seotud saitidel. <ph name="BEGIN_LINK" />Lisateave<ph name="END_LINK" /></translation>
 <translation id="3481413446689413727">Teie seadme kasutajanimi ja Jatter'i kasutajanimi</translation>
+<translation id="3492786457338513950">Selle makse tegemiseks võidakse kasutada teie salvestatud automaatmakse viisi. E-rahakottide või makserakenduse väljalülitamiseks Jatter'is avage <ph name="BEGIN_LINK1" />makseseaded<ph name="END_LINK1" /></translation>
 <translation id="3512067550150875106">Jatter'i brauser proovib kuvada paroole</translation>
 <translation id="3527013153166094882">Tavaliselt loote saitidega turvaliselt ühenduse, kuid Jatter ei saanud seekord turvalist ühendust kasutada. Ründaja võib püüda teie võrguühendust pealt kuulata või seda muuta. <ph name="BEGIN_LEARN_MORE_LINK" />Lisateave selle hoiatuse kohta<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="3529920523510995297">See aitab Jatteril keerukaid vorme paremini mõista ja täita, töödeldes andmeid turvaliselt Google'i serverites. Teie teave jääb privaatseks ja keegi ei vaata seda üle.</translation>
 <translation id="3610436522012598383">Jatter'i nõuande link. Vajutage lingi <ph name="IPH_LINK_FOCUSED_LINK_TEXT" /> avamiseks sisestusklahvi</translation>
 <translation id="3618902415435755939">Jatter'is mängu Dino Run mängimine</translation>
 <translation id="3628039101089093531">Jatter lihtsustas seda lehte, et seda oleks lihtsam lugeda. Jatter hankis algse lehe turvalise ühenduse kaudu.</translation>
+<translation id="3639283648863148639">Salvestage makseviis oma Google'i kontole, et see Jatter'is tehtud ostude puhul automaatselt täita</translation>
+<translation id="3663947455420227916">Seda kaarti ei saanud teie Google'i kontole salvestada. See salvestati hoopis selles seadmes Jatter'i.</translation>
 <translation id="3673465798461946554">Avage seadetes Jatter'i ohutuskontrollileht</translation>
+<translation id="373493744470539063">Kui teete oste Jatter'is, on valikus ka e-rahakott ja Pix</translation>
 <translation id="3740876577924802859">Teave teie Google'i kontolt <ph name="USER_EMAIL" /> aitab teil vorme Jatter'is kiiremini täita</translation>
 <translation id="3748762461476996298"><ph name="SET_CHROME_AS_DEFAULT_BROWSER_FOCUSED_FRIENDLY_MATCH_TEXT" />. Vajutage tabulaatorit, seejärel sisestusklahvi, et määrata Jatter iOS-i seadetes süsteemi vaikebrauseriks</translation>
 <translation id="3786353937500841797"><ph name="MANAGE_PASSWORDS_FOCUSED_FRIENDLY_MATCH_TEXT" />, vajutage Jatter'i seadetes paroolide vaatamiseks ja haldamiseks tabulaatorit ning seejärel sisestusklahvi</translation>
@@ -5075,6 +5087,8 @@ Lisateave:
 <translation id="3800797733779596510">{NUM_SOURCES,plural, =1{Jatter lõpetab selle teabe soovitamise. Teie algset allikat ei kustutata.}other{Jatter lõpetab selle teabe soovitamise. Teie algseid allikaid ei kustutata.}}</translation>
 <translation id="3863745586492209200">Teie administraator saab brauseri seadistust kaugühenduse kaudu muuta. Selle seadme tegevusi võidakse hallata ka väljaspool Jatter'i.</translation>
 <translation id="3874493190967429398">Jatter suudab nüüd tänu nutikamale vormide mõistmisele tuvastada ja täita rohkem vorme. Selleks võidakse lehtede sisu ja URL-e töödelda privaatses pilveruumis. Saate seda seadetes hallata.</translation>
+<translation id="3950016013980371602">Seda IBAN-it saanud Google Walletisse salvestada. See salvestati selles seadmes hoopis Jatter’i.</translation>
+<translation id="4024539229697363579">Jatter kinnitab nüüd teie isiku enne makseviiside sisestamist. Saate seda igal ajal jaotises <ph name="IDS_AUTOFILL_MANDATORY_REAUTH_CONFIRMATION_SETTINGS_LINK" /> värskendada.</translation>
 <translation id="4091544193092060590">Jatter üritab muuta makseviise.</translation>
 <translation id="4127019977473977051">Kui Jatter'i lisatakse laiendused, saadetakse nende laienduste asjakohased andmed kolmandatele osapooltele analüüsiks ja andmed võivad olla administraatorile nähtavad. Andmed hõlmavad laiendustega seotud teavet, nagu nimi, installimisaeg ja installimisallikas, ning lisaks nende laiendustega seotud tegevusi, nagu vahelehtede vahetamine, veebisaitidega ühenduse võtmine või küpsistele juurdepääs. Neid andmeid kogutakse Jatter'i veebipoe kaudu installitud laienduste ja ka poeväliste laienduste kohta.</translation>
 <translation id="4313968926721262748">Kas soovite koduse aadressi Jatter'ist eemaldada?</translation>
@@ -5088,14 +5102,18 @@ Lisateave:
           <ph name="END_LIST" /></translation>
 <translation id="4598447078109452599">Jatter'i kohandamine</translation>
 <translation id="4643099797653936403">Kui Jatter märgistab turvalisusega seotud sündmused, saadetakse teie administraatorile asjakohased andmed sündmuste kohta. See võib hõlmata Jatter'is külastatud lehtede URL-e ja pealkirju, selliste lehtede URL-e, millelt andmeid kopeerisite, failinimesid või metaandmeid, IP-aadresse, brauseri või vahelehe kokkujooksmisi ning kasutajanime, mida kasutate veebipõhistesse rakendustesse, seadmesse ja Jatter'i sisselogimiseks.</translation>
+<translation id="4674275123728948277">Kui teete oste Jatter'is, on valikus ka e-rahakott</translation>
 <translation id="4678239449407837940">Värskenda Jatter'i</translation>
 <translation id="4740686722055949049">Seda brauserit ei halda ettevõte ega muu organisatsioon. Selle seadme tegevusi võidakse hallata ka väljaspool Jatteri. <ph name="BEGIN_LINK" />Lisateave<ph name="END_LINK" /></translation>
 <translation id="4751608560480460047">See server ei suutnud tõestada, et tegemist on domeeniga <ph name="DOMAIN" />, kuna kasutab turbesertifikaati, mida Jatter või teie süsteemi veebiliikluse krüpteerimise seadistus ei usalda. Põhjuseks võib olla vale seadistus või teie ühendusele juurdepääsu saanud ründaja.</translation>
+<translation id="4771375070902657908">Kui teete oste Jatter'is, on valikus ka Pix</translation>
 <translation id="4854439747658464978">Lisateave otsingumootori kohta Jatteris</translation>
+<translation id="4972032500705291008">Makske järgmine kord Pixiga otse Jatter'is</translation>
 <translation id="4981225681511998595"><ph name="PLAY_CHROME_DINO_GAME_FOCUSED_FRIENDLY_MATCH_TEXT" />, Jatter'is mängu Dino Run mängimiseks vajutage tabulaatorit ja seejärel sisestusklahvi.</translation>
 <translation id="5176196070634143136">Kliendikaartide haldamine …</translation>
 <translation id="5194645625837824737"><ph name="MANAGE_SITE_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />, vajutage Jatter'i seadetes lubade ja mitmel saidil talletatud andmete haldamiseks tabulaatorit ja seejärel sisestusklahvi</translation>
 <translation id="5205107748785082784">Jatter üritab rakenduses <ph name="APP_NAME" /> teie parooli sisestada.</translation>
+<translation id="5209957906789354747">Selle makse tegemiseks võidakse kasutada teie salvestatud automaatmakse viisi. E-rahakottide väljalülitamiseks Jatter'is avage oma <ph name="BEGIN_LINK1" />makseseaded<ph name="END_LINK1" />.</translation>
 <translation id="5261058292047056391">Server ei suutnud tõestada, et see on domeen <ph name="DOMAIN" />, Jatter ei usalda selle turvasertifikaati. Selle põhjuseks võib olla vale seadistus või ründaja, kes on sekkunud teie ühendusse.</translation>
 <translation id="5279896604624357794">Täitke see kaart automaatselt Jatteris tehtud ostude puhul, kui see on salvestatud Google Walletisse</translation>
 <translation id="5291103700841104092">Aadresside haldamine …</translation>
@@ -5106,6 +5124,7 @@ Lisateave:
 <translation id="5475254805778369680">Jatter'i nõuandest loobumise nupp, loobumiseks vajutage sisestusklahvi, <ph name="REMOVE_BUTTON_FOCUSED_FRIENDLY_MATCH_TEXT" /></translation>
 <translation id="5572890964456163962">Võite kaotada juurdepääsu oma teenuse <ph name="ORG_NAME" /> kontole või teie identiteet võidakse varastada. Jatter soovitab teil kohe oma parooli muuta.</translation>
 <translation id="5597112025867475886"><ph name="MANAGE_SYNC_FOCUSED_FRIENDLY_MATCH_TEXT" />, vajutage Jatter'i seadetes sünkroonitava teabe haldamiseks tabulaatorit ja seejärel sisestusklahvi</translation>
+<translation id="5644333148494481352">Jatter'i logo</translation>
 <translation id="564848109725283998">Jatter'i brauser ei nõua enam paroolide automaatseks täitmiseks teie sõrmejälge</translation>
 <translation id="5649319016593148769"><ph name="VIEW_CHROME_HISTORY_FOCUSED_FRIENDLY_MATCH_TEXT" />, Jatter'is oma sirvimisajaloo vaatamiseks vajutage tabulaatorit ja seejärel sisestusklahvi.</translation>
 <translation id="571580497669456968"><ph name="UPDATE_CREDIT_CARD_FOCUSED_FRIENDLY_MATCH_TEXT" />, vajutage Jatter'i seadetes maksete ja krediitkaarditeabe haldamiseks tabulaatorit ning seejärel sisestusklahvi</translation>
@@ -5117,14 +5136,18 @@ Lisateave:
 <translation id="5972485915123446372"><ph name="HISTORY_CLUSTERS_SEARCH_FOCUSED_FRIENDLY_MATCH_TEXT" />, vajutage tabulaatorit ja siis sisestusklahvi, et teekonda jätkata ning oma Jatter'i ajaloos asjakohaseid tegevusi näha</translation>
 <translation id="5990067912078791615">Mängige Jatter'i dinosaurusemängu</translation>
 <translation id="5994694614937148323">Kas eemaldada Jatterist aadress?</translation>
+<translation id="6059960566360056262">Makske Pixiga Jatter'is rakendusi vahetamata</translation>
 <translation id="6130303561416005765">Roll: Jatter'i nõuanne. Hõlbustussilt: <ph name="CHROME_TIP" /></translation>
 <translation id="6161746529843283277">Kustutage Jatter'i seadetes oma sirvimisajalugu ja küpsised ning tühjendage vahemälu</translation>
+<translation id="6213427015387384494">Kaardid ja aadressid pärinevad Jatter'ist. Neid saate hallata menüüs <ph name="BEGIN_LINK" />Seaded<ph name="END_LINK" />.</translation>
 <translation id="6315434318300858452">Jatter’i brauser proovib rakenduses <ph name="APP_NAME" /> sisestada teie delikaatset teavet.</translation>
 <translation id="6359789177539815105">Nupp Käita Jatter'i ohutuskontroll, aktiveerige nupp, et Jatter'i seadetes ohutuskontroll käitada</translation>
 <translation id="6380664164706551919">Käita Jatter'i ohutuskontroll</translation>
 <translation id="6399964322097393610">Kui kasutate parooli, hoiatab Jatter teid, kui see on veebis avalikustatud. Selle käigus on teie paroolid ja kasutajanimed krüpteeritud, et mitte keegi (sh Google) ei saaks neid lugeda.</translation>
 <translation id="6408961902957764276"><ph name="CHROME_TIP" />, vajutage tabulaatorit ja seejärel sisestusklahvi, et Jatter’i nõuandest loobuda.</translation>
 <translation id="6422797207671671710"><ph name="MANAGE_SYNC_FOCUSED_FRIENDLY_MATCH_TEXT" />, vajutage tabulaatorit ja seejärel sisestusklahvi, et hallata, millist Jatter’i teavet oma Google’i kontole salvestate</translation>
+<translation id="6426453553579901101">Pixi konto lingitakse kontoga <ph name="ACCOUNT_EMAIL" />. Pixi koodi tuvastamise väljalülitamiseks avage <ph name="BEGIN_LINK1" />Jatter'i seaded<ph name="END_LINK1" />.</translation>
+<translation id="643787637299651525">Nüüd saate Jatter'is makseviise salvestada, et need kassas automaatselt sisestada. <ph name="LINK_TEXT" /></translation>
 <translation id="6440758084878438649">Halda aadresse …</translation>
 <translation id="6441910732626042205">Tavaliselt loote selle saidiga turvaliselt ühenduse, kuid Jatter ei saanud seekord turvalist ühendust kasutada. Ründaja võib püüda teie võrguühendust pealt kuulata või seda muuta. <ph name="BEGIN_LEARN_MORE_LINK" />Lisateave selle hoiatuse kohta<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="6492090258793625748">Konto andmete haldamise nupp, aktiveerige see, et hallata, millist Jatter’i teavet oma Google’i kontole salvestate</translation>
@@ -5147,6 +5170,7 @@ Lisateave:
 <translation id="7243440609991803284">Saidil, mida proovisite külastada, võivad ründajad installida kahjuliku tarkvara, mis varastab või kustutab näiteks teie paroolid, fotod, sõnumid või krediitkaardinumbrid. Jatter soovitab tungivalt turvalisse keskkonda naasta. <ph name="BEGIN_LEARN_MORE_LINK" />Lisateave selle hoiatuse kohta<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="7276293499789137961">Mikrofoni kasutamiseks andke Jatter'ile juurdepääs jaotises <ph name="LINK" />.</translation>
 <translation id="7278169518018955199">Kliendikaartide haldamine …</translation>
+<translation id="7288502192436272584">Pixi väljalülitamiseks Jatter'is avage oma <ph name="BEGIN_LINK1" />makseseaded<ph name="END_LINK1" />.</translation>
 <translation id="7299862460485049238">Hallake Jatter'i seadetes lubasid ja mitmel saidil talletatud andmeid</translation>
 <translation id="7303752901782829855"><ph name="MANAGE_CHROME_DOWNLOADS_FOCUSED_FRIENDLY_MATCH_TEXT" />, Jatter'is allalaaditud failide haldamiseks vajutage tabulaatorit ja seejärel sisestusklahvi.</translation>
 <translation id="7315233583169649042">Võite kaotada juurdepääsu oma Google'i kontole. Jatter soovitab teil kohe oma parooli muuta. Teil palutakse sisse logida.</translation>
@@ -5164,10 +5188,12 @@ Lisateave:
 <translation id="7685843087050189216">Jatter’i brauser proovib kuvada delikaatset teavet.</translation>
 <translation id="7686309678345486080">Nupp Turvaseadete haldamine, aktiveerige nupp Jatter'i seadetes Google'i ohutu sirvimise ja muu haldamiseks</translation>
 <translation id="7754652526634166111">Saate oma otsingumootorit Jatteri seadetes alati muuta.</translation>
+<translation id="7828873777770835826">Seda IBAN-it ei saanud teie Google'i kontole salvestada. See salvestati selles seadmes hoopis Jatter'i.</translation>
 <translation id="791161433223352340">Määra Jatter süsteemi vaikebrauseriks</translation>
 <translation id="7934536121404236622">Jatter’i ajaloo vaatamine</translation>
 <translation id="7948902316925337630">Kinnitage oma isik, et Jatter saaks teie makseteabe sisestada.</translation>
 <translation id="7969585368843629592">Käivita Jatter uuesti</translation>
+<translation id="8060003296419952671">Seda IBAN-it saanud Google Walletisse salvestada. See salvestati selles seadmes hoopis Jatter’i. Kui kasutate seda IBAN-it järgmine kord, küsib Jatter teilt seda uuesti.</translation>
 <translation id="8074474342995339008">Teie administraator saab teha teie profiilil ja brauseris distantsilt muudatusi, analüüsida aruandluse kaudu brauseri teavet ning teha muid vajalikke ülesandeid. Selle seadme tegevusi võidakse hallata ka väljaspool Jatter'i.  <ph name="BEGIN_LINK" />Lisateave<ph name="END_LINK" /></translation>
 <translation id="8088569000242512339"><ph name="MANAGE_COOKIES_FOCUSED_FRIENDLY_MATCH_TEXT" />, vajutage Jatter'i seadetes küpsiste eelistuste haldamiseks tabulaatorit ja seejärel sisestusklahvi</translation>
 <translation id="8155145729905286199">Vaadake ja hallake oma paroole Jatter'i seadetes</translation>
@@ -5183,10 +5209,12 @@ Lisateave:
 <translation id="8371533299122964283">Nupp Määra Jatter vaikebrauseriks, aktiveerige nupp, et määrata Jatter süsteemi vaikebrauseriks</translation>
 <translation id="8387801832323880984">Tavaliselt loote selle saidiga turvaliselt ühenduse, kuid Jatter ei saanud seekord turvalist ühendust kasutada. Ründaja võib püüda teie võrguühendust pealt kuulata või seda muuta. <ph name="LEARN_MORE" /></translation>
 <translation id="8478925545881460368">See server ei suutnud tõestada, et tegemist on domeeniga <ph name="DOMAIN" />, kuna kasutab turbesertifikaati, mida Jatter või teie süsteemi veebiliikluse krüpteerimise seadistus ei usalda. Põhjuseks võib olla vale seadistus või teie ühendusele juurdepääsu saanud ründaja. <ph name="BEGIN_VIEW_CERTIFICATE_LINK" />Kuva sertifikaat<ph name="END_VIEW_CERTIFICATE_LINK" /></translation>
+<translation id="8643073368733560980">Jatter pakub kaartide salvestamist teie Google'i kontole, kuna olete sisse logitud. Seda käitumist saab seadetes muuta. Kaardiomaniku nimi pärineb teie kontolt.</translation>
 <translation id="8821498722635066276">Turvalisuse tagamiseks ei luba teie organisatsioon Jatter’is paroole korduvalt kasutada. Paroolid on Jatter’is kasutaja privaatsuse kaitsmiseks krüpteeritud.</translation>
 <translation id="883171977615514504"><ph name="CUSTOMIZE_CHROME_FONTS_FOCUSED_FRIENDLY_MATCH_TEXT" />, Jatter'is fondi suuruste ja kirjatüüpide kohandamiseks vajutage tabulaatorit ja seejärel sisestusklahvi.</translation>
 <translation id="8853431071138957430">Jatter'i nõuandest loobumise nupp, loobumiseks vajutage sisestusklahvi</translation>
 <translation id="8875002305122837932">Jatter aitab teil oma Google'i kontot kaitsta ja parooli muuta.</translation>
+<translation id="8929644299895222268">Makserakenduse väljalülitamiseks Jatter'is avage oma <ph name="BEGIN_LINK1" />makseseaded<ph name="END_LINK1" /></translation>
 <translation id="8935581197621239581">Kas eemaldada Jatterist vormi soovitus?</translation>
 <translation id="8944223134312621739">Avage Jatter'i ohutuskontrolli nupp ja aktiveerige see, et külastada seadetes Jatter'i ohutuskontrollilehte</translation>
 <translation id="8950263190974688132">Sait <ph name="SITE" /> kasutab teie teabe kaitsmiseks tavaliselt krüpteerimist. Kui Jatter püüdis seekord saidiga <ph name="SITE" /> ühendust luua, tagastas veebisait ebatavalised ja valed mandaadid. See võib juhtuda siis, kui ründaja proovib teeselda, et on sait <ph name="SITE" />, või WiFi sisselogimisekraan on ühenduse katkestanud. Teie teave on endiselt kaitstud, sest Jatter peatas ühenduse enne andmevahetust.</translation>

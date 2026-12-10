@@ -4991,12 +4991,16 @@
 <translation id="1038446801886111792">‏يطلب متصفِّح Jatter استخدام بصمة الإصبع لملء كلمات المرور تلقائيًا</translation>
 <translation id="1099483944941400651">‏يحاول Jatter إيقاف استخدام Windows Hello لملء كلمات المرور.</translation>
 <translation id="1123316876414802001">‏ضبط Jatter كمتصفِّح تلقائي للنظام في إعدادات iOS</translation>
+<translation id="1129056400232510528">‏يتم أخذ البطاقات والعناوين من Jatter وحسابك على Google (<ph name="ACCOUNT_EMAIL" />)، ويمكنك إدارتها في <ph name="BEGIN_LINK" />الإعدادات<ph name="END_LINK" />.</translation>
 <translation id="1140914256308800361">‏تعيين Jatter كمتصفح تلقائي</translation>
 <translation id="1145151315518622388">‏محرك البحث الخاص بك في Jatter</translation>
 <translation id="1152588575896349950">‏<ph name="MANAGE_ADDRESSES_FOCUSED_FRIENDLY_MATCH_TEXT" />، اضغط على مفتاح التبويب (Tab) ثم مفتاح Enter لإضافة عناوين وإدارتها في إعدادات متصفّح Jatter.</translation>
 <translation id="1165683196498046985">‏<ph name="RUN_CHROME_SAFETY_CHECK_FOCUSED_FRIENDLY_MATCH_TEXT" />، اضغط على مفتاح التبويب (Tab) ثم مفتاح Enter للانتقال إلى صفحة ميزة "التحقّق من الأمان" في الإعدادات.</translation>
+<translation id="1188367133726831625">‏تعذَّر حفظ رقم الحساب بصيغة IBAN هذا في حسابك على Google. بدلاً من ذلك، تم حفظه في Jatter على هذا الجهاز. سيطلب منك Jatter الإذن مجددًا في المرة التالية التي تستخدم فيها رقم الحساب بصيغة IBAN هذا.</translation>
 <translation id="1300399102924946763">‏زر إدارة إعدادات تسهيل الاستخدام: انقر على هذا الزر لتخصيص أدوات تسهيل الاستخدام في إعدادات Jatter.</translation>
+<translation id="132120384280556827">‏يحاول Jatter إثبات هويتك لملء معلومات الدفع.</translation>
 <translation id="1334357516811420510">‏يفهم متصفِّح Jatter النماذج بشكل أفضل ويمكنه ملء بياناتها تلقائيًا بشكل أسرع</translation>
+<translation id="1349959172034692970">‏يتيح لك Jatter حفظ بطاقاتك في حسابك على Google لأنك سجَّلت الدخول. يمكنك تغيير هذا السلوك في الإعدادات.</translation>
 <translation id="1373920417972778491">‏لاستخدام "مدير كلمات المرور" مع تطبيق macOS Keychain، يُرجى إعادة تشغيل Jatter والسماح بالوصول إلى التطبيق. وستتم إعادة فتح علامات التبويب بعد إعادة التشغيل.</translation>
 <translation id="1426752354383295064">‏لاستخدام الكاميرا، يجب منح Jatter إذن الوصول في <ph name="LINK" />.</translation>
 <translation id="1431664605040449917">‏هذا العنوان محفوظ حاليًا في Jatter. لاستخدامه في جميع منتجات Google، عليك حفظه في حسابك على Google‏، <ph name="ACCOUNT" />.</translation>
@@ -5023,6 +5027,7 @@
 <translation id="1557258687296416071">‏يتضمّن متصفِّح Jatter ميزات أمان مدمجة لحمايتك أثناء التصفُّح، مثل ميزة "التصفُّح الآمن من Google" التي <ph name="BEGIN_LINK" />رصدت مؤخرًا عملية تصيُّد احتيالي<ph name="END_LINK" /> على الموقع الإلكتروني الذي حاولت الانتقال إليه. وتتظاهر مواقع التصيُّد الاحتيالي الإلكترونية بكونها مواقع إلكترونية أخرى لخداعك.<ph name="NEW_LINE" />جدير بالذكر أنّه حتى المواقع الإلكترونية التي تكون آمنة عادةً قد يخترقها المهاجمون أحيانًا. <ph name="BEGIN_ERROR_LINK" />يُرجى إعلامنا<ph name="END_ERROR_LINK" /> إذا كنت تعتقد أنّ هناك خطأ وأنّ هذا الموقع الإلكتروني لا يشكِّل خطرًا.</translation>
 <translation id="1585446851191822939">‏إدارة الإعدادات المفضّلة لملفات تعريف الارتباط في إعدادات متصفِّح Jatter</translation>
 <translation id="1709168631498628958">‏لقد أدخلت للتو كلمة مرورك في موقع إلكتروني مريب. يمكن لـ Jatter مساعدتك. لتغيير كلمة مرورك وإشعار Google أن حسابك قد يكون معرّضًا للخطر، انقر على "حماية الحساب".</translation>
+<translation id="171152040948380149">‏يمكنك الدفع بسرعة أكبر في حال حفظ معلومات بطاقة الدفع في متصفّح Jatter على جهازك.</translation>
 <translation id="172206115023196365">‏زر إدارة العناوين: انقر على هذا الزر لإضافة العناوين وإدارتها في إعدادات Jatter.</translation>
 <translation id="1787240725409396360">‏يتضمّن هذا الموقع الإلكتروني مهاجمِين قد يتمكّنون من خداعك لتثبيت برامج معيَّنة أو الكشف عن بيانات، مثل كلمات المرور أو رقم الهاتف أو أرقام بطاقات الائتمان. وينصح Jatter بشدّة بالرجوع إلى وضع الأمان. <ph name="BEGIN_LEARN_MORE_LINK" />مزيد من المعلومات حول هذا التحذير<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="1805789002543781606">‏لا يمكنك زيارة <ph name="SITE" /> في الوقت الحالي لأن الموقع أرسل اعتمادات مختلطة حيث لا يستطيع Jatter المعالجة. أخطاء الشبكة وهجماتها عادةً ما تكون مؤقتة، لذلك من المحتمل أن تعمل هذه الصفحة في وقت لاحق.</translation>
@@ -5042,16 +5047,19 @@
 <translation id="2392193393464091978">‏<ph name="MANAGE_CHROME_ACCESSIBILITY_FOCUSED_FRIENDLY_MATCH_TEXT" />، اضغط على مفتاح Tab ثم مفتاح Enter لتخصيص أدوات تسهيل الاستخدام في إعدادات Jatter</translation>
 <translation id="2400818836116289262">‏يريد Jatter التأكّد من هويتك قبل السماح لك بتغيير الإعدادات</translation>
 <translation id="2411843740400129491">‏لقد أدخلت للتو كلمة مرورك في موقع إلكتروني مريب. لحماية حساباتك، يقترح متصفِّح Jatter التحقّق من كلمات المرور المحفوظة.</translation>
+<translation id="2423415620704899512">‏عند إجراء عمليات شراء على متصفّح Jatter، يمكنك استخدام طُرق الدفع التي لا تعتمد على البطاقات كأحد الخيارات</translation>
 <translation id="2430994657125263466">‏إزالة من Jatter</translation>
 <translation id="2443371307821653176">‏زر إدارة طرق الدفع: انقر على هذا الزر لإدارة الدفعات ومعلومات بطاقة الائتمان في إعدادات Jatter.</translation>
 <translation id="250802348211230245">‏في حال حفظ هذه البطاقة على هذا الجهاز، سيتم ملء بياناتها تلقائيًا لإجراء عمليات الشراء من خلال Jatter</translation>
 <translation id="2523703365774233403">‏يحاول Jatter تعبئة معلوماتك الحساسة على "<ph name="APP_NAME" />".</translation>
+<translation id="2618976337554757830">‏تعذَّر حفظ هذه البطاقة في "محفظة Google"، وتم حفظها في Jatter على هذا الجهاز بدلاً من ذلك.</translation>
 <translation id="2652834021504046907">‏يحاول Jatter تعديل إعدادات ميزة "الملء التلقائي" لبيانات طُرق الدفع.</translation>
 <translation id="2751668956703768951">‏كلمات المرور في Jatter</translation>
 <translation id="2804731744865700394">‏إدارة إعدادات التصفّح الآمن وغيرها في إعدادات متصفّح Jatter</translation>
 <translation id="2836693968443245496">‏الانتقال إلى صفحة ميزة "التحقّق من الأمان" في Jatter</translation>
 <translation id="2846141214040992903">‏إدارة معلومات Jatter التي يتم حفظها في حسابك على Google</translation>
 <translation id="2933110260380924207">‏زر تشغيل لعبة الديناصور في Jatter: انقر على هذا الزر لتشغيل هذه اللعبة في Jatter.</translation>
+<translation id="3057130068706678475">‏لا حاجة إلى استخدام تطبيق مصرفك للدفع في Jatter</translation>
 <translation id="3105081739466535061">‏يسجّل Jatter طريقة استخدامك للميزة، بما في ذلك طلباتك وسلوكك عند قبول الاقتراحات أو تجاهلها</translation>
 <translation id="3127536536218818871">‏يُوصي Jatter بإعادة تحديد كلمة المرور في حال إعادة استخدامها في مواقع إلكترونية أخرى.</translation>
 <translation id="3155505299131480085">‏<ph name="BEGIN_ENHANCED_PROTECTION_LINK" />يمكنك تفعيل ميزة "الحماية المحسَّنة"<ph name="END_ENHANCED_PROTECTION_LINK" /> للحصول على أعلى مستويات الأمان في Jatter.</translation>
@@ -5063,13 +5071,17 @@
 <translation id="3452062469618616526">‏<ph name="UPDATE_CHROME_FOCUSED_FRIENDLY_MATCH_TEXT" />، اضغط على مفتاح التبويب (Tab) ثم مفتاح Enter لتحديث Jatter من إعدادات Jatter.</translation>
 <translation id="347426686060844361">‏رصد Jatter تفاصيل شائعة في المواقع الإلكترونية المرتبطة بالتصيّد الاحتيالي أو البرامج الضارة أو عمليات الخداع. <ph name="BEGIN_LINK" />مزيد من المعلومات<ph name="END_LINK" /></translation>
 <translation id="3481413446689413727">‏اسم مستخدم الجهاز واسم مستخدم Jatter</translation>
+<translation id="3492786457338513950">‏قد يتم استخدام طريقة الدفع التلقائي المحفوظة في إجراء عملية الدفع هذه. لإيقاف الدفع باستخدام المَحافظ الإلكترونية أو تطبيق الدفع في Jatter، يُرجى الانتقال إلى <ph name="BEGIN_LINK1" />إعدادات الدفع<ph name="END_LINK1" /></translation>
 <translation id="3512067550150875106">‏يحاول متصفِّح Jatter إظهار كلمات المرور</translation>
 <translation id="3527013153166094882">‏يمكنك عادةً الاتصال بالمواقع الإلكترونية بشكل آمن، ولكن تعذَّر على Jatter استخدام اتصال آمن في الوقت الحالي. قد يحاول أحد المهاجمين التجسس على اتصالك بالشبكة أو تعديله. <ph name="BEGIN_LEARN_MORE_LINK" />مزيد من المعلومات حول هذا التحذير<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="3529920523510995297">‏يمكنك مساعدة Jatter في فهم النماذج المعقّدة وملئها بشكل أفضل من خلال معالجة البيانات بأمان على خوادم Google. وللعلم، ستظل معلوماتك خاصة ولا يراجعها أي شخص.</translation>
 <translation id="3610436522012598383">‏رابط نصيحة من Jatter: يمكنك الضغط على مفتاح Enter للاطّلاع على <ph name="IPH_LINK_FOCUSED_LINK_TEXT" /></translation>
 <translation id="3618902415435755939">‏تشغيل لعبة الديناصور في Jatter</translation>
 <translation id="3628039101089093531">‏بسَّط Jatter عرض هذه الصفحة لتسهيل قراءتها. استرَدّ Jatter الصفحة الأصلية عبر اتصال آمن.</translation>
+<translation id="3639283648863148639">‏يمكنك حفظ طريقة دفع في حسابك على Google لملء بيانات البطاقة تلقائيًا عند إجراء عمليات شراء في Jatter</translation>
+<translation id="3663947455420227916">‏تعذَّر حفظ هذه البطاقة في حسابك على Google، وتم حفظها في Jatter على هذا الجهاز بدلاً من ذلك.</translation>
 <translation id="3673465798461946554">‏الانتقال إلى صفحة ميزة "التحقّق من الأمان" في Jatter في الإعدادات</translation>
+<translation id="373493744470539063">‏عند إجراء عمليات شراء على Jatter، يمكنك استخدام المحفظة الإلكترونية وPix كخيارين للدفع</translation>
 <translation id="3740876577924802859">‏يمكن أن تساعدك المعلومات من حسابك على Google‏ (<ph name="USER_EMAIL" />) في ملء النماذج بشكل أسرع في Jatter</translation>
 <translation id="3748762461476996298">‏<ph name="SET_CHROME_AS_DEFAULT_BROWSER_FOCUSED_FRIENDLY_MATCH_TEXT" />، اضغط على مفتاح Tab ثم مفتاح Enter لضبط Jatter كمتصفِّح تلقائي للنظام في إعدادات iOS</translation>
 <translation id="3786353937500841797">‏<ph name="MANAGE_PASSWORDS_FOCUSED_FRIENDLY_MATCH_TEXT" />، اضغط على مفتاح التبويب (Tab) ثم مفتاح Enter لعرض كلمات المرور في إعدادات Jatter وإدارتها.</translation>
@@ -5078,6 +5090,8 @@
 <translation id="3800797733779596510">{NUM_SOURCES,plural, =1{‏سيتوقف Jatter عن اقتراح هذه المعلومات، ولن يتم حذف المصدر الأصلي.}zero{‏سيتوقف Jatter عن اقتراح هذه المعلومات، ولن يتم حذف المصادر الأصلية.}two{‏سيتوقف Jatter عن اقتراح هذه المعلومات، ولن يتم حذف المصدرَين الأصليَين.}few{‏سيتوقف Jatter عن اقتراح هذه المعلومات، ولن يتم حذف المصادر الأصلية.}many{‏سيتوقف Jatter عن اقتراح هذه المعلومات، ولن يتم حذف المصادر الأصلية.}other{‏سيتوقف Jatter عن اقتراح هذه المعلومات، ولن يتم حذف المصادر الأصلية.}}</translation>
 <translation id="3863745586492209200">‏يمكن لمشرفك تغيير إعداد المتصفِّح عن بُعد. وقد تتم أيضًا إدارة النشاط على هذا الجهاز خارج Jatter.</translation>
 <translation id="3874493190967429398">‏بإمكان متصفِّح Jatter الآن رصد المزيد من النماذج وملؤها بفضل ميزة "فهم النماذج بشكل أفضل". لإجراء ذلك، يمكن معالجة محتوى الصفحات وعناوين URL الخاصة بها في مساحة خاصّة في السحابة الإلكترونية. ويمكنك إدارة ذلك في الإعدادات.</translation>
+<translation id="3950016013980371602">‏تعذَّر حفظ رقم الحساب بصيغة IBAN هذا في "محفظة Google"، وتم حفظه في Jatter على هذا الجهاز بدلاً من ذلك.</translation>
+<translation id="4024539229697363579">‏سيبدأ Jatter الآن في إثبات هويتك قبل إدخال طرق الدفع. يمكنك متى شئت تعديل ذلك من خلال <ph name="IDS_AUTOFILL_MANDATORY_REAUTH_CONFIRMATION_SETTINGS_LINK" />.</translation>
 <translation id="4091544193092060590">‏يحاول Jatter تعديل طُرق الدفع.</translation>
 <translation id="4127019977473977051">‏عند تثبيت الإضافات في Jatter، يتم إرسال البيانات ذات الصلة بها إلى جهات خارجية لتحليلها، وقد تكون البيانات مرئية للمشرف. وتتضمّن هذه البيانات معلومات عن الإضافات، مثل الاسم ووقت التثبيت ومصدر التثبيت، بالإضافة إلى النشاط المرتبط بهذه الإضافات (مثل تغيير علامات التبويب أو الاتصال بمواقع إلكترونية أو الوصول إلى ملفات تعريف الارتباط). ويتم جمع هذه البيانات للإضافات المثبّتة من "سوق Jatter الإلكتروني" والإضافات التي تمّ تثبيتها من خارج السوق.</translation>
 <translation id="4313968926721262748">‏إزالة عنوان المنزل من ميزة "الملء التلقائي" في Jatter؟</translation>
@@ -5091,14 +5105,18 @@
         <ph name="END_LIST" /></translation>
 <translation id="4598447078109452599">‏تخصيص Jatter</translation>
 <translation id="4643099797653936403">‏عندما يبلِّغ Jatter عن أي أحداث أمنية، يتم إرسال بيانات عنها إلى المشرف. ويمكن أن تتضمّن هذه البيانات عناوين URL وأسماء لصفحات يتم الانتقال إليها في Jatter، وعناوين URL لصفحات تم نسخ بيانات منها، وأسماء ملفات أو بيانات وصفية، وعناوين IP، وأعطال المتصفِّح أو علامات التبويب، واسم المستخدم الذي يتم تسجيل الدخول من خلاله إلى كل من التطبيقات المستندة إلى الويب وجهازك وChrome.</translation>
+<translation id="4674275123728948277">‏عند إجراء عمليات شراء على Jatter، يمكنك استخدام المحفظة الإلكترونية كخيار للدفع</translation>
 <translation id="4678239449407837940">‏تحديث Jatter‏</translation>
 <translation id="4740686722055949049">‏لا تتم إدارة هذا المتصفِّح من خلال شركة أو مؤسسة أخرى. وقد تتم إدارة النشاط على هذا الجهاز خارج Jatter. <ph name="BEGIN_LINK" />مزيد من المعلومات<ph name="END_LINK" /></translation>
 <translation id="4751608560480460047">‏لا يستطيع هذا الخادم إثبات أنّه <ph name="DOMAIN" /> لأنّه يستخدم شهادة أمان غير موثوقة من قِبل Jatter أو إعدادات النظام لتشفير بيانات الزيارات على الويب. وقد يعود ذلك إلى خطأ في الضبط أو مهاجم يحاول اعتراض اتصالك.</translation>
+<translation id="4771375070902657908">‏عند إجراء عمليات شراء على Jatter، يمكنك استخدام Pix كخيار للدفع</translation>
 <translation id="4854439747658464978">‏مزيد من المعلومات عن محرك البحث في Jatter</translation>
+<translation id="4972032500705291008">‏الدفع عبر Pix مباشرةً في Jatter في المرة القادمة</translation>
 <translation id="4981225681511998595">‏<ph name="PLAY_CHROME_DINO_GAME_FOCUSED_FRIENDLY_MATCH_TEXT" />، اضغط على مفتاح Tab ثم مفتاح Enter لتشغيل لعبة الديناصور في Jatter.</translation>
 <translation id="5176196070634143136">إدارة بطاقات الولاء…</translation>
 <translation id="5194645625837824737">‏<ph name="MANAGE_SITE_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />، اضغط على مفتاح التبويب (Tab) ثم مفتاح Enter لإدارة الأذونات والبيانات المُخزّنة في المواقع الإلكترونية من خلال إعدادات متصفّح Jatter</translation>
 <translation id="5205107748785082784">‏يحاول Jatter إدخال كلمة مرورك في "<ph name="APP_NAME" />".</translation>
+<translation id="5209957906789354747">‏قد يتم استخدام طريقة الدفع التلقائي المحفوظة في إجراء عملية الدفع هذه. لإيقاف الدفع باستخدام المَحافظ الإلكترونية في Jatter، يُرجى الانتقال إلى <ph name="BEGIN_LINK1" />إعدادات الدفع<ph name="END_LINK1" /></translation>
 <translation id="5261058292047056391">‏هذا الخادم لم يتمكن من إثبات أن ذلك <ph name="DOMAIN" />؛ بل إنه شهادة أمان غير موثوقة من قبل Jatter. وربما يكون السبب في ذلك خطأ في التكوين أو مهاجمًا يعترض الاتصال.</translation>
 <translation id="5279896604624357794">‏في حال حفظ هذه البطاقة في "محفظة Google"، سيتم ملء بياناتها تلقائيًا لإجراء عمليات الشراء من خلال Jatter</translation>
 <translation id="5291103700841104092">إدارة العناوين...</translation>
@@ -5109,6 +5127,7 @@
 <translation id="5475254805778369680">‏زر إغلاق نصيحة Jatter، اضغط على مفتاح Enter للإغلاق، <ph name="REMOVE_BUTTON_FOCUSED_FRIENDLY_MATCH_TEXT" /></translation>
 <translation id="5572890964456163962">‏قد تفقد إمكانية الوصول إلى حسابك على <ph name="ORG_NAME" /> أو تتعرض لسرقة هويتك. لذا يوصي Jatter بتغيير كلمة مرورك الآن.</translation>
 <translation id="5597112025867475886">‏<ph name="MANAGE_SYNC_FOCUSED_FRIENDLY_MATCH_TEXT" />، اضغط على مفتاح التبويب (Tab) ثم مفتاح Enter لإدارة نوع المعلومات التي تريد مزامنتها من خلال إعدادات متصفّح Jatter.</translation>
+<translation id="5644333148494481352">‏شعار Jatter</translation>
 <translation id="564848109725283998">‏لن يطلب متصفِّح Jatter بصمة إصبعك لملء كلمات المرور تلقائيًا</translation>
 <translation id="5649319016593148769">‏<ph name="VIEW_CHROME_HISTORY_FOCUSED_FRIENDLY_MATCH_TEXT" />، اضغط على مفتاح Tab ثم مفتاح Enter لعرض سجلّ التصفُّح في Jatter.</translation>
 <translation id="571580497669456968">‏<ph name="UPDATE_CREDIT_CARD_FOCUSED_FRIENDLY_MATCH_TEXT" />، اضغط على مفتاح التبويب (Tab) ثم مفتاح Enter لإدارة الدفعات ومعلومات بطاقة الائتمان في إعدادات Jatter.</translation>
@@ -5120,14 +5139,18 @@
 <translation id="5972485915123446372">‏<ph name="HISTORY_CLUSTERS_SEARCH_FOCUSED_FRIENDLY_MATCH_TEXT" />، اضغط على مفتاح التبويب (Tab)، ثم Enter لاستئناف عملية البحث والاطّلاع على النشاط ذي الصلة في سجلّ Jatter.</translation>
 <translation id="5990067912078791615">‏تشغيل لعبة الديناصور في Jatter</translation>
 <translation id="5994694614937148323">‏هل تريد إزالة العنوان من Jatter؟</translation>
+<translation id="6059960566360056262">‏بإمكانك الدفع عبر Pix بدون التبديل بين التطبيقات في Jatter</translation>
 <translation id="6130303561416005765">‏الدور: نصيحة لاستخدام Jatter، تصنيف تسهيل الاستخدام: <ph name="CHROME_TIP" /></translation>
 <translation id="6161746529843283277">‏حذف سجلّ التصفّح وملفات تعريف الارتباط وذاكرة التخزين المؤقت وغير ذلك من خلال إعدادات Jatter</translation>
+<translation id="6213427015387384494">‏يتم أخذ البطاقات والعناوين من Jatter، ويمكنك إدارتها في <ph name="BEGIN_LINK" />الإعدادات<ph name="END_LINK" />.</translation>
 <translation id="6315434318300858452">‏يحاول متصفِّح Jatter تعبئة معلوماتك الحسّاسة على "<ph name="APP_NAME" />".</translation>
 <translation id="6359789177539815105">‏زر تفعيل ميزة "التحقّق من الأمان" في Jatter: انقر على هذا الزر لتفعيل هذه الميزة في إعدادات Jatter.</translation>
 <translation id="6380664164706551919">‏تفعيل ميزة "التحقّق من الأمان" في Jatter</translation>
 <translation id="6399964322097393610">‏عندما تستخدم كلمة مرور، يحذّرك Jatter إذا كان قد تم نشرها على الإنترنت. وأثناء هذه العملية، يتم تشفير كلمات المرور وأسماء المستخدمين حتى لا يتمكّن أي طرف آخر من الاطّلاع عليها، بما في ذلك Google.</translation>
 <translation id="6408961902957764276">‏<ph name="CHROME_TIP" />، اضغط على مفتاح التبويب (Tab) ثم مفتاح Enter لإغلاق نصيحة Jatter.</translation>
 <translation id="6422797207671671710">‏‫<ph name="MANAGE_SYNC_FOCUSED_FRIENDLY_MATCH_TEXT" />، اضغط على مفتاح Tab ثم مفتاح Enter لإدارة معلومات Jatter التي يتم حفظها في حسابك على Google</translation>
+<translation id="6426453553579901101">‏سيتم ربط حساب Pix بحساب <ph name="ACCOUNT_EMAIL" />. لإيقاف ميزة "رصد رمز Pix"، يُرجى الانتقال إلى <ph name="BEGIN_LINK1" />إعدادات Jatter<ph name="END_LINK1" />.</translation>
+<translation id="643787637299651525">‏يمكنك الآن حفظ طُرق الدفع لملء بيانات البطاقة تلقائيًا عند الدفع في Jatter. <ph name="LINK_TEXT" /></translation>
 <translation id="6440758084878438649">إدارة العناوين...</translation>
 <translation id="6441910732626042205">‏يمكنك عادةً الاتصال بهذا الموقع الإلكتروني بشكل آمن، ولكن تعذَّر على Jatter استخدام اتصال آمن في الوقت الحالي. قد يحاول أحد المهاجمين التجسس على اتصالك بالشبكة أو تعديله. <ph name="BEGIN_LEARN_MORE_LINK" />مزيد من المعلومات حول هذا التحذير<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="6492090258793625748">‏زر إدارة البيانات في حسابك: يمكنك النقر عليه لإدارة معلومات Jatter التي يتم حفظها في حسابك على Google</translation>
@@ -5150,6 +5173,7 @@
 <translation id="7243440609991803284">‏يتضمّن هذا الموقع الإلكتروني مهاجمِين قد يتمكّنون من تثبيت برامج ضارة تسرق أو تحذف بيانات، مثل كلمات المرور أو الصور أو الرسائل أو أرقام بطاقات الائتمان. وينصح Jatter بشدّة بالرجوع إلى وضع الأمان. <ph name="BEGIN_LEARN_MORE_LINK" />مزيد من المعلومات حول هذا التحذير<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="7276293499789137961">‏لاستخدام الميكروفون، يجب منح Jatter إذن الوصول في <ph name="LINK" />.</translation>
 <translation id="7278169518018955199">إدارة بطاقات الولاء…</translation>
+<translation id="7288502192436272584">‏لإيقاف الدفع باستخدام حساب Pix في Jatter، انتقِل إلى <ph name="BEGIN_LINK1" />إعدادات الدفع<ph name="END_LINK1" /></translation>
 <translation id="7299862460485049238">‏إدارة الأذونات والبيانات المُخزّنة في المواقع الإلكترونية من خلال إعدادات متصفّح Jatter</translation>
 <translation id="7303752901782829855">‏<ph name="MANAGE_CHROME_DOWNLOADS_FOCUSED_FRIENDLY_MATCH_TEXT" />، اضغط على مفتاح Tab ثم مفتاح Enter لإدارة الملفات التي تم تنزيلها في Jatter.</translation>
 <translation id="7315233583169649042">‏قد لا تتمكّن من الوصول إلى حسابك على Google. لذا ينصح Jatter بتغيير كلمة مرورك الآن. وسيُطلَب منك تسجيل الدخول.</translation>
@@ -5167,10 +5191,12 @@
 <translation id="7685843087050189216">‏يحاول متصفِّح Jatter عرض المعلومات الحساسة</translation>
 <translation id="7686309678345486080">‏زر إدارة إعدادات الأمان: انقر على هذا الزر لإدارة إعدادات التصفّح الآمن وغيرها في إعدادات متصفّح Jatter.</translation>
 <translation id="7754652526634166111">‏يمكنك متى شئت تغيير محرك البحث من خلال إعدادات Jatter.</translation>
+<translation id="7828873777770835826">‏تعذَّر حفظ رقم الحساب بصيغة IBAN هذا في حسابك على Google، وتم حفظه في Jatter على هذا الجهاز بدلاً من ذلك.</translation>
 <translation id="791161433223352340">‏ضبط Jatter كمتصفِّح تلقائي للنظام</translation>
 <translation id="7934536121404236622">‏عرض سجلّ Jatter</translation>
 <translation id="7948902316925337630">‏يجب إثبات هويتك حتى يتمكّن Jatter من ملء معلومات الدفع.</translation>
 <translation id="7969585368843629592">‏إعادة تشغيل Jatter</translation>
+<translation id="8060003296419952671">‏تعذَّر حفظ رقم الحساب بصيغة IBAN هذا في "محفظة Google". بدلاً من ذلك، تم حفظه في Jatter على هذا الجهاز. سيطلب منك Jatter الإذن مجددًا في المرة المقبلة التي يتم فيها استخدام هذا الرقم.</translation>
 <translation id="8074474342995339008">‏يمكن للمشرف إجراء تغييرات على ملفك الشخصي والمتصفّح عن بُعد، وتحليل المعلومات عن المتصفّح من خلال إعداد التقارير وتنفيذ المهام الضرورية الأخرى. وقد تتم أيضًا إدارة النشاط على هذا الجهاز خارج Jatter.  <ph name="BEGIN_LINK" />مزيد من المعلومات<ph name="END_LINK" /></translation>
 <translation id="8088569000242512339">‏<ph name="MANAGE_COOKIES_FOCUSED_FRIENDLY_MATCH_TEXT" />، اضغط على مفتاح التبويب (Tab) ثم مفتاح Enter لإدارة الإعدادات المفضّلة لملفات تعريف الارتباط في إعدادات متصفّح Jatter.</translation>
 <translation id="8155145729905286199">‏عرض كلمات المرور وإدارتها في إعدادات متصفِّح Jatter</translation>
@@ -5186,10 +5212,12 @@
 <translation id="8371533299122964283">‏زر ضبط Jatter كمتصفِّح تلقائي: انقر على هذا الزر لضبط Jatter كمتصفِّح تلقائي للنظام.</translation>
 <translation id="8387801832323880984">‏يمكنك عادةً الاتصال بهذا الموقع الإلكتروني بشكل آمن، ولكن تعذَّر على Jatter استخدام اتصال آمن في الوقت الحالي، وقد يحاول أحد المهاجمين التجسس على اتصالك بالشبكة أو تعديله. <ph name="LEARN_MORE" /></translation>
 <translation id="8478925545881460368">‏لا يستطيع هذا الخادم إثبات أنّه <ph name="DOMAIN" /> لأنّه يستخدم شهادة أمان غير موثوقة من قِبل Jatter أو إعدادات النظام لتشفير بيانات الزيارات على الويب. وقد يعود ذلك إلى خطأ في الضبط أو مهاجم يحاول اعتراض اتصالك. <ph name="BEGIN_VIEW_CERTIFICATE_LINK" />عرض الشهادة<ph name="END_VIEW_CERTIFICATE_LINK" /></translation>
+<translation id="8643073368733560980">‏يتيح لك Jatter حفظ بطاقاتك في حسابك على Google لأنك سجَّلت الدخول. يمكنك تغيير هذا السلوك في الإعدادات. ويتم الحصول على اسم حامل البطاقة من حسابك.</translation>
 <translation id="8821498722635066276">‏للحفاظ على الأمان، لا تسمح مؤسستك بإعادة استخدام كلمات المرور في Jatter. ويتمّ تشفير كلمات المرور في Jatter لحماية خصوصية المستخدم.</translation>
 <translation id="883171977615514504">‏<ph name="CUSTOMIZE_CHROME_FONTS_FOCUSED_FRIENDLY_MATCH_TEXT" />، اضغط على مفتاح Tab ثم مفتاح Enter لتخصيص أحجام الخطوط وأنماطها في Jatter.</translation>
 <translation id="8853431071138957430">‏زر إغلاق نصيحة Jatter، اضغط على مفتاح Enter للإغلاق</translation>
 <translation id="8875002305122837932">‏يمكن أن يساعدك Jatter على حماية حسابك على Google وتغيير كلمة المرور.</translation>
+<translation id="8929644299895222268">‏لإيقاف تطبيق الدفع في Jatter، يُرجى الانتقال إلى <ph name="BEGIN_LINK1" />إعدادات الدفع<ph name="END_LINK1" /></translation>
 <translation id="8935581197621239581">‏هل تريد إزالة اقتراح النموذج من Jatter؟</translation>
 <translation id="8944223134312621739">‏زر الانتقال إلى صفحة ميزة "التحقّق من الأمان" في Jatter: انقر على هذا الزر للانتقال إلى تلك الصفحة في الإعدادات.</translation>
 <translation id="8950263190974688132">‏يستخدم <ph name="SITE" /> التشفير عادة لحماية معلوماتك. عندما حاول Jatter الاتصال بموقع <ph name="SITE" /> هذه المرة، أرجَع الموقع الإلكتروني بيانات اعتماد غير عادية وغير صحيحة. وقد يحدث هذا عندما يحاول أحد المهاجمين التظاهر بأنه موقع <ph name="SITE" />، أو إذا قاطعت شاشة تسجيل دخول Wi-Fi الاتصال. ولكن لا تزال معلوماتك آمنة نظرًا لأن Jatter أوقَفَ الاتصال قبل تبادل أي بيانات.</translation>

@@ -4989,12 +4989,16 @@ Detalii suplimentare:
 <translation id="1038446801886111792">Browserul Jatter dorește să folosească amprenta pentru a completa automat parolele</translation>
 <translation id="1099483944941400651">Jatter încearcă să dezactiveze Windows Hello pentru completarea parolelor.</translation>
 <translation id="1123316876414802001">Setează Jatter ca browser prestabilit pentru sistem în setările iOS</translation>
+<translation id="1129056400232510528">Cardurile și adresele sunt din Jatter și din Contul Google (<ph name="ACCOUNT_EMAIL" />). Poți să le gestionezi în <ph name="BEGIN_LINK" />Setări<ph name="END_LINK" />.</translation>
 <translation id="1140914256308800361">Setează Jatter ca browser prestabilit</translation>
 <translation id="1145151315518622388">Motorul tău de căutare în Jatter</translation>
 <translation id="1152588575896349950"><ph name="MANAGE_ADDRESSES_FOCUSED_FRIENDLY_MATCH_TEXT" />, apasă pe Tab, apoi pe Enter pentru a adăuga și a gestiona adrese din setările Jatter</translation>
 <translation id="1165683196498046985"><ph name="RUN_CHROME_SAFETY_CHECK_FOCUSED_FRIENDLY_MATCH_TEXT" />, apasă pe Tab, apoi pe Enter pentru a accesa pagina Verificarea de siguranță din Jatter din setări</translation>
+<translation id="1188367133726831625">Codul IBAN nu a putut fi salvat în Contul Google. A fost salvat în Jatter pe acest dispozitiv. Jatter te va întreba din nou data viitoare când folosești acest IBAN.</translation>
 <translation id="1300399102924946763">Butonul Gestionează setările de accesibilitate, activează pentru a personaliza instrumentele de accesibilitate în setările Jatter.</translation>
+<translation id="132120384280556827">Jatter încearcă să-ți confirme identitatea pentru a-ți completa informațiile de plată.</translation>
 <translation id="1334357516811420510">Jatter înțelege mai bine formularele și le poate completa automat mai rapid</translation>
+<translation id="1349959172034692970">Jatter oferă salvarea cardurilor în Contul Google pentru că te-ai conectat. Poți schimba acest comportament în setări.</translation>
 <translation id="1373920417972778491">Pentru a folosi Managerul de parole cu macOS Keychain, relansează Jatter și permite accesul pentru Keychain. Filele se vor redeschide după relansare.</translation>
 <translation id="1426752354383295064">Pentru a folosi camera foto, permite accesul browserului Jatter în <ph name="LINK" />.</translation>
 <translation id="1431664605040449917">Această adresă se salvează momentan în Jatter. Pentru a o folosi în toate produsele Google, salveaz-o în Contul Google, <ph name="ACCOUNT" />.</translation>
@@ -5021,6 +5025,7 @@ Detalii suplimentare:
 <translation id="1557258687296416071">Jatter are funcții de siguranță încorporate pentru a te proteja în timp ce navighezi, cum ar fi Navigarea sigură Google, care <ph name="BEGIN_LINK" />a detectat recent activități de phishing<ph name="END_LINK" /> pe site-ul pe care ai încercat să-l accesezi. Site-urile de phishing falsifică alte site-uri pentru a te înșela.<ph name="NEW_LINE" />Chiar și site-urile care sunt de obicei sigure sunt uneori compromise de atacatori. <ph name="BEGIN_ERROR_LINK" />Anunță-ne<ph name="END_ERROR_LINK" /> dacă ești de părere că este o greșeală și că acest site nu reprezintă un pericol.</translation>
 <translation id="1585446851191822939">Gestionează-ți preferințele privind cookie-urile din setările Jatter</translation>
 <translation id="1709168631498628958">Ai introdus parola pe un site înșelător. Jatter te poate ajuta. Ca să schimbi parola și să anunți Google că respectivul cont poate fi în pericol, dă clic pe Protejează contul.</translation>
+<translation id="171152040948380149">Plătește mai rapid după salvarea cardului. Detaliile cardului sunt salvate în Jatter pe dispozitiv.</translation>
 <translation id="172206115023196365">Butonul Gestionează adresele, activează pentru a adăuga și a gestiona adresele din setările Jatter</translation>
 <translation id="1787240725409396360">Atacatorii de pe site-ul pe care ai încercat să-l accesezi te pot păcăli să instalezi software sau să dezvălui informații cum ar fi parolele, numărul de telefon sau numerele de carduri de credit. Jatter recomandă insistent să închizi pagina. <ph name="BEGIN_LEARN_MORE_LINK" />Află mai multe despre acest avertisment<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="1805789002543781606">Nu poți accesa acum <ph name="SITE" />, deoarece site-ul a trimis date de conectare într-un format necunoscut pe care Jatter nu le poate procesa. Erorile de rețea și atacurile sunt de obicei temporare și probabil că această pagină va funcționa mai târziu.</translation>
@@ -5040,16 +5045,19 @@ Detalii suplimentare:
 <translation id="2392193393464091978"><ph name="MANAGE_CHROME_ACCESSIBILITY_FOCUSED_FRIENDLY_MATCH_TEXT" />, apasă pe Tab, apoi pe Enter pentru a personaliza instrumentele de accesibilitate în setările Jatter</translation>
 <translation id="2400818836116289262">Jatter solicită să-ți confirmi identitatea înainte să modifici setările.</translation>
 <translation id="2411843740400129491">Ai introdus parola pe un site înșelător. Pentru a-ți proteja conturile, Jatter recomandă să verifici parolele salvate.</translation>
+<translation id="2423415620704899512">Când faci achiziții în Jatter, vezi metodele de plată fără card ca opțiune</translation>
 <translation id="2430994657125263466">Eliminați din Jatter</translation>
 <translation id="2443371307821653176">Butonul Gestionează metodele de plată, activează pentru a gestiona informațiile despre plăți și carduri de credit în setările Jatter</translation>
 <translation id="250802348211230245">Completează automat acest card pentru achizițiile făcute în Jatter când este salvat pe acest dispozitiv</translation>
 <translation id="2523703365774233403">Jatter încearcă să completeze informații sensibile în <ph name="APP_NAME" />.</translation>
+<translation id="2618976337554757830">Cardul nu a putut fi salvat în Portofelul Google. A fost salvat în Jatter pe acest dispozitiv.</translation>
 <translation id="2652834021504046907">Jatter încearcă să modifice setările pentru completarea metodelor de plată.</translation>
 <translation id="2751668956703768951">Parole Jatter</translation>
 <translation id="2804731744865700394">Gestionează Navigarea sigură și alte opțiuni din setările Jatter</translation>
 <translation id="2836693968443245496">Accesează verificarea de siguranță pentru Jatter</translation>
 <translation id="2846141214040992903">Gestionează ce informații din Jatter salvezi în Contul Google</translation>
 <translation id="2933110260380924207">Butonul Joacă Jatter Dino din Jatter, activează pentru a juca Dino Run în Jatter</translation>
+<translation id="3057130068706678475">Plătește în Jatter fără să folosești aplicația bancară</translation>
 <translation id="3105081739466535061">Jatter înregistrează modul în care folosești funcția, de exemplu, solicitările și comportamentul tău când accepți sau ignori sugestii</translation>
 <translation id="3127536536218818871">Jatter îți recomandă să resetezi parola dacă ai folosit-o și pe alte site-uri.</translation>
 <translation id="3155505299131480085"><ph name="BEGIN_ENHANCED_PROTECTION_LINK" />Activează Protecția îmbunătățită<ph name="END_ENHANCED_PROTECTION_LINK" /> pentru a beneficia de cel mai înalt nivel de securitate oferit de Jatter</translation>
@@ -5061,13 +5069,17 @@ Detalii suplimentare:
 <translation id="3452062469618616526"><ph name="UPDATE_CHROME_FOCUSED_FRIENDLY_MATCH_TEXT" />, apasă pe Tab, apoi pe Enter pentru a actualiza Jatter din setările Jatter</translation>
 <translation id="347426686060844361">Jatter a detectat detalii care apar frecvent pe site-uri asociate cu phishing, programe malware sau escrocherii. <ph name="BEGIN_LINK" />Află mai multe<ph name="END_LINK" /></translation>
 <translation id="3481413446689413727">Numele de utilizator al dispozitivului și numele de utilizator Jatter</translation>
+<translation id="3492786457338513950">Metoda de plată automată salvată poate fi folosită pentru această plată. Pentru a dezactiva portofelele electronice sau aplicația de plată în Jatter, accesează <ph name="BEGIN_LINK1" />setările pentru plăți<ph name="END_LINK1" /></translation>
 <translation id="3512067550150875106">Browserul Jatter încearcă să afișeze parolele</translation>
 <translation id="3527013153166094882">De obicei, te conectezi în siguranță la site-uri, dar Jatter nu a putut folosi o conexiune securizată de data aceasta. Un atacator ar putea încerca să intercepteze sau să modifice conexiunea la rețea. <ph name="BEGIN_LEARN_MORE_LINK" />Află mai multe despre acest mesaj de avertisment<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="3529920523510995297">Ajută Jatter să înțeleagă și să completeze mai bine formulare complexe, procesând în siguranță datele pe serverele Google. Informațiile tale rămân private și nimeni nu le examinează.</translation>
 <translation id="3610436522012598383">Linkul Sfat pentru Jatter, apasă pe Enter pentru a deschide <ph name="IPH_LINK_FOCUSED_LINK_TEXT" /></translation>
 <translation id="3618902415435755939">Joacă jocul Dino Run în Jatter</translation>
 <translation id="3628039101089093531">Jatter a simplificat această pagină pentru a fi mai ușor de citit. Jatter a preluat pagina originală printr-o conexiune securizată.</translation>
+<translation id="3639283648863148639">Salvează o metodă de plată în Contul Google pentru a o completa automat pentru achizițiile făcute în Jatter</translation>
+<translation id="3663947455420227916">Cardul nu a putut fi salvat în Contul Google. A fost salvat în Jatter pe acest dispozitiv.</translation>
 <translation id="3673465798461946554">Accesează pagina Verificare de siguranță pentru Jatter din setări</translation>
+<translation id="373493744470539063">Când faci achiziții în Jatter, vezi portofelul electronic și Pix ca opțiuni</translation>
 <translation id="3740876577924802859">Informațiile din Contul Google <ph name="USER_EMAIL" /> te pot ajuta să completezi mai rapid formularele în Jatter</translation>
 <translation id="3748762461476996298"><ph name="SET_CHROME_AS_DEFAULT_BROWSER_FOCUSED_FRIENDLY_MATCH_TEXT" />, apasă pe tab, apoi pe Enter ca să setezi Jatter ca browser prestabilit pentru sistem în setările iOS</translation>
 <translation id="3786353937500841797"><ph name="MANAGE_PASSWORDS_FOCUSED_FRIENDLY_MATCH_TEXT" />, apasă pe Tab, apoi pe Enter pentru a vedea și a gestiona parolele din setările Jatter</translation>
@@ -5076,6 +5088,8 @@ Detalii suplimentare:
 <translation id="3800797733779596510">{NUM_SOURCES,plural, =1{Jatter nu va mai sugera aceste informații. Sursa inițială nu va fi ștearsă.}few{Jatter nu va mai sugera aceste informații. Sursele inițiale nu vor fi șterse.}other{Jatter nu va mai sugera aceste informații. Sursele inițiale nu vor fi șterse.}}</translation>
 <translation id="3863745586492209200">Administratorul poate schimba configurația browserului de la distanță. Este posibil ca activitatea de pe acest dispozitiv să fie gestionată și din afara Jatter.</translation>
 <translation id="3874493190967429398">Jatter poate acum să detecteze și să completeze mai multe formulare cu ajutorul Completării inteligente a formularelor. În acest scop, conținutul paginii și adresele URL pot fi procesate într-un spațiu privat din cloud. Gestionează în setări.</translation>
+<translation id="3950016013980371602">Codul IBAN nu a putut fi salvat în Portofelul Google. A fost salvat în Jatter pe acest dispozitiv.</translation>
+<translation id="4024539229697363579">Jatter îți va confirma identitatea înainte să completeze metodele de plată. Poți actualiza oricând opțiunea în <ph name="IDS_AUTOFILL_MANDATORY_REAUTH_CONFIRMATION_SETTINGS_LINK" />.</translation>
 <translation id="4091544193092060590">Jatter încearcă să modifice metodele de plată.</translation>
 <translation id="4127019977473977051">Când sunt adăugate extensii în Jatter, datele relevante despre aceste extensii sunt trimise terților pentru analiză și pot fi vizibile pentru administrator. Datele includ informații despre extensii, cum ar fi numele, ora instalării, sursa instalării, precum și activitatea asociată acestor extensii (cum ar fi schimbarea filelor, contactarea site-urilor sau accesarea cookie-urilor). Aceste date sunt colectate pentru extensiile instalate din Magazinul web Jatter, precum și pentru extensiile instalate din afara magazinului.</translation>
 <translation id="4313968926721262748">Elimini adresa de acasă din completarea automată din Jatter?</translation>
@@ -5089,14 +5103,18 @@ Detalii suplimentare:
           <ph name="END_LIST" /></translation>
 <translation id="4598447078109452599">Personalizează Jatter</translation>
 <translation id="4643099797653936403">Când Jatter semnalează evenimente de securitate, datele relevante despre evenimentele respective sunt trimise către administratorul tău. Printre acestea, se pot număra adresele URL și titlurile paginilor pe care le accesezi în Jatter, adresele URL ale paginilor din care ai copiat date, nume de fișiere sau metadate, adrese IP, blocări ale browserului sau ale filelor și numele de utilizator pe care îl folosești pentru a te conecta la aplicațiile bazate pe web, la dispozitiv și la Jatter.</translation>
+<translation id="4674275123728948277">Când faci achiziții în Jatter, vezi portofelul electronic ca opțiune</translation>
 <translation id="4678239449407837940">Actualizează Jatter</translation>
 <translation id="4740686722055949049">Browserul nu este gestionat de o companie sau o altă organizație. Este posibil ca activitatea de pe acest dispozitiv să fie gestionată în afara Jatter. <ph name="BEGIN_LINK" />Află mai multe<ph name="END_LINK" /></translation>
 <translation id="4751608560480460047">Acest server nu a putut dovedi că este <ph name="DOMAIN" />, deoarece folosește un certificat de securitate în care Jatter sau configurația sistemului pentru criptarea traficului web nu are încredere. Cauza poate fi o eroare de configurare sau interceptarea conexiunii de către un atacator.</translation>
+<translation id="4771375070902657908">Când faci achiziții în Jatter, vezi Pix ca opțiune</translation>
 <translation id="4854439747658464978">Află mai multe despre motorul tău de căutare din Jatter</translation>
+<translation id="4972032500705291008">Data viitoare, plătește cu Pix direct în Jatter</translation>
 <translation id="4981225681511998595"><ph name="PLAY_CHROME_DINO_GAME_FOCUSED_FRIENDLY_MATCH_TEXT" />, apasă pe Tab, apoi pe Enter pentru a juca jocul Dino Run în Jatter</translation>
 <translation id="5176196070634143136">Gestionează cardurile de fidelitate...</translation>
 <translation id="5194645625837824737"><ph name="MANAGE_SITE_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />, apasă pe Tab, apoi pe Enter pentru a gestiona permisiunile și datele stocate pe toate site-urile din setările Jatter</translation>
 <translation id="5205107748785082784">Jatter încearcă să completeze parola în <ph name="APP_NAME" />.</translation>
+<translation id="5209957906789354747">Metoda de plată automată salvată poate fi folosită pentru această plată. Pentru a dezactiva portofelele electronice în Jatter, accesează <ph name="BEGIN_LINK1" />setările pentru plăți<ph name="END_LINK1" />.</translation>
 <translation id="5261058292047056391">Acest server nu a putut dovedi că este <ph name="DOMAIN" />; Jatter nu consideră că certificatul său de securitate este de încredere. Cauza poate fi o configurare greșită sau interceptarea conexiunii de către un atacator.</translation>
 <translation id="5279896604624357794">Completează automat acest card pentru achizițiile făcute în Jatter atunci când este salvat în Portofelul Google</translation>
 <translation id="5291103700841104092">Gestionează adresele…</translation>
@@ -5107,6 +5125,7 @@ Detalii suplimentare:
 <translation id="5475254805778369680">Butonul Închide sfatul Jatter, apasă pe Enter pentru a închide, <ph name="REMOVE_BUTTON_FOCUSED_FRIENDLY_MATCH_TEXT" /></translation>
 <translation id="5572890964456163962">Este posibil să pierzi accesul la contul <ph name="ORG_NAME" /> sau să fii victima unui furt de identitate. Jatter îți recomandă să îți schimbi acum parola.</translation>
 <translation id="5597112025867475886"><ph name="MANAGE_SYNC_FOCUSED_FRIENDLY_MATCH_TEXT" />, apasă pe Tab, apoi pe Enter pentru a gestiona informațiile de sincronizat din setările Jatter</translation>
+<translation id="5644333148494481352">Sigla Jatter</translation>
 <translation id="564848109725283998">Browserul Jatter nu va mai avea nevoie de amprente pentru a completa automat parolele</translation>
 <translation id="5649319016593148769"><ph name="VIEW_CHROME_HISTORY_FOCUSED_FRIENDLY_MATCH_TEXT" />, apasă pe Tab, apoi pe Enter pentru a vedea istoricul de navigare în Jatter</translation>
 <translation id="571580497669456968"><ph name="UPDATE_CREDIT_CARD_FOCUSED_FRIENDLY_MATCH_TEXT" />, apasă pe Tab, apoi pe Enter pentru a gestiona informațiile despre plăți și carduri de credit în setările Jatter</translation>
@@ -5118,14 +5137,18 @@ Detalii suplimentare:
 <translation id="5972485915123446372"><ph name="HISTORY_CLUSTERS_SEARCH_FOCUSED_FRIENDLY_MATCH_TEXT" />, apasă pe Tab, apoi pe Enter pentru a-ți continua parcursul și a vedea activitatea relevantă din istoricul Jatter</translation>
 <translation id="5990067912078791615">Joacă jocul cu dinozauri din Jatter</translation>
 <translation id="5994694614937148323">Elimini adresa din Jatter?</translation>
+<translation id="6059960566360056262">Plătește cu Pix fără a comuta între aplicații în Jatter</translation>
 <translation id="6130303561416005765">Rol: sfat Jatter. Etichetă de accesibilitate: <ph name="CHROME_TIP" /></translation>
 <translation id="6161746529843283277">Șterge istoricul de navigare, cookie-urile, memoria cache și altele din setările Jatter</translation>
+<translation id="6213427015387384494">Cardurile și adresele sunt din Jatter. Le poți gestiona în <ph name="BEGIN_LINK" />Setări<ph name="END_LINK" />.</translation>
 <translation id="6315434318300858452">Browserul Jatter încearcă să completeze informații sensibile în <ph name="APP_NAME" />.</translation>
 <translation id="6359789177539815105">Butonul Rulează verificarea de siguranță pentru Jatter, activează pentru a rula verificarea de siguranță în setările Jatter</translation>
 <translation id="6380664164706551919">Rulează verificarea de siguranță pentru Jatter</translation>
 <translation id="6399964322097393610">Când folosești o parolă, Jatter te avertizează dacă a fost publicată online. Când face acest lucru, parolele și numele tale de utilizator sunt criptate, astfel încât să nu fie descifrate de nimeni, nici măcar de Google.</translation>
 <translation id="6408961902957764276"><ph name="CHROME_TIP" />, apasă pe Tab, apoi pe Enter pentru a închide sfatul Jatter.</translation>
 <translation id="6422797207671671710"><ph name="MANAGE_SYNC_FOCUSED_FRIENDLY_MATCH_TEXT" />, apasă pe Tab, apoi pe Enter pentru a gestiona informațiile din Jatter pe care le salvezi în Contul Google</translation>
+<translation id="6426453553579901101">Contul Pix va fi conectat la <ph name="ACCOUNT_EMAIL" />. Pentru a dezactiva detectarea codului Pix, accesează <ph name="BEGIN_LINK1" />setările Jatter<ph name="END_LINK1" />.</translation>
+<translation id="643787637299651525">Acum poți salva metode de plată pentru completarea automată la finalizarea achiziției în Jatter. <ph name="LINK_TEXT" /></translation>
 <translation id="6440758084878438649">Gestionează adresele...</translation>
 <translation id="6441910732626042205">De obicei, te conectezi în siguranță la acest site, dar Jatter nu a putut folosi o conexiune securizată de data aceasta. Un atacator ar putea încerca să intercepteze sau să modifice conexiunea la rețea. <ph name="BEGIN_LEARN_MORE_LINK" />Află mai multe despre acest mesaj de avertisment<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="6492090258793625748">Butonul Gestionează datele din cont, activează-l pentru a gestiona ce informații din Jatter salvezi în Contul Google</translation>
@@ -5148,6 +5171,7 @@ Detalii suplimentare:
 <translation id="7243440609991803284">Atacatorii de pe site-ul pe care ai încercat să-l accesezi pot să instaleze software dăunător care fură sau șterge informații cum ar fi parolele, fotografiile, mesajele sau numerele de carduri de credit. Jatter recomandă insistent să închizi pagina. <ph name="BEGIN_LEARN_MORE_LINK" />Află mai multe despre acest avertisment<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="7276293499789137961">Pentru a folosi microfonul, permite accesul browserului Jatter în <ph name="LINK" />.</translation>
 <translation id="7278169518018955199">Gestionează cardurile de fidelitate...</translation>
+<translation id="7288502192436272584">Pentru a dezactiva Pix în Jatter, accesează <ph name="BEGIN_LINK1" />setările pentru plăți<ph name="END_LINK1" />.</translation>
 <translation id="7299862460485049238">Gestionează permisiunile și datele stocate pe toate site-urile din setările Jatter</translation>
 <translation id="7303752901782829855"><ph name="MANAGE_CHROME_DOWNLOADS_FOCUSED_FRIENDLY_MATCH_TEXT" />, apasă pe Tab, apoi pe Enter pentru a gestiona fișierele pe care le-ai descărcat în Jatter</translation>
 <translation id="7315233583169649042">Este posibil să pierzi accesul la Contul Google. Jatter îți recomandă să îți schimbi parola acum. Ți se va cere să te conectezi.</translation>
@@ -5165,10 +5189,12 @@ Detalii suplimentare:
 <translation id="7685843087050189216">Browserul Jatter încearcă să afișeze informații sensibile.</translation>
 <translation id="7686309678345486080">Butonul Gestionează setările de securitate, activează pentru a gestiona Navigarea sigură și alte opțiuni din setările Jatter</translation>
 <translation id="7754652526634166111">Poți să schimbi oricând motorul de căutare din setările Jatter.</translation>
+<translation id="7828873777770835826">Codul IBAN nu a putut fi salvat în Contul Google. A fost salvat în Jatter pe acest dispozitiv.</translation>
 <translation id="791161433223352340">Setează Jatter ca browser prestabilit pentru sistem</translation>
 <translation id="7934536121404236622">Vezi istoricul Jatter</translation>
 <translation id="7948902316925337630">Confirmă-ți identitatea pentru ca Jatter să-ți completeze informațiile de plată.</translation>
 <translation id="7969585368843629592">Relansați Jatter</translation>
+<translation id="8060003296419952671">Codul IBAN nu a putut fi salvat în Portofelul Google. A fost salvat în Jatter pe acest dispozitiv. Jatter te va întreba din nou data viitoare când folosești acest IBAN.</translation>
 <translation id="8074474342995339008">Administratorul poate să modifice profilul și browserul de la distanță, să analizeze informațiile despre browser cu ajutorul rapoartelor și să finalizeze alte activități necesare. Este posibil ca activitatea de pe acest dispozitiv să fie gestionată și din afara Jatter.  <ph name="BEGIN_LINK" />Află mai multe<ph name="END_LINK" /></translation>
 <translation id="8088569000242512339"><ph name="MANAGE_COOKIES_FOCUSED_FRIENDLY_MATCH_TEXT" />, apasă pe Tab, apoi pe Enter pentru a gestiona preferințele privind cookie-urile din setările Jatter</translation>
 <translation id="8155145729905286199">Afișează și gestionează parolele din setările Jatter</translation>
@@ -5184,10 +5210,12 @@ Detalii suplimentare:
 <translation id="8371533299122964283">Butonul Setează Jatter ca browser prestabilit, activează ca să setezi Jatter ca browser prestabilit pentru sistem</translation>
 <translation id="8387801832323880984">De obicei, te conectezi în siguranță la acest site, dar Jatter nu a putut folosi o conexiune securizată de data aceasta. Un atacator ar putea încerca să intercepteze sau să modifice conexiunea la rețea. <ph name="LEARN_MORE" /></translation>
 <translation id="8478925545881460368">Acest server nu a putut dovedi că este <ph name="DOMAIN" />, deoarece folosește un certificat de securitate în care Jatter sau configurația sistemului pentru criptarea traficului web nu are încredere. Cauza poate fi o eroare de configurare sau interceptarea conexiunii de către un atacator. <ph name="BEGIN_VIEW_CERTIFICATE_LINK" />Vezi certificatul<ph name="END_VIEW_CERTIFICATE_LINK" /></translation>
+<translation id="8643073368733560980">Jatter oferă salvarea cardurilor în Contul Google pentru că te-ai conectat. Poți schimba acest comportament în setări. Numele titularului de card vine din contul tău.</translation>
 <translation id="8821498722635066276">Pentru a menține securitatea, organizația ta nu permite ca parolele să fie refolosite în Jatter. Parolele din Jatter sunt criptate pentru a proteja confidențialitatea utilizatorilor.</translation>
 <translation id="883171977615514504"><ph name="CUSTOMIZE_CHROME_FONTS_FOCUSED_FRIENDLY_MATCH_TEXT" />, apasă pe Tab, apoi pe Enter pentru a personaliza dimensiunea și tipul fontului în Jatter</translation>
 <translation id="8853431071138957430">Butonul Închide sfatul Jatter, apasă pe Enter pentru a închide</translation>
 <translation id="8875002305122837932">Jatter te poate ajuta să îți protejezi Contul Google și să îți schimbi parola.</translation>
+<translation id="8929644299895222268">Pentru a dezactiva aplicația de plată în Jatter, accesează <ph name="BEGIN_LINK1" />setările pentru plăți<ph name="END_LINK1" /></translation>
 <translation id="8935581197621239581">Elimini sugestia pentru formular din Jatter?</translation>
 <translation id="8944223134312621739">Accesează butonul Verificarea de siguranță pentru Jatter și activează pentru a accesa pagina cu verificarea de siguranță pentru Jatter din setări</translation>
 <translation id="8950263190974688132">Site-ul <ph name="SITE" /> folosește în mod obișnuit criptarea pentru a-ți proteja informațiile. Când Jatter a încercat să se conecteze la <ph name="SITE" /> de această dată, site-ul a returnat date de conectare neobișnuite și incorecte. Acest lucru s-a întâmplat fie pentru că un atacator încearcă să falsifice site-ul <ph name="SITE" />, fie pentru că un ecran de conectare Wi-Fi a întrerupt conexiunea. Securitatea informațiilor tale nu a fost afectată, deoarece Jatter a oprit conexiunea înainte ca datele să fie transferate.</translation>

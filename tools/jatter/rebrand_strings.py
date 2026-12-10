@@ -187,8 +187,6 @@ MANAGED_SINCE_M159 = [
     # docs/jatter/m159-strings-review.md.
     ('chrome/app/password_manager_ui_strings.grdp', SOURCE, CHROMIUM,
      FLAG_CHROMIUM),
-    ('components/autofill_payments_strings.grdp', SOURCE, CHROMIUM,
-     FLAG_CHROMIUM),
     ('components/search_engine_choice_strings.grdp', SOURCE, CHROMIUM,
      FLAG_CHROMIUM),
     ('components/ssl_errors_strings.grdp', SOURCE, CHROMIUM, FLAG_CHROMIUM),
@@ -235,6 +233,16 @@ MANAGED_SINCE_M159 = [
     # its translations (browser_ui_strings_*.xtb) are an XTB family.
     ('components/browser_ui/strings/android/browser_ui_strings.grd', SOURCE,
      SCRUB_CHROME, FLAG_CHROME),
+    # Payments: saving cards and IBANs ("It's saved to Jatter on this device
+    # instead"), Touch ID and device unlock prompts ("Jatter is trying to
+    # verify it's you"), Pix and eWallets ("Pay with Pix directly in Jatter"),
+    # the Payment Request sheet ("Cards and addresses are from Jatter").
+    # Google Pay, Google Wallet and Google Account stay, per D8 section 3.
+    ('components/autofill_payments_strings.grdp', SOURCE, SCRUB_CHROME,
+     FLAG_CHROME),
+    ('components/facilitated_payments_strings.grdp', SOURCE, SCRUB_CHROME,
+     FLAG_CHROME),
+    ('components/payments_strings.grdp', SOURCE, SCRUB_CHROME, FLAG_CHROME),
 ]
 FAMILIES += MANAGED_SINCE_M159
 KEEP_UPSTREAM_TRANSLATION = frozenset(

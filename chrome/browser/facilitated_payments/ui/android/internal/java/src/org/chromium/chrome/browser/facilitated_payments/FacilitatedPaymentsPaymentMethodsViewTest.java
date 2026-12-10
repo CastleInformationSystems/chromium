@@ -707,10 +707,11 @@ public final class FacilitatedPaymentsPaymentMethodsViewTest {
         BottomSheetTestSupport.waitForOpen(mBottomSheetController);
 
         TextView descriptionLine1 = mView.getContentView().findViewById(R.id.description_line);
+        // Jatter: facilitated_payments_strings.grdp names Jatter (strings decision D8).
         assertThat(
                 descriptionLine1.getText(),
                 hasToString(
-                        containsString("To turn off Pix in Chrome, go to your payment settings")));
+                        containsString("To turn off Pix in Jatter, go to your payment settings")));
     }
 
     @Test
@@ -729,12 +730,13 @@ public final class FacilitatedPaymentsPaymentMethodsViewTest {
         BottomSheetTestSupport.waitForOpen(mBottomSheetController);
 
         TextView descriptionLine1 = mView.getContentView().findViewById(R.id.description_line);
+        // Jatter: facilitated_payments_strings.grdp names Jatter (strings decision D8).
         assertThat(
                 descriptionLine1.getText(),
                 hasToString(
                         containsString(
                                 "Your saved auto-pay method may be used for this payment. To turn"
-                                        + " off eWallets in Chrome, go to your payment settings")));
+                                        + " off eWallets in Jatter, go to your payment settings")));
     }
 
     @Test
@@ -755,12 +757,13 @@ public final class FacilitatedPaymentsPaymentMethodsViewTest {
         BottomSheetTestSupport.waitForOpen(mBottomSheetController);
 
         TextView descriptionLine1 = mView.getContentView().findViewById(R.id.description_line);
+        // Jatter: facilitated_payments_strings.grdp names Jatter (strings decision D8).
         assertThat(
                 descriptionLine1.getText(),
                 hasToString(
                         containsString(
                                 "Your saved auto-pay method may be used for this payment. To turn"
-                                    + " off eWallets or payment app in Chrome, go to your payment"
+                                    + " off eWallets or payment app in Jatter, go to your payment"
                                     + " settings")));
     }
 
@@ -783,11 +786,12 @@ public final class FacilitatedPaymentsPaymentMethodsViewTest {
 
         TextView descriptionLine1 = mView.getContentView().findViewById(R.id.description_line);
 
+        // Jatter: facilitated_payments_strings.grdp names Jatter (strings decision D8).
         assertThat(
                 descriptionLine1.getText(),
                 hasToString(
                         containsString(
-                                "To turn off payment app in Chrome, go to your payment settings")));
+                                "To turn off payment app in Jatter, go to your payment settings")));
     }
 
     @Test
@@ -991,8 +995,8 @@ public final class FacilitatedPaymentsPaymentMethodsViewTest {
         assertThat(primaryButton.getText(), is("Got it"));
 
         TextView valueProp1 = mView.getContentView().findViewById(R.id.value_prop_message_1);
-        assertThat(
-                valueProp1.getText(), is("Pay with Pix without switching apps in Google Chrome"));
+        // Jatter: facilitated_payments_strings.grdp names Jatter (strings decision D8).
+        assertThat(valueProp1.getText(), is("Pay with Pix without switching apps in Jatter"));
         assertNotNull(valueProp1.getCompoundDrawablesRelative()[0]);
         TextView valueProp2 = mView.getContentView().findViewById(R.id.value_prop_message_2);
         assertThat(
@@ -1043,13 +1047,14 @@ public final class FacilitatedPaymentsPaymentMethodsViewTest {
         assertNotNull(productIcon);
 
         TextView title = mView.getContentView().findViewById(R.id.title);
-        assertThat(title.getText(), is("Pay with Pix directly in Chrome next time"));
+        // Jatter: facilitated_payments_strings.grdp names Jatter (strings decision D8).
+        assertThat(title.getText(), is("Pay with Pix directly in Jatter next time"));
 
         TextView valuePropMessage1 = mView.getContentView().findViewById(R.id.value_prop_message_1);
         assertThat(valuePropMessage1.getText(), is("Enable Pix by linking your account quickly"));
         assertNotNull(valuePropMessage1.getCompoundDrawablesRelative()[0]);
         TextView valuePropMessage2 = mView.getContentView().findViewById(R.id.value_prop_message_2);
-        assertThat(valuePropMessage2.getText(), is("Pay in Chrome without using your bank app"));
+        assertThat(valuePropMessage2.getText(), is("Pay in Jatter without using your bank app"));
         assertNotNull(valuePropMessage2.getCompoundDrawablesRelative()[0]);
         TextView valuePropMessage3 = mView.getContentView().findViewById(R.id.value_prop_message_3);
         assertThat(valuePropMessage3.getText(), is("Encryption protects your personal info"));

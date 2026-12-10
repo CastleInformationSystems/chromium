@@ -4986,12 +4986,16 @@
 <translation id="1038446801886111792">Jatter බ්‍රවුසරයේ මුරපද ස්වයංව පිරවීමට ඇඟිලි සලකුණ භාවිත කිරීමට අවශ්‍යයි</translation>
 <translation id="1099483944941400651">Jatter මුරපද පිරවීම සඳහා Windows Hello ක්‍රියා විරහිත කිරීමට උත්සාහ කරයි.</translation>
 <translation id="1123316876414802001">iOS සැකසීම් තුළ පද්ධතියේ පෙරනිමි බ්‍රවුසරය ලෙස Jatter සකසන්න</translation>
+<translation id="1129056400232510528">කාඩ්පත් සහ ලිපින Jatter සහ ඔබේ Google ගිණුම (<ph name="ACCOUNT_EMAIL" />) වෙතිනි. ඔබට ඒවා <ph name="BEGIN_LINK" />සැකසීම්<ph name="END_LINK" /> තුළ කළමනාකරණය කළ හැකිය.</translation>
 <translation id="1140914256308800361">Jatter පෙරනිමි බ්‍රව්සරය ලෙස සකසන්න</translation>
 <translation id="1145151315518622388">Jatter හි ඔබේ සෙවීම් යන්ත්‍රය</translation>
 <translation id="1152588575896349950"><ph name="MANAGE_ADDRESSES_FOCUSED_FRIENDLY_MATCH_TEXT" />, Jatter සැකසීම් තුළ ලිපින එක් කිරීමට සහ කළමනාකරණය කිරීමට Tab ඔබා අනතුරුව Enter ඔබන්න</translation>
 <translation id="1165683196498046985"><ph name="RUN_CHROME_SAFETY_CHECK_FOCUSED_FRIENDLY_MATCH_TEXT" />, සැකසීම් තුළ Jatter සුරක්ෂිත පිරික්සුම් පිටුවට යාමට පටිත්ත සහ එන්ටර් ඔබන්න</translation>
+<translation id="1188367133726831625">මෙම IBAN ඔබේ Google ගිණුමේ සුරැකිය නොහැකි විය. එය වෙනුවට මෙම උපාංගයෙහි Jatter වෙත සුරැකී ඇත. ඔබ මීළඟ වතාවේ මෙම IBAN භාවිත කරන විට Jatter නැවත ඔබෙන් අසනු ඇත.</translation>
 <translation id="1300399102924946763">ප්‍රවේශ්‍යතා සැකසීම් බොත්තම කළමනාකරණය කරන්න, Jatter සැකසීම් තුළ ඔබේ ප්‍රවේශ්‍යතා මෙවලම් පෞද්ගලීකරණය කිරීමට සක්‍රිය කරන්න</translation>
+<translation id="132120384280556827">Jatter එයට ඔබේ ගෙවීම් තතු පිරවිය හැකි පරිදි ඒ ඔබ බව සත්‍යාපනය කිරීමට උත්සාහ කරයි</translation>
 <translation id="1334357516811420510">Jatter විසින් පෝරම වඩා හොඳින් වටහා ගන්නා අතර ඔබ වෙනුවෙන් ඒවා ඉක්මනින් ස්වයංව පුරවා දීමට හැක</translation>
+<translation id="1349959172034692970">ඔබ පුරනය වී සිටින බැවින් Jatter ඔබට ඔබේ කාඩ්පත් ඔබේ Google ගිණුමට සුරැකීම පිරිනමයි. ඔබට මෙම හැසිරීම සැකසීම් තුළ වෙනස් කළ හැක.</translation>
 <translation id="1373920417972778491">macOS Keychain සමග මුරපද කළමනාකරු භාවිත කිරීමට, Jatter යළි දියත් කර Keychain ප්‍රවේශයට ඉඩ දෙන්න. ඔබේ පටිත්ත යළි දියත් කිරීමෙන් පසු නැවත විවෘත වෙයි.</translation>
 <translation id="1426752354383295064">ඔබේ කැමරාව භාවිත කිරීමට, <ph name="LINK" /> තුළ Jatter වෙත ප්‍රවේශය ලබා දෙන්න.</translation>
 <translation id="1431664605040449917">මෙම ලිපිනය දැනට Jatter වෙත සුරැකෙයි. එය Google නිෂ්පාදන පුරා භාවිතා කිරීමට, එය ඔබේ Google ගිණුම, <ph name="ACCOUNT" /> තුළ සුරකින්න.</translation>
@@ -5018,6 +5022,7 @@
 <translation id="1557258687296416071">ඔබ බ්‍රවුස් කරන අතරතුර ඔබව ආරක්‍ෂා කිරීමට Jatter තුළ Google ආරක්ෂිත බ්‍රවුස් කිරීම වැනි තිළැලි ආරක්‍ෂිත විශේෂාංග ඇත — එය ඔබ පිවිසීමට උත්සාහ කළ වෙබ් අඩවියේ <ph name="BEGIN_LINK" />මෑතක දී තතුබෑම සොයා ගන්නා ලදි<ph name="END_LINK" />. තතුබෑම් වෙබ් අඩවි ඔබව රැවටීමට වෙනත් වෙබ් අඩවි ලෙස පෙනී සිටියි.<ph name="NEW_LINE" />සාමාන්‍යයෙන් ආරක්ෂිත වෙබ් අඩවි පවා සමහර විට ප්‍රහාරකයින් විසින් අවදානමට ලක් වේ. වැරදීමක් සිදුවී ඇති බවත් මෙම වෙබ් අඩවිය අනතුරක් නොවන බවත් ඔබ සිතන්නේ නම් <ph name="BEGIN_ERROR_LINK" />අපට දන්වන්න<ph name="END_ERROR_LINK" />.</translation>
 <translation id="1585446851191822939">Jatter සැකසීම් තුළ ඔබගේ කුකි මනාප කළමනාකරණය කරන්න</translation>
 <translation id="1709168631498628958">ඔබ මේ දැන් වංචනික වෙබ් අඩවියක් මත ඔබේ මුරපදය ඇතුළත් කළා. Jatter උදවු කළ හැක. ඔබේ මුරපදය වෙනස් කිරීමටත් ඔබේ ගිණුම අවදානමේ තිබිය හැකි බව Google වෙත දැනුම් දිමටත්, ගිණුම ආරක්‍ෂා කරන්න ක්ලික් කරන්න.</translation>
+<translation id="171152040948380149">ඔබේ කාඩ්පත සුරකින විට වේගයෙන් ගෙවන්න. කාඩ්පත් විස්තර ඔබේ උපාංගයෙහි Jatter වෙත සුරකිනු ලැබේ.</translation>
 <translation id="172206115023196365">ලිපින කළමනාකරණය කරන්න බොත්තම, Jatter සැකසීම් තුළ ලිපින එක් කිරීමට සහ කළමනාකරණය කිරීමට සක්‍රිය කරන්න</translation>
 <translation id="1787240725409396360">ඔබ පිවිසීමට උත්සාහ කළ වෙබ් අඩවියට ප්‍රහාරකයින් විසින් මෘදුකාංග ස්ථාපනය කිරීමට හෝ ඔබේ මුරපද, දුරකථනය, හෝ ණය කාඩ්පත් අංක වැනි දේවල් හෙළි කර ගැනීමට ඔබව රැවටිය හැක. සුරක්ෂිතව ආපසු යාමට Jatter දැඩි ලෙස නිර්දේශ කරයි. <ph name="BEGIN_LEARN_MORE_LINK" />මෙම අනතුරු ඇඟවීම ගැන තව දැන ගන්න<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="1805789002543781606">Jatter වලට ක්‍රියාවලිය කළ නොහැකි අවුල් අක්තපත්‍ර වෙබ් අඩවියට යැවූ නිසා ඔබට දැන් <ph name="SITE" /> වෙත පැමිණිය නොහැක. ජාල දෝෂ සහ ප්‍රහාර සාමාන්‍යයෙන් තාවකාලිකය, පෙනෙන හැටියට මෙම පිටුව පසුව වැඩ කරයි.</translation>
@@ -5037,16 +5042,19 @@
 <translation id="2392193393464091978"><ph name="MANAGE_CHROME_ACCESSIBILITY_FOCUSED_FRIENDLY_MATCH_TEXT" />, Jatter සැකසීම් තුළ ඔබගේ ප්‍රවේශ්‍යතා මෙවලම් පුද්ගලිකකරණය කිරීමට Tab ඔබා අනතුරුව Enter ඔබන්න</translation>
 <translation id="2400818836116289262">ඔබ සැකසීම් වෙනස් කිරීමට පෙර Jatter හට ඒ ඔබ බව සත්‍යාපනය කිරීමට අවශ්‍යයි</translation>
 <translation id="2411843740400129491">ඔබ මේ දැන් වංචනික අඩවියකට ඔබගේ මුරපදය ඇතුළු කළේය. ඔබගේ ගිණුම් සුරක්ෂිත කිරීමට, ඔබගේ සුරැකි මුරපද පරීක්ෂා කිරීමට Jatter නිර්දේශ කරයි.</translation>
+<translation id="2423415620704899512">ඔබ Jatter හි මිල දී ගැනීම් සිදු කරන විට, විකල්පයක් ලෙස කාඩ්පත් නොවන ගෙවීම් ක්‍රම බලන්න</translation>
 <translation id="2430994657125263466">Jatter වෙතින් ඉවත් කරන්න</translation>
 <translation id="2443371307821653176">ගෙවීම් ක්‍රම කළමනාකරණය කරන්න බොත්තම, Jatter සැකසීම් තුළ ඔබේ ගෙවීම් සහ ණයපත් තොරතුරු කළමනාකරණය කිරීමට සක්‍රිය කරන්න</translation>
 <translation id="250802348211230245">මෙම උපාංගයේ සුරකින විට Jatter හි සිදු කරන ලද මිල දී ගැනීම් සඳහා මෙම කාඩ්පත ස්වයං පුරවන්න</translation>
 <translation id="2523703365774233403">Jatter <ph name="APP_NAME" /> හි ඔබේ සංවේදී තතු පිරවීමට උත්සාහ කරයි.</translation>
+<translation id="2618976337554757830">මෙම කාඩ්පත Google Wallet හි සුරැකිය නොහැකි විය. එය වෙනුවට මෙම උපාංගයෙහි Jatter වෙත සුරැකී ඇත.</translation>
 <translation id="2652834021504046907">Jatter ගෙවීම් ක්‍රම පිරවීම සඳහා සැකසීම් වෙනස් කිරීමට උත්සාහ දරයි.</translation>
 <translation id="2751668956703768951">Jatter මුරපද</translation>
 <translation id="2804731744865700394">Jatter සැකසීම් තුළ ඔබගේ සුරක්ෂිත බ්‍රවුස් කිරීම සහ තවත් දේ කළමනාකරණය කරන්න</translation>
 <translation id="2836693968443245496">Jatter ආරක්ෂක පරීක්ෂාව වෙත යන්න</translation>
 <translation id="2846141214040992903">ඔබ ඔබේ Google ගිණුමේ සුරකින Jatter තතු කළමනාකරණය කරන්න</translation>
 <translation id="2933110260380924207">Jatter Dino ක්‍රීඩාව කරන්න බොත්තම, Jatter තුළ Dino දිවීමේ ක්‍රීඩාව කිරීමට සක්‍රිය කරන්න</translation>
+<translation id="3057130068706678475">ඔබේ බැංකු යෙදුම භාවිතා නොකර Jatter හි ගෙවන්න</translation>
 <translation id="3105081739466535061">ඔබ යෝජනා පිළිගන්නා විට හෝ නොසලකා හරින විට ඔබේ ඉල්ලීම් සහ හැසිරීම වැනි ඔබ විශේෂාංගය භාවිත කරන ආකාරය Jatter ලොග් කරයි</translation>
 <translation id="3127536536218818871">Jatter ඔබේ මුරපදය ඔබ වෙනත් අඩවිවල නැවත භාවිත කර තිබේ නම් යළි සැකසීමට නිර්දේශ කරයි.</translation>
 <translation id="3155505299131480085">Jatter හි ඉහළම මට්ටමේ ආරක්ෂාව ලබා ගැනීමට <ph name="BEGIN_ENHANCED_PROTECTION_LINK" />ඉහළ නැංවූ ආරක්ෂාව ක්‍රියාත්මක කරන්න<ph name="END_ENHANCED_PROTECTION_LINK" /></translation>
@@ -5058,13 +5066,17 @@
 <translation id="3452062469618616526"><ph name="UPDATE_CHROME_FOCUSED_FRIENDLY_MATCH_TEXT" />, ඔබගේ Jatter සැකසීම් වෙතින් Jatter යාවත්කාලීන කිරීමට Tab ඔබා අනතුරුව Enter ඔබන්න</translation>
 <translation id="347426686060844361">තතුබෑම්, අනිෂ්ට මෘදුකාංග හෝ වංචා සමග සම්බන්ධ වේබ් අඩවිවල පොදු විස්තර Jatter විසින් අනාවරණය කර ඇත. <ph name="BEGIN_LINK" />තව දැන ගන්න<ph name="END_LINK" /></translation>
 <translation id="3481413446689413727">ඔබේ උපාංග පරිශීලක නාමය සහ Jatter පරිශීලක නාමය</translation>
+<translation id="3492786457338513950">මෙම ගෙවීම සඳහා ඔවේ සුරකින ලද ස්වයං ගෙවීම් ක්‍රමය භාවිතා කළ හැක. Jatter හි ඉ-පසුම්බි හෝ ගෙවීම් යෙදුම ක්‍රියා විරහිත කිරීමට, ඔබේ <ph name="BEGIN_LINK1" />ගෙවීම් සැකසීම්<ph name="END_LINK1" /> වෙත යන්න</translation>
 <translation id="3512067550150875106">Jatter බ්‍රවුසරය මුරපද පෙන්වීමට උත්සාහ කරයි</translation>
 <translation id="3527013153166094882">ඔබ සාමාන්‍යයෙන් අඩවිවලට සුරක්‍ෂිතව සම්බන්‍ධ වන නමුත්, Jatter හට මෙවර සුරක්‍ෂිත සම්බන්‍ධතාවක් භාවිත කළ නොහැකි විය. ප්‍රහාරකයෙකු ඔබේ ජාල සම්බන්‍ධතාවට සවන් දීමට හෝ එය වෙනස් කිරීමට උත්සාහ කරමින් සිටීමට ඉඩ ඇත. <ph name="BEGIN_LEARN_MORE_LINK" />මෙම අනතුරු ඇඟවීම ගැන තව දැන ගන්න<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="3529920523510995297">Google හි සේවාදායකයන් මත දත්ත සුරක්ෂිතව සැකසීමෙන් සංකීර්ණ ආකෘති වඩා හොඳින් තේරුම් ගැනීමට සහ පිරවීමට Jatter හට උදවු කරන්න. ඔබේ තොරතුරු පෞද්ගලිකව පවතින අතර කිසිවෙකු විසින් සමාලෝචනය නොකෙරේ.</translation>
 <translation id="3610436522012598383">Jatter ඉඟි සබැඳිය, <ph name="IPH_LINK_FOCUSED_LINK_TEXT" /> විවෘත කිරීමට Enter ඔබන්න</translation>
 <translation id="3618902415435755939">Jatter තුළ Dino Run ක්‍රීඩා කරන්න</translation>
 <translation id="3628039101089093531">මෙය කියවීමට පහසු කිරීමට Jatter මෙම පිටුව සරල කළා. Jatter ආරක්‍ෂිත සම්බන්ධතාවක් ඔස්සේ මූලික පිටුව ලබා ගත්තා.</translation>
+<translation id="3639283648863148639">Jatter හි සිදු කරන ලද මිලදී ගැනීම් සඳහා එය ස්වයං පිරවීමට ඔබේ Google ගිණුමේ ගෙවීමේ ක්‍රමයක් සුරකින්න</translation>
+<translation id="3663947455420227916">මෙම කාඩ්පත ඔබේ Google ගිණුමේ සුරැකිය නොහැකි විය. එය වෙනුවට මෙම උපාංගයෙහි Jatter වෙත සුරැකී ඇත.</translation>
 <translation id="3673465798461946554">සැකසීම් තුළ Jatter ආරක්ෂක පරීක්ෂා පිටුව වෙත යන්න</translation>
+<translation id="373493744470539063">ඔබ Jatter හි මිල දී ගැනීම් සිදු කරන විට, විකල්ප ලෙස ඉ-පසුම්බිය සහ Pix බලන්න</translation>
 <translation id="3740876577924802859">ඔබේ Google ගිණුමෙන් <ph name="USER_EMAIL" /> ලැබෙන තතු ඔබට Jatter හි පෝරම වේගයෙන් පිරවීමට උදවු වේ</translation>
 <translation id="3748762461476996298"><ph name="SET_CHROME_AS_DEFAULT_BROWSER_FOCUSED_FRIENDLY_MATCH_TEXT" />, iOS සැකසීම් තුළ පද්ධතියේ පෙරනිමි බ්‍රවුසරය ලෙස Jatter සැකසීමට ටැබය ඔබා අනතුරුව Enter ඔබන්න</translation>
 <translation id="3786353937500841797"><ph name="MANAGE_PASSWORDS_FOCUSED_FRIENDLY_MATCH_TEXT" />, Jatter සැකසීම් තුළ ඔබගේ මුරපද බැලීමට සහ කළමනාකරණය කිරීමට Tab ඔබා අනතුරුව Enter ඔබන්න</translation>
@@ -5073,6 +5085,8 @@
 <translation id="3800797733779596510">{NUM_SOURCES,plural, =1{Jatter මෙම තතු යෝජනා කිරීම නවත්වනු ඇත. ඔබේ මුල් මූලාශ්‍රය මකා නොදමනු ඇත.}one{Jatter මෙම තතු යෝජනා කිරීම නවත්වනු ඇත. ඔබේ මුල් මූලාශ්‍ර මකා නොදමනු ඇත.}other{Jatter මෙම තතු යෝජනා කිරීම නවත්වනු ඇත. ඔබේ මුල් මූලාශ්‍ර මකා නොදමනු ඇත.}}</translation>
 <translation id="3863745586492209200">ඔබේ පරිපාලකට දුරස්ථව ඔබේ බ්‍රවුසර සැකසීම වෙනස් කළ හැකිය. මෙම උපාංගය මත ක්‍රියාකාරකම Jatter හට පිටතින් ද කළමනා කරනු ලැබිය හැක.</translation>
 <translation id="3874493190967429398">Jatter හට දැන් වඩාත් බුද්ධිමත් පෝරම අවබෝධය සමග තවත් පෝරම හඳුනාගෙන පිරවිය හැක. මෙය සිදු කිරීම සඳහා, පිටු අන්තර්ගතය සහ URL යොමු ක්ලවුඩ් තුළ පෞද්ගලික අවකාශයක සැකසිය හැක. සැකසීම් තුළ කළමනාකරණය කරන්න.</translation>
+<translation id="3950016013980371602">මෙම IBAN එක Google Wallet හි සුරැකිය නොහැකි විය. එය වෙනුවට මෙම උපාංගයෙහි Jatter වෙත සුරැකී ඇත.</translation>
+<translation id="4024539229697363579">ගෙවීම් ක්‍රමය පිරවීමට පෙර Jatter ඒ ඔබ බව සනාථ කරයි. ඔබට <ph name="IDS_AUTOFILL_MANDATORY_REAUTH_CONFIRMATION_SETTINGS_LINK" /> තුළ ඕනෑම වේලාවක මෙය යාවත්කාලීන කළ හැකිය.</translation>
 <translation id="4091544193092060590">Jatter ගෙවීම් ක්‍රම සංස්කරණය කිරීමට උත්සාහ කරයි.</translation>
 <translation id="4127019977473977051">Jatter වෙත දිගු එක් කළ විට, මෙම දිගු පිළිබඳ අදාළ දත්ත විශ්ලේෂණය සඳහා තුන් වන පාර්ශ්ව වෙත යවනු ලබන අතර ඔබේ පරිපාලකයාට දෘශ්‍යමාන විය හැක. දත්තවලට නම, ස්ථාපන වේලාව, ස්ථාපන මූලාශ්‍රය මෙන්ම මෙම දිගු හා සම්බන්ධ ක්‍රියාකාරකම් (පටිති වෙනස් කිරීම, වෙබ් අඩවි සම්බන්ධ කර ගැනීම හෝ කුකී වෙත ප්‍රවේශ වීම වැනි) වැනි දිගු පිළිබඳ තොරතුරු ඇතුළත් වේ. මෙම දත්ත Jatter Web Store වෙතින් ස්ථාපනය කර ඇති දිගු සඳහා මෙන්ම ගබඩාවෙන් පිටත දිගු සඳහා ද රැස් කෙරේ.</translation>
 <translation id="4313968926721262748">Jatter ස්වයං පිරවුමෙන් නිවසේ ලිපිනය ඉවත් කරන්න ද?</translation>
@@ -5086,14 +5100,18 @@
           <ph name="END_LIST" /></translation>
 <translation id="4598447078109452599">Jatter අභිරුචිකරණය කරන්න</translation>
 <translation id="4643099797653936403">Jatter විසින් ආරක්ෂක සිදුවීම් සලකුණු කළ විට, සිදුවීම් පිළිබඳ අදාළ දත්ත ඔබේ පරිපාලකයා වෙත යවනු ලැබේ. මෙයට ඔබ Jatter තුළ පිවිසෙන පිටුවල URL සහ මාතෘකා, ඔබ දත්ත පිටපත් කළ පිටුවල URL, ගොනු නාම හෝ පාරදත්ත, IP ලිපින, බ්‍රවුසර හෝ පටිති බිඳ වැටීම්, සහ ඔබ වෙබ් පාදක යෙදුම්, ඔබ ඔබේ උපාංගය සහ Jatter වෙත පුරනය වීමට භාවිත කරන පරිශීලක නාමය ඇතුළත් විය හැක.</translation>
+<translation id="4674275123728948277">ඔබ Jatter හි මිල දී ගැනීම් සිදු කරන විට, විකල්පයක් ලෙස ඉ-පසුම්බිය බලන්න</translation>
 <translation id="4678239449407837940">Jatter යාවත් කරන්න</translation>
 <translation id="4740686722055949049">මෙම බ්‍රවුසරය සමාගමකින් හෝ වෙනත් සංවිධානයකින් කළමනාකරණය නොකරයි. මෙම උපාංගයේ ක්‍රියාකාරකම් Jatter වෙතින් බැහැරව කළමනාකරණය කිරීමට හැකිය. <ph name="BEGIN_LINK" />තව දැන ගන්න<ph name="END_LINK" /></translation>
 <translation id="4751608560480460047">මෙම සේවාදායකයට එය <ph name="DOMAIN" /> බව ඔප්පු කිරීමට නොහැකි වූයේ එය Jatter හෝ වෙබ් ගමනාගමන සංකේතනය සඳහා ඔබේ පද්ධති වින්‍යාසය මගින් විශ්වාස නොකරන ආරක්ෂක සහතිකයක් භාවිතා කරන බැවිනි. මෙය වැරදි වින්‍යාස කිරීමක් හෝ ප්‍රහාරකයෙකු ඔබේ සබැඳුමට බාධා කිරීමක් නිසා විය හැක.</translation>
+<translation id="4771375070902657908">ඔබ Jatter හි මිල දී ගැනීම් සිදු කරන විට, විකල්පයක් ලෙස Pix බලන්න</translation>
 <translation id="4854439747658464978">Jatter හි ඔබේ සෙවීම් යන්ත්‍රය පිළිබඳව තව දැන ගන්න</translation>
+<translation id="4972032500705291008">මීළඟ වතාවේ Jatter හි සෘජුවම Pix සමග ගෙවන්න</translation>
 <translation id="4981225681511998595"><ph name="PLAY_CHROME_DINO_GAME_FOCUSED_FRIENDLY_MATCH_TEXT" />, Jatter හි Dino Run ක්‍රීඩා කිරීමට Tab ඔබා අනතුරුව Enter ඔබන්න</translation>
 <translation id="5176196070634143136">විශ්වාස කාඩ්පත් කළමනාකරණය කරන්න...</translation>
 <translation id="5194645625837824737"><ph name="MANAGE_SITE_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />, Jatter සැකසීම් තුළ අඩවි හරහා ගබඩා කර ඇති අවසර සහ දත්ත කළමනාකරණය කිරීමට Tab ඔබා අනතුරුව Enter ඔබන්න</translation>
 <translation id="5205107748785082784">Jatter <ph name="APP_NAME" /> හි ඔබේ මුරපදය පිරවීමට උත්සාහ කරයි</translation>
+<translation id="5209957906789354747">මෙම ගෙවීම සඳහා ඔවේ සුරකින ලද ස්වයං ගෙවීම් ක්‍රමය භාවිතා කළ හැක. Jatter හි ඉ-පසුම්බි ක්‍රියා විරහිත කිරීමට, ඔබේ <ph name="BEGIN_LINK1" />ගෙවීම් සැකසීම්<ph name="END_LINK1" /> වෙත යන්න</translation>
 <translation id="5261058292047056391">මෙම සේවාදායකයට එය <ph name="DOMAIN" /> බව සනාථ කිරීමට නොහැකි විය; එහි ආරක්ෂණ සහතිකය Jatter මගින් විශ්වාස නොකරයි. මෙය වැරදි වින්‍යාස කිරීමක් හෝ ප්‍රහාරකයකු ඔබගේ සබැඳුමට බාධා කිරීමක් නිසා විය හැකිය.</translation>
 <translation id="5279896604624357794">මෙම කාඩ්පත Google Wallet හි සුරකින විට Jatter හි සිදු කරන ලද මිල දී ගැනීම් සඳහා ස්වයංව පුරවන්න</translation>
 <translation id="5291103700841104092">ලිපින කළමනාකරණය කරන්න...</translation>
@@ -5104,6 +5122,7 @@
 <translation id="5475254805778369680">Jatter ඉඟි බොත්තම අස් කරන්න, අස් කිරීමට Enter ඔබන්න, <ph name="REMOVE_BUTTON_FOCUSED_FRIENDLY_MATCH_TEXT" /></translation>
 <translation id="5572890964456163962">ඔබට ඔබේ <ph name="ORG_NAME" /> ගිණුමට ප්‍රවේශය අහිමි වීමට හෝ අනන්‍යතා සොරකමක් අත්විඳීමට සිදු විය හැකිය. දැන් ඔබේ මුරපදය වෙනස් කිරීම සඳහා Jatter නිර්දේශ කරයි.</translation>
 <translation id="5597112025867475886"><ph name="MANAGE_SYNC_FOCUSED_FRIENDLY_MATCH_TEXT" />, Jatter සැකසීම් තුළ ඔබ සමමුහුර්ත කරන තොරතුරු කළමනාකරණය කිරීමට Tab ඔබා﻿ අනතුරුව Enter ඔබන්න</translation>
+<translation id="5644333148494481352">ක්‍රෝම් ලාංඡනය</translation>
 <translation id="564848109725283998">Jatter බ්‍රවුසරයට තවදුරටත් මුරපද ස්වයංව පිරවීමට ඔබේ ඇඟිලි සලකුණ අවශ්‍ය නොවේ</translation>
 <translation id="5649319016593148769"><ph name="VIEW_CHROME_HISTORY_FOCUSED_FRIENDLY_MATCH_TEXT" />, Jatter තුළ ඔබගේ බ්‍රවුස් කිරීමේ ඉතිහාසය බැලීමට Tab ඔබා අනතුරුව Enter ඔබන්න</translation>
 <translation id="571580497669456968"><ph name="UPDATE_CREDIT_CARD_FOCUSED_FRIENDLY_MATCH_TEXT" />, Jatter සැකසීම් තුළ ඔබගේ ගෙවීම් සහ ණය කාඩ්පත් තතු කළමනාකරණය කිරීමට Tab ඔබා අනතුරුව Enter ඔබන්න</translation>
@@ -5115,14 +5134,18 @@
 <translation id="5972485915123446372"><ph name="HISTORY_CLUSTERS_SEARCH_FOCUSED_FRIENDLY_MATCH_TEXT" />, ටැබය ඔබන්න, ඉන්පසු ඔබගේ සංචාරය නැවත ආරම්භ කිරීමට ඇතුළු වී ඔබගේ Jatter ඉතිහාසයේ අදාළ ක්‍රියාකාරකම් බලන්න</translation>
 <translation id="5990067912078791615">Jatter Dino ක්‍රීඩාව කරන්න</translation>
 <translation id="5994694614937148323">Jatter වෙතින් ලිපිනය ඉවත් කරන්නද?</translation>
+<translation id="6059960566360056262">Jatter හි යෙදුම් මාරු නොකර Pix සමඟ ගෙවන්න</translation>
 <translation id="6130303561416005765">භූමිකාව: Jatter ඉඟිය. ප්‍රවේශ්‍යතා ලේබලය: <ph name="CHROME_TIP" /></translation>
 <translation id="6161746529843283277">Jatter සැකසීම් තුළ ඔබේ බ්‍රවුස් කිරීමේ ඉතිහාසය, කුකී, හැඹිලිය සහ තවත් දේ මකන්න</translation>
+<translation id="6213427015387384494">කාඩ්පත් සහ ලිපින Jatter වෙතිනි. ඔබට ඒවා <ph name="BEGIN_LINK" />සැකසීම්<ph name="END_LINK" /> තුළ කළමනාකරණය කළ හැකිය.</translation>
 <translation id="6315434318300858452">Jatter බ්‍රවුසරය <ph name="APP_NAME" /> හි ඔබේ සංවේදී තතු පිරවීමට උත්සාහ කරයි.</translation>
 <translation id="6359789177539815105">Jatter ආරක්ෂක පරීක්ෂාව බොත්තම ධාවනය කරන්න, Jatter සැකසීම් තුළ ආරක්ෂක පරීක්ෂාවක් ධාවනය කිරීමට සක්‍රිය කරන්න</translation>
 <translation id="6380664164706551919">Jatter ආරක්ෂක පරීක්ෂාව ධාවනය කරන්න</translation>
 <translation id="6399964322097393610">ඔබ මුරපදයක් භාවිතා කරන විට, එය සබැඳිව ප්‍රකාශයට පත් කර ඇත්නම් Jatter ඔබට අනතුරු අඟවයි. මෙය සිදු කරන විට, ඔබේ මුරපද සහ පරිශීලක නාම සංකේතනය කරන බැවින්, Google ඇතුළුව, කිසිවෙකුට ඒවා කියවීමට නොහැකි වේ.</translation>
 <translation id="6408961902957764276"><ph name="CHROME_TIP" />, Jatter ඉඟිය අස් කිරීමට පටිත්ත ඔබා පසුව Enter ඔබන්න.</translation>
 <translation id="6422797207671671710"><ph name="MANAGE_SYNC_FOCUSED_FRIENDLY_MATCH_TEXT" />, ඔබ ඔබේ Google ගිණුමේ සුරකින Jatter තතු කළමනාකරණය කිරීමට Tab ඔබා අනතුරුව Enter ඔබන්න</translation>
+<translation id="6426453553579901101">Pix ගිණුම <ph name="ACCOUNT_EMAIL" /> වෙත සම්බන්ධ කරනු ලැබේ. Pix කේත හඳුනාගැනීම ක්‍රියාවිරහිත කිරීමට, <ph name="BEGIN_LINK1" />Jatter සැකසුම්<ph name="END_LINK1" /> වෙත යන්න.</translation>
+<translation id="643787637299651525">දැන් ඔබට Jatter හි ගෙවා පිටවීමේ දී ස්වයං පිරවීමට ගෙවීමේ ක්‍රම සුරැකිය හැක. <ph name="LINK_TEXT" /></translation>
 <translation id="6440758084878438649">ලිපින කළමනාකරණය කරන්න...</translation>
 <translation id="6441910732626042205">ඔබ සාමාන්‍යයෙන් මෙම වෙබ් අඩවියට ආරක්ෂිතව සම්බන්ධ වන නමුත්, Jatter හට මෙවර ආරක්ෂිත සම්බන්ධතාවක් භාවිත කළ නොහැකි විය. ප්‍රහාරකයෙකු ඔබේ ජාල සම්බන්‍ධතාවට සවන් දීමට හෝ එය වෙනස් කිරීමට උත්සාහ කරමින් සිටීමට ඉඩ ඇත. <ph name="BEGIN_LEARN_MORE_LINK" />මෙම අනතුරු ඇඟවීම ගැන තව දැන ගන්න<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="6492090258793625748">ඔබේ ගිණුමේ දත්ත කළමනාකරණය කරන්න බොත්තම, ඔබ ඔබේ Google ගිණුමේ සුරකින Jatter තතු කළමනාකරණය කිරීමට සක්‍රිය කරන්න</translation>
@@ -5145,6 +5168,7 @@
 <translation id="7243440609991803284">ඔබ පිවිසීමට උත්සාහ කළ වෙබ් අඩවියේ ප්‍රහාරකයින් ඔබේ මුරපද, ඡායාරූප, පණිවිඩ, හෝ ණය කාඩ්පත් අංක වැනි දේවල් සොරකම් කරන හෝ මකා දමන හානිකර මෘදුකාංග ස්ථාපනය කළ හැක. සුරක්ෂිතව ආපසු යාමට Jatter දැඩි ලෙස නිර්දේශ කරයි. <ph name="BEGIN_LEARN_MORE_LINK" />මෙම අනතුරු ඇඟවීම ගැන තව දැන ගන්න<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="7276293499789137961">ඔබේ මයික්‍රොෆෝනය භාවිත කිරීමට, <ph name="LINK" /> තුළ Jatter වෙත ප්‍රවේශය ලබා දෙන්න.</translation>
 <translation id="7278169518018955199">විශ්වාස කාඩ්පත් කළමනාකරණය කරන්න...</translation>
+<translation id="7288502192436272584">Jatter හි Pix ක්‍රියා විරහිත කිරීමට, ඔබේ <ph name="BEGIN_LINK1" />ගෙවීම් සැකසීම්<ph name="END_LINK1" /> වෙත යන්න</translation>
 <translation id="7299862460485049238">Jatter සැකසීම් තුළ අඩවි හරහා ගබඩා කර ඇති අවසර සහ දත්ත කළමනාකරණය කරන්න</translation>
 <translation id="7303752901782829855"><ph name="MANAGE_CHROME_DOWNLOADS_FOCUSED_FRIENDLY_MATCH_TEXT" />, Jatter තුළ ඔබ බාගෙන ඇති ගොනු කළමනාකරණය කිරීමට Tab ඔබා අනතුරුව Enter ඔබන්න</translation>
 <translation id="7315233583169649042">ඔබට ඔබේ Google ගිණුමට ප්‍රවේශය අහිමි විය හැක. Jatter දැන් ඔබේ මුරපදය වෙනස් කිරීම නිර්දේශ කරයි. පුරන ලෙස ඔබෙන් අසනු ලැබේ.</translation>
@@ -5162,10 +5186,12 @@
 <translation id="7685843087050189216">Jatter බ්‍රවුසරය සංවේදී තතු පෙන්වීමට උත්සාහ කරයි</translation>
 <translation id="7686309678345486080">ආරක්ෂක සැකසීම් කළමනාකරණය කරන්න බොත්තම, Jatter සැකසීම් තුළ ඔබේ සුරක්ෂිත බ්‍රවුස් කිරීම සහ තවත් දේ කළමනාකරණය කිරීමට සක්‍රිය කරන්න</translation>
 <translation id="7754652526634166111">ඔබට Jatter හි සැකසීම් තුළ ඕනෑම වේලාවක ඔබේ සෙවීම් යන්ත්‍රය වෙනස් කළ හැක.</translation>
+<translation id="7828873777770835826">මෙම IBAN ඔබේ Google ගිණුමේ සුරැකිය නොහැකි විය. එය වෙනුවට මෙම උපාංගයෙහි Jatter වෙත සුරැකී ඇත.</translation>
 <translation id="791161433223352340">පද්ධතියේ පෙරනිමි බ්‍රව්සරය ලෙස Jatter සකසන්න</translation>
 <translation id="7934536121404236622">ඔබගේ Jatter ඉතිහාසය බලන්න</translation>
 <translation id="7948902316925337630">Jatter හට ඔබේ ගෙවීම් තතු පිරවිය හැකි පරිදි ඒ ඔබ බව සත්‍යාපනය කරන්න.</translation>
 <translation id="7969585368843629592">Jatter නැවත දියත් කරන්න</translation>
+<translation id="8060003296419952671">මෙම IBAN එක Google Wallet හි සුරැකිය නොහැකි විය. එය වෙනුවට මෙම උපාංගයෙහි Jatter වෙත සුරැකී ඇත. ඔබ මීළඟ වතාවේ මෙම IBAN භාවිත කරන විට Jatter නැවත ඔබෙන් අසනු ඇත.</translation>
 <translation id="8074474342995339008">ඔබේ පරිපාලකයාට දුරස්ථව ඔබේ පැතිකඩ සහ බ්‍රවුසරය වෙත වෙනස්කම් කිරීමට, වාර්තා කිරීම හරහා බ්‍රවුසරය ගැන තොරතුරු විශ්ලේෂණ කිරීමට, සහ වෙනත් අත්‍යවශ්‍ය කාර්යභාර ඉටු කිරීමට හැකි ය. මෙම උපාංගය මත ක්‍රියාකාරකම Jatter හට පිටතින් ද කළමනා කරනු ලැබිය හැක.  <ph name="BEGIN_LINK" />තව දැන ගන්න<ph name="END_LINK" /></translation>
 <translation id="8088569000242512339"><ph name="MANAGE_COOKIES_FOCUSED_FRIENDLY_MATCH_TEXT" />, Jatter සැකසීම් තුළ ඔබගේ කුකි මනාප කළමනාකරණය කිරීමට Tab ඔබා අනතුරුව Enter ඔබන්න</translation>
 <translation id="8155145729905286199">Jatter සැකසීම් තුළ ඔබගේ මුරපද බලන්න සහ කළමනාකරණය කරන්න</translation>
@@ -5181,10 +5207,12 @@
 <translation id="8371533299122964283">Jatter පෙරනිමි බ්‍රව්සරය ලෙස සකසන්න බොත්තම, පද්ධතියේ පෙරනිමි බ්‍රව්සරය ලෙස Jatter සැකසීමට සක්‍රිය කරන්න</translation>
 <translation id="8387801832323880984">ඔබ සාමාන්‍යයෙන් මෙම අඩවියට සුරක්ෂිතව සම්බන්ධ වන නමුත්, Jatter හට මෙවර සුරක්ෂිත සම්බන්ධතාවක් භාවිත කළ නොහැකි විය. ප්‍රහාරකයෙකු ඔබේ ජාල සම්බන්‍ධතාවට සවන් දීමට හෝ එය වෙනස් කිරීමට උත්සාහ කරමින් සිටීමට ඉඩ ඇත. <ph name="LEARN_MORE" /></translation>
 <translation id="8478925545881460368">මෙම සේවාදායකයට එය <ph name="DOMAIN" /> බව ඔප්පු කිරීමට නොහැකි වූයේ එය Jatter හෝ වෙබ් ගමනාගමන සංකේතනය සඳහා ඔබේ පද්ධති වින්‍යාසය මගින් විශ්වාස නොකරන ආරක්ෂක සහතිකයක් භාවිතා කරන බැවිනි. මෙය වැරදි වින්‍යාස කිරීමක් හෝ ප්‍රහාරකයෙකු ඔබේ සබැඳුමට බාධා කිරීමක් නිසා විය හැක. <ph name="BEGIN_VIEW_CERTIFICATE_LINK" />සහතිකය බලන්න<ph name="END_VIEW_CERTIFICATE_LINK" /></translation>
+<translation id="8643073368733560980">ඔබ පුරනය වී සිටින බැවින් Jatter ඔබට ඔබේ කාඩ්පත් ඔබේ Google ගිණුමට සුරැකීම පිරිනමයි. ඔබට මෙම හැසිරීම සැකසීම් තුළ වෙනස් කළ හැක. කාඩ්පත් හිමිකරුගේ නම ඔබේ ගිණුමෙන් ලැබේ.</translation>
 <translation id="8821498722635066276">ආරක්ෂාව පවත්වා ගැනීමට, ඔබේ සංවිධානය Jatter හි මුරපද නැවත භාවිත කිරීමට ඉඩ නොදේ. පරිශීලක පෞද්ගලිකත්වය ආරක්ෂා කිරීම සඳහා Jatter හි මුරපද සංකේතනය කර ඇත.</translation>
 <translation id="883171977615514504"><ph name="CUSTOMIZE_CHROME_FONTS_FOCUSED_FRIENDLY_MATCH_TEXT" />, Jatter තුළ අකුරු වර්ග තරම සහ මුහුණත අභිරුචිකරණය කිරීමට Tab ඔබා අනතුරුව Enter ඔබන්න</translation>
 <translation id="8853431071138957430">Jatter ඉඟි බොත්තම අස් කරන්න, අස් කිරීමට Enter ඔබන්න</translation>
 <translation id="8875002305122837932">Jatter ඔබට ඔබේ Google ගිණුම ආරක්‍ෂා කිරීමටත් ඔබේ මුරපදය වෙනස් කිරීමටත් ඔබට උදවු කළ හැක.</translation>
+<translation id="8929644299895222268">Jatter හි ගෙවීම් යෙදුම ක්‍රියා විරහිත කිරීමට, ඔබේ <ph name="BEGIN_LINK1" />ගෙවීම් සැකසීම්<ph name="END_LINK1" /> වෙත යන්න</translation>
 <translation id="8935581197621239581">Jatter වෙතින් පෝරම යෝජනා ඉවත් කරන්නද?</translation>
 <translation id="8944223134312621739">Jatter ආරක්ෂක පරීක්ෂා බොත්තම වෙත යන්න, සැකසීම් තුළ Jatter ආරක්ෂක පරීක්ෂා පිටුවට පිවිසීමට සක්‍රිය කරන්න</translation>
 <translation id="8950263190974688132"><ph name="SITE" /> සාමාන්‍යයෙන් ඔබගේ තොරතුරු ආරක්ෂා කිරීමට සංකේතනය භාවිත කරයි. මෙම අවස්ථාවේ දී Jatter <ph name="SITE" /> වෙත සබැඳීමට උත්සාහ කළ විට, වෙබ් අඩවිය අසාමාන්‍ය සහ වැරදි අක්තපත්‍ර ආපසු එවයි. ප්‍රහාරකයෙක් <ph name="SITE" /> මෙන් ඇඟවීමට උත්සාහ කරමින් සිටින විට, හෝ Wi-Fi පිරීම් තිරයට බාධා වූ විට මෙය සිදු විය හැකිය. දත්ත කිසිවක් හුවමාරු කර ගැනීමට පෙර Jatter සබැඳුම නතර කළ නිසා ඔබගේ තොරතුරු තවමත් සුරක්ෂිතය.</translation>

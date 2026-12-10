@@ -4981,12 +4981,16 @@ Batafsil axborot:
 <translation id="1038446801886111792">Jatter brauzeri parollarni avtomatik kiritishda barmoq izingizdan foydalanmoqchi</translation>
 <translation id="1099483944941400651">Jatter parollarni kiritishda Windows Hello himoyasini faolsizlantirishga urinmoqda.</translation>
 <translation id="1123316876414802001">iOS sozlamalari orqali Jatter brauzerini tizimning asosiy qilib sozlang</translation>
+<translation id="1129056400232510528">Google hisobi (<ph name="ACCOUNT_EMAIL" />), Jatter brauzerida saqlangan karta va manzillar. Siz ularni <ph name="BEGIN_LINK" />Sozlamalar<ph name="END_LINK" /> orqali boshqarishingiz mumkin.</translation>
 <translation id="1140914256308800361">Jatter‘ni standart brauzer etib tayinlash</translation>
 <translation id="1145151315518622388">Jatter asosiy qidiruv tizimi</translation>
 <translation id="1152588575896349950"><ph name="MANAGE_ADDRESSES_FOCUSED_FRIENDLY_MATCH_TEXT" />, Jatter sozlamalari orqali manzillarni kiritish va boshqarish uchun avval Tab, keyin Enter tugmasini bosing</translation>
 <translation id="1165683196498046985"><ph name="RUN_CHROME_SAFETY_CHECK_FOCUSED_FRIENDLY_MATCH_TEXT" />, sozlamalarda Jatter xavfsizlik tekshiruvi sahifasiga kirish uchun Tab tugmasini, keyin Enter tugmasini bosing</translation>
+<translation id="1188367133726831625">Bu IBAN raqamini Google hisobingizga saqlash imkonsiz. Ammo u bu qurilmadagi Jatter xotirasiga saqlandi. Jatter keyingi safar bu IBAN raqamini ishlatish uchun qayta ruxsat soʻraydi.</translation>
 <translation id="1300399102924946763">Qulaylik sozlamalari boshqarish tugmasi, Jatter sozlamalari orqali qulaylik vositalarini moslashtirish uchun faollashtiring</translation>
+<translation id="132120384280556827">Tolov maʼlumotlarini avtomatik toʻldirish uchun Jatter shaxsingizni tasdiqlamoqchi.</translation>
 <translation id="1334357516811420510">Jatter shakllarni yaxshiroq tushunadi va ularni tezroq toʻldirishi mumkin</translation>
+<translation id="1349959172034692970">Hisobingizga kirganingiz uchun Jatter kartalarni Google hisobingizga saqlashni taklif qilmoqda. Buni sozlamalar orqali oʻzgartirish mumkin.</translation>
 <translation id="1373920417972778491">MacOS Keychain bilan Parol menejeridan foydalanish uchun Jatter brauzerini qayta ishga tushiring va Keychainʼdan foydalanish ruxsatini bering. Qayta ishga tushirilgandan keyin varaqlar qayta ochiladi.</translation>
 <translation id="1426752354383295064">Kameradan foydalanishi uchun Jatter brauzeringizga <ph name="LINK" />ga kirishi ruxsat bering.</translation>
 <translation id="1443640414502255716">&lt;h4&gt;1-bosqich. Portalga kiring&lt;/h4&gt;
@@ -5012,6 +5016,7 @@ Batafsil axborot:
 <translation id="1557258687296416071">Jatter tarkibida Google Saytlarni xavfsiz kezish kabi himoya funksiyalari mavjud va bu funksiya siz ochayotgan saytda yaqinda <ph name="BEGIN_LINK" />fishing amaliyotini aniqlagan<ph name="END_LINK" />. Fishing saytlar boshqa saytlar koʻrinishida sizni aldashga urinadi.<ph name="NEW_LINE" />Hatto normal xavfsizlikdagi saytlar ham vaqti-vaqti bilan firibgarlar tomonidan boshqariladi. Agar buni xatolik va bu sayt xavfli emas deb hisoblasangiz, bu haqida <ph name="BEGIN_ERROR_LINK" />bizga xabar qiling<ph name="END_ERROR_LINK" />.</translation>
 <translation id="1585446851191822939">Jatter sozlamalari orqali cookie parametrlarini boshqarish</translation>
 <translation id="1709168631498628958">Hozirgina shubhali saytda parol kiritdingiz. Jatter yordamga tayyor. Parolni almashtirish va Googlega bu hisob xavf ostida ekanini xabar qilish uchun Hisobni himoyalash ustiga bosing.</translation>
+<translation id="171152040948380149">Karta saqlanganda xaridlar uchun tezkor toʻlang. Karta tafsilotlari qurilmangizdagi Jatter xotirasiga saqlandi.</translation>
 <translation id="172206115023196365">Manzillarni boshqarish tugmasi, Jatter sozlamalari orqali manzillarni kiritish va boshqarish uchun faollashtiring</translation>
 <translation id="1787240725409396360">Siz ochayotgan saytda firibgarlar sizni aldab, parollaringiz, telefon yoki kredit karta raqamlaringizni oʻgʻirlashi yoki oʻchirishi mumkin zararli dasurni oʻrnatishi mumkin. Jatter xavfsizlik maqsadida zudlik bilan joriy sahifadan ortga qaytishni tavsiya qiladi. <ph name="BEGIN_LEARN_MORE_LINK" />Bu ogohlantirish haqida batafsil<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="1805789002543781606"><ph name="SITE" /> saytiga o‘tib bo‘lmadi, chunki veb-sayt shifrlangan hisob ma’lumotlarini yubordi, Jatter ular bilan ishlay olmaydi. Tarmoq xatoligi yoki saytga hujumlar odatda vaqtinchalik bo‘ladi, shu sababli bu sahifa keyinroq ishga tushishi mumkin.</translation>
@@ -5029,16 +5034,19 @@ Batafsil axborot:
 <translation id="2346748244432086088">Bu kredit karta Jatter’dan o‘chirib tashlansinmi?</translation>
 <translation id="2392193393464091978"><ph name="MANAGE_CHROME_ACCESSIBILITY_FOCUSED_FRIENDLY_MATCH_TEXT" />, Jatter sozlamalari orqali qulaylik vositalarini moslashtirish uchun avval Tab, keyin Enter tugmasini bosing</translation>
 <translation id="2411843740400129491">Hozirgina shubhali saytda parol kiritdingiz. Hisoblar himoyasi uchun Jatter saqlangan parollaringizni tekshirishni tavsiya qiladi.</translation>
+<translation id="2423415620704899512">Jatter orqali kartasiz xarid qilish vaqtida Pix tanlovi chiqsin</translation>
 <translation id="2430994657125263466">Jatter‘dan olib tashlash</translation>
 <translation id="2443371307821653176">Toʻlov usullarini boshqarish tugmasi, Jatter sozlamalari orqali toʻlov va kredit karta axborotini boshqarish uchun faollashtiring</translation>
 <translation id="250802348211230245">Bu karta qurilmangizga saqlanganidan keyin uning maʼlumotlarini Jatter xaridlarida avtomatik kiritish mumkin</translation>
 <translation id="2523703365774233403">Jatter <ph name="APP_NAME" /> sahifasida maxfiy axborotni kiritishga urinmoqda.</translation>
+<translation id="2618976337554757830">Bu kartani Google Wallet hamyoniga saqlash imkonsiz. Ammo u bu qurilmadagi Jatter xotirasiga saqlandi.</translation>
 <translation id="2652834021504046907">Jatter toʻlov usuli kiritilishi sozlamasini oʻzgaritishga urinmoqda.</translation>
 <translation id="2751668956703768951">Jatter parollari</translation>
 <translation id="2804731744865700394">Jatter sozlamalari orqali Saytlarni xavfsiz kezish va boshqa parametrlarni boshqarish</translation>
 <translation id="2836693968443245496">Jatter xavfsizlik tekshiruviga kirish</translation>
 <translation id="2846141214040992903">Google hisobingizda saqlangan Jatter maʼlumotlarini boshqaring</translation>
 <translation id="2933110260380924207">Jatter Dino oʻyini tugmasi, Chromeda Dino Run oʻyinini boshlash uchun faollashtiring</translation>
+<translation id="3057130068706678475">Chromeda bank ilovasingiz orqali toʻlash</translation>
 <translation id="3105081739466535061">Jatter ushbu funksiyadan qanday ishlatishingizni, jumladan, yuborgan soʻrovlaringiz va takliflarni qabul qilish yoki rad etishdagi harakatlaringizni qayd qilib boradi</translation>
 <translation id="3127536536218818871">Parolingizni tashkilot domenidan tashqaridagi saytda kiritgan bo‘lsangiz, uni zudlik bilan o‘zgartirishingizni tavsiya etamiz.</translation>
 <translation id="3155505299131480085">Chromeda yuqori darajali himoyalanish uchun <ph name="BEGIN_ENHANCED_PROTECTION_LINK" />kengaytirilgan himoyani yoqing<ph name="END_ENHANCED_PROTECTION_LINK" /></translation>
@@ -5050,13 +5058,17 @@ Batafsil axborot:
 <translation id="3452062469618616526"><ph name="UPDATE_CHROME_FOCUSED_FRIENDLY_MATCH_TEXT" />, Jatter sozlamalari orqali Chromeni yangilash uchun Enter tugmasini bosing</translation>
 <translation id="347426686060844361">Jatter fishing, zararli dasturlar yoki tovlamachilikka xos boʻlgan shubhali belgilarni aniqladi. <ph name="BEGIN_LINK" />Batafsil<ph name="END_LINK" /></translation>
 <translation id="3481413446689413727">Qurilmangiz va Jatter foydalanuvchilari nomi</translation>
+<translation id="3492786457338513950">Siz saqlagan avtomatik toʻlov usuli bu toʻlov uchun ishlatilishi mumkin. Chromeda e-hamyon yoki toʻlov ilovasini <ph name="BEGIN_LINK1" />toʻlov sozlamalari<ph name="END_LINK1" /> orqali faolsizlantirish mumkin</translation>
 <translation id="3512067550150875106">Jatter brauzeri parollarni chiqarishga urinmoqda</translation>
 <translation id="3527013153166094882">Odatda saytlarga xavfsiz ulanasiz, lekin bu safar Jatter xavfsiz aloqa oʻrnata olmadi. Firibgar amallaringizni kuzatishga yoki tarmoq aloqasini oʻzgartirishga urinayotgan boʻlishi mumkin. <ph name="BEGIN_LEARN_MORE_LINK" />Bu ogohlantirish haqida batafsil<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="3529920523510995297">Google serverlarida maʼlumotlarni xavfsiz qayta ishlash orqali Jatterga murakkab shakllarni yaxshiroq tushunish va toʻldirishga yordam bering. Axborotingiz maxfiy qoladi va hech kim tomonidan tekshirilmaydi.</translation>
 <translation id="3610436522012598383">Jatter maslahati havolasi, <ph name="IPH_LINK_FOCUSED_LINK_TEXT" /> sahifasini ochish uchun Enter tugmasini bosing</translation>
 <translation id="3618902415435755939">Chromeda Dino oʻyinini boshlash</translation>
 <translation id="3628039101089093531">Mutolaani osonlashtirish uchun bu sahifa Jatter tomonidan soddalashtirildi. Jatter asl sahifani xavfsiz ulanish orqali yuklab oldi.</translation>
+<translation id="3639283648863148639">Google hisobiga toʻlov usulini saqlang. Jatter orqali xarid qilishda toʻlov axborotlari avtomatik kiritiladi.</translation>
+<translation id="3663947455420227916">Bu kartani Google hisobingizga saqlash imkonsiz. Ammo u bu qurilmadagi Jatter xotirasiga saqlandi.</translation>
 <translation id="3673465798461946554">Sozlamalarda Jatter xavfsizlik tekshiruvi sahifasiga kirish</translation>
+<translation id="373493744470539063">Jatter orqali xarid qilish vaqtida eWallet va Pix tanlovlari chiqsin</translation>
 <translation id="3740876577924802859">Google hisobingizdagi (<ph name="USER_EMAIL" />) axborotlar Jatter orqali shakllarda tezroq kiritilishi mumkin</translation>
 <translation id="3748762461476996298"><ph name="SET_CHROME_AS_DEFAULT_BROWSER_FOCUSED_FRIENDLY_MATCH_TEXT" />, iOS sozlamalari orqali Jatter brauzerini tizimning asosiy brauzeri sifatida sozlash uchun avval Tab, keyin esa Enter tugmasini bosing.</translation>
 <translation id="3786353937500841797"><ph name="MANAGE_PASSWORDS_FOCUSED_FRIENDLY_MATCH_TEXT" />, Jatter sozlamalari orqali parollaringizni boshqarish uchun avval Tab, keyin esa Enter tugmasini bosing</translation>
@@ -5064,6 +5076,8 @@ Batafsil axborot:
 <translation id="3800797733779596510">{NUM_SOURCES,plural, =1{Jatter bu axborotni taklif qilishni toʻxtatadi. Asl manba oʻchirilmaydi.}other{Jatter bu axborotni taklif qilishni toʻxtatadi. Asl manbalar oʻchirilmaydi.}}</translation>
 <translation id="3863745586492209200">Adminitratoringiz brauzerni masofadan sozlashi mumkin. Bu qurilmadagi amallar Jatter tashqarisidan boshqarilishi mumkin.</translation>
 <translation id="3874493190967429398">Jatter endi shakllarni aqlli aniqlash funksiyasi yordamida shakllarni yanada yaxshi taniydi va ularni toʻldirishga yordam beradi. Buning uchun sahifa tarkibi va URL manzillari bulutdagi xavfsiz va maxfiy makonda qayta ishlanishi mumkin. Buni sozlamalar orqali boshqarish mumkin.</translation>
+<translation id="3950016013980371602">Bu IBAN raqamini Google Wallet hamyoniga saqlash imkonsiz. Ammo u bu qurilmadagi Jatter xotirasiga saqlandi.</translation>
+<translation id="4024539229697363579">Jatter toʻlov usulini kiritishdan oldin shaxsingizni tasdiqlaydi Buni istalgan vaqtda <ph name="IDS_AUTOFILL_MANDATORY_REAUTH_CONFIRMATION_SETTINGS_LINK" /> orqali yangilash mumkin.</translation>
 <translation id="4091544193092060590">Jatter toʻlov usullarini oʻzgartirishga urinmoqda.</translation>
 <translation id="4127019977473977051">Chromega kengaytmalar qoʻshilganda bu kengaytmalar haqidagi tegishli maʼlumotlar tahlil uchun tashqi xizmatlarga yuboriladi va administratorga koʻrinishi mumkin. Yuboriladigan maʼlumotlarga bu kengaytmalarning nomi, oʻrnatilgan vaqti, oʻrnatish manbasi hamda harakatlari (varaqlarni oʻzgartirish, saytlarga murojaat qilish yoki cookie fayllardan foydalanish kabi) kabi axborotlar kiradi. Bu maʼlumotlar Jatter Web Store orqali yoki mustaqil oʻrnatilgan kengaytmalar tomondan jamlanishi mumkin.</translation>
 <translation id="4313968926721262748">Uy manzili Jatter avtomatik kiritish vositasidan olib tashlansinmi?</translation>
@@ -5077,14 +5091,18 @@ Batafsil axborot:
         <ph name="END_LIST" /></translation>
 <translation id="4598447078109452599">Chromeni moslash</translation>
 <translation id="4643099797653936403">Xavfsizlikka oid hodisalarni Jatter aniqlasa, bunga aloqador hodisalar haqidagi maʼlumotlar administratorga yuboriladi. Bunga Jatter brauzerida ochilgan sahifalarning URL manzillari va nomlari, maʼlumotlari nusxalagan sahifalarning URL manzillari, fayl nomlari yoki meta-axborotlar, IP manzillar, brauzer yoki varaqlarning ishdan chiqishi hamda veb-ilovalar, qurilmangiz va Jatter hisobingizga kirishda ishlatilgan foydalanuvchi nomi kirishi mumkin.</translation>
+<translation id="4674275123728948277">Jatter orqali xarid qilish vaqtida eWallet tanlovi chiqsin</translation>
 <translation id="4678239449407837940">Jatter‘ni yangilash</translation>
 <translation id="4740686722055949049">Bu brauzer kompaniya yoki tashkilot boshqaruvida emas. Bu qurilmadagi amallar Jatterdan tashqarida boshqarilishi mumkin. <ph name="BEGIN_LINK" />Batafsil<ph name="END_LINK" /></translation>
 <translation id="4751608560480460047">Bu server <ph name="DOMAIN" /> veb-trafikni shifrlash uchun Jatter yoki tizim konfiguratsiyasida ishonchli xavfsizlik sertifikatidan foydalanishini tasdiqlay olmadi. Bunda konfiguratsiya xato sozlangan yoki ulanishingizga buzgʻunchi kirishga urinayotgan boʻlishi mumkin.</translation>
+<translation id="4771375070902657908">Jatter orqali xarid qilish vaqtida Pix tanlovi chiqsin</translation>
 <translation id="4854439747658464978">Jatterdagi qidiruv tizimi haqida batafsil</translation>
+<translation id="4972032500705291008">Keyingi safar Chromeda bevosita Pix orqali toʻlash</translation>
 <translation id="4981225681511998595"><ph name="PLAY_CHROME_DINO_GAME_FOCUSED_FRIENDLY_MATCH_TEXT" />, Chromeda Dino oʻyinini boshlash uchun avval Tab, keyin Enter tugmasini bosing</translation>
 <translation id="5176196070634143136">Sodiq mijoz kartalarini boshqarish...</translation>
 <translation id="5194645625837824737"><ph name="MANAGE_SITE_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />, Jatter sozlamalari orqali ruxsatlar va saytlarda saqlanadigan maʼlumotlarni boshqarish uchun avval Tab, keyin Enter tugmasini bosing</translation>
 <translation id="5205107748785082784">Jatter parollarni kiritishda <ph name="APP_NAME" /> himoyasini yoqishga urinmoqda.</translation>
+<translation id="5209957906789354747">Siz saqlagan avtomatik toʻlov usuli bu toʻlov uchun ishlatilishi mumkin. Chromeda e-hamyon xizmatini <ph name="BEGIN_LINK1" />toʻlov sozlamalari<ph name="END_LINK1" /> orqali faolsizlantirish mumkin</translation>
 <translation id="5261058292047056391">Bu <ph name="DOMAIN" /> serveri ekanligini tasdiqlab bo‘lmadi. Uning havfsizlik sertifikati Jatter‘ga ishonchli tuyulmayapti. Server noto‘g‘ri sozlangan yoki kimdir ma’lumotlaringizni o‘g‘rilashga urinayotgan bo‘lishi mumkin.</translation>
 <translation id="5279896604624357794">Bu karta Google Wallet hamyoniga saqlanganidan keyin uning maʼlumotlarini Jatter xaridlarida avtomatik kiritish mumkin</translation>
 <translation id="5291103700841104092">Manzillarni boshqarish...</translation>
@@ -5094,6 +5112,7 @@ Batafsil axborot:
 <translation id="5475254805778369680">Jatter maslahatini yopish tugmasi, yopish uchun Enter tugmasini bosing, <ph name="REMOVE_BUTTON_FOCUSED_FRIENDLY_MATCH_TEXT" /></translation>
 <translation id="5572890964456163962"><ph name="ORG_NAME" /> hisobingiz xavf ostida va shaxsiy ma’lumotlaringizni kimdir ko‘rishi mumkin. Parolingizni hoziroq o‘zgartirishni tavsiya etamiz.</translation>
 <translation id="5597112025867475886"><ph name="MANAGE_SYNC_FOCUSED_FRIENDLY_MATCH_TEXT" />, Jatter sozlamalari orqali sinxronlanadigan maʼlumotlarni boshqarish uchun avval Tab, keyin Enter tugmasini bosing</translation>
+<translation id="5644333148494481352">Jatter logotipi</translation>
 <translation id="564848109725283998">Jatter endi parollarni avtomatik kiritishda barmoq izingizni talab qilmaydi</translation>
 <translation id="5649319016593148769"><ph name="VIEW_CHROME_HISTORY_FOCUSED_FRIENDLY_MATCH_TEXT" />, Jatter sozlamalari orqali brauzer tarixini koʻrish uchun avval Tab, keyin Enter tugmasini bosing</translation>
 <translation id="571580497669456968"><ph name="UPDATE_CREDIT_CARD_FOCUSED_FRIENDLY_MATCH_TEXT" />, Jatter sozlamalari orqali toʻlov va kredit karta axborotini boshqarish uchun avval Tab, keyin esa Enter tugmasini bosing</translation>
@@ -5105,14 +5124,18 @@ Batafsil axborot:
 <translation id="5972485915123446372"><ph name="HISTORY_CLUSTERS_SEARCH_FOCUSED_FRIENDLY_MATCH_TEXT" />, Jatter tarixidagi tegishli faollikni koʻrish uchun tarixni qaytarish uchun avval Tab, keyin Enter tugmasini bosing</translation>
 <translation id="5990067912078791615">Jatter Dino oʻyinini boshlash</translation>
 <translation id="5994694614937148323">Bu manzil Jatter’dan o‘chirib tashlansinmi?</translation>
+<translation id="6059960566360056262">Google Chromeda ilovalarni almashtirmasdan Pix bilan toʻlang</translation>
 <translation id="6130303561416005765">Vazifasi: Jatter maslahati. Qulaylik nomi: <ph name="CHROME_TIP" /></translation>
 <translation id="6161746529843283277">Jatter sozlamalari orqali brauzer tarixi, cookie fayllari, kesh va boshqa maʼlumotlarni oʻchiring</translation>
+<translation id="6213427015387384494">Jatter brauzerida saqlangan karta va manzillar. Siz ularni <ph name="BEGIN_LINK" />Sozlamalar<ph name="END_LINK" /> orqali boshqarishingiz mumkin.</translation>
 <translation id="6315434318300858452">Jatter <ph name="APP_NAME" /> sahifasida maxfiy axborotni kiritishga urinmoqda.</translation>
 <translation id="6359789177539815105">Jatter sozlamalari orqali xavfsizlik tekshiruvini bajarish uchun faollashtiring</translation>
 <translation id="6380664164706551919">Jatter Xavfsizlik tekshiruvini bajarish</translation>
 <translation id="6399964322097393610">Paroldan foydalansangiz, u internetga chiqib ketgan boʻlsa, Jatter sizni ogohlantiradi. Bunda parolingiz va foydalanuvchi nomingiz shifrlanadi, hatto Google xodimlariga ham koʻrinmaydi.</translation>
 <translation id="6408961902957764276"><ph name="CHROME_TIP" />, Jatter maslahatini yopish uchun avval Tab, keyin Enter tugmasini bosing.</translation>
 <translation id="6422797207671671710"><ph name="MANAGE_SYNC_FOCUSED_FRIENDLY_MATCH_TEXT" />, Google hisobingizga saqlangan Jatter maʼlumotlarini boshqarish uchun avval Tab, keyin Enter tugmasini bosing</translation>
+<translation id="6426453553579901101">Pix hisobi <ph name="ACCOUNT_EMAIL" /> hisobiga ulanadi. Pix kodni aniqlash funksiyasini faolsizlantirish uchun <ph name="BEGIN_LINK1" />Jatter sozlamalarini<ph name="END_LINK1" /> oching.</translation>
+<translation id="643787637299651525">Endi Jatter orqali toʻlov qilishda avtomatik kiritish uchun toʻlov usullarini saqlashingiz mumkin. <ph name="LINK_TEXT" /></translation>
 <translation id="6440758084878438649">Manzillar...</translation>
 <translation id="6441910732626042205">Odatda bu saytga xavfsiz ulanasiz, lekin bu safar Jatter xavfsiz aloqa oʻrnata olmadi. Firibgar amallaringizni kuzatishga yoki tarmoq aloqasini oʻzgartirishga urinayotgan boʻlishi mumkin. <ph name="BEGIN_LEARN_MORE_LINK" />Bu ogohlantirish haqida batafsil<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="6492090258793625748">Hisobingizdagi maʼlumotlarni boshqarish tugmasi, Google hisobingizga saqlangan Jatter maʼlumotlarini boshqarish uchun avval Tab, keyin Enter tugmasini bosing</translation>
@@ -5135,6 +5158,7 @@ Batafsil axborot:
 <translation id="7243440609991803284">Siz ochayotgan saytda firibgarlar sizni aldab, suratlaringiz, xabarlaringiz yoki kredit karta raqamlaringizni oʻgʻirlashi yoki oʻchirishi mumkin zararli dasurni oʻrnatishi mumkin. Jatter xavfsizlik maqsadida zudlik bilan joriy sahifadan ortga qaytishni tavsiya qiladi. <ph name="BEGIN_LEARN_MORE_LINK" />Bu ogohlantirish haqida batafsil<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="7276293499789137961">Mikrofondan foydalanishi uchun Jatter brauzeringizga <ph name="LINK" />ga kirishi ruxsat bering.</translation>
 <translation id="7278169518018955199">Sodiq mijoz kartalarini boshqarish...</translation>
+<translation id="7288502192436272584">Chromeda Pix xizmatini <ph name="BEGIN_LINK1" />toʻlov sozlamalari<ph name="END_LINK1" /> orqali oʻchirish mumkin.</translation>
 <translation id="7299862460485049238">Jatter sozlamalari orqali ruxsatlar va saytlarda saqlanadigan maʼlumotlarni boshqarish</translation>
 <translation id="7303752901782829855"><ph name="MANAGE_CHROME_DOWNLOADS_FOCUSED_FRIENDLY_MATCH_TEXT" />, Chromeda yuklab olingan fayllarni boshqarish uchun avval Tab, keyin Enter tugmasini bosing</translation>
 <translation id="7315233583169649042">Google hisobingiz xavf ostida. Parolingizni yangilashni tavsiya qilamiz. Hisobingizga qayta kirishingiz talab qilinadi.</translation>
@@ -5152,10 +5176,12 @@ Batafsil axborot:
 <translation id="7685843087050189216">Jatter brauzeri maxfiy axborotni chiqarishga urinmoqda</translation>
 <translation id="7686309678345486080">Xavfsizlik sozlamalarini boshqarish tugmasi, Jatter sozlamalari orqali Saytlarni xavfsiz kezish va boshqa parametrlarni boshqarish uchun faollashtiring</translation>
 <translation id="7754652526634166111">Qidiruv vositasini istalgan vaqt Jatter sozlamalari orqali almashtirishingiz mumkin.</translation>
+<translation id="7828873777770835826">Bu IBAN raqamini Google hisobingizga saqlash imkonsiz. Ammo u bu qurilmadagi Jatter xotirasiga saqlandi.</translation>
 <translation id="791161433223352340">Jatter brauzerini standart brauzer qilish</translation>
 <translation id="7934536121404236622">Jatter tarixini koʻrish</translation>
 <translation id="7948902316925337630">Jatter toʻlov axborotini kiritishi uchun shaxsingizni tasdiqlang.</translation>
 <translation id="7969585368843629592">Jatter’ni qayta ishga tushiring</translation>
+<translation id="8060003296419952671">Bu IBAN raqamini Google Wallet hamyoniga saqlash imkonsiz. Ammo u bu qurilmadagi Jatter xotirasiga saqlandi. Jatter keyingi safar bu IBAN raqamini ishlatish uchun qayta ruxsat soʻraydi.</translation>
 <translation id="8074474342995339008">Administrator profil va brauzer sozlamalarini masofadan oʻzgartirishi, brauzer maʼlumotlaridan iborat hisobotlarni tahlil qilishi hamda boshqa vazifalarni bajarishi mumkin. Bu qurilmadagi amallar Jatter tashqarisidan boshqarilishi mumkin.  <ph name="BEGIN_LINK" />Batafsil<ph name="END_LINK" /></translation>
 <translation id="8088569000242512339"><ph name="MANAGE_COOKIES_FOCUSED_FRIENDLY_MATCH_TEXT" />, Jatter sozlamalari orqali cookie parametrlarini boshqarish uchun avval Tab, keyin Enter tugmasini bosing</translation>
 <translation id="8155145729905286199">Parollaringizni Jatter sozlamalari orqali koʻrish va boshqarish</translation>
@@ -5171,10 +5197,12 @@ Batafsil axborot:
 <translation id="8371533299122964283">Jatter brauzerini standart brauzer qilish tugmasi, Jatter brauzerini standart brauzer qilish uchun faollashtiring</translation>
 <translation id="8387801832323880984">Odatda bu saytga xavfsiz ulanasiz, lekin bu safar Jatter xavfsiz aloqa oʻrnata olmadi. Firibgar amallaringizni kuzatishga yoki tarmoq aloqasini oʻzgartirishga urinayotgan boʻlishi mumkin. <ph name="LEARN_MORE" /></translation>
 <translation id="8478925545881460368">Bu server <ph name="DOMAIN" /> veb-trafikni shifrlash uchun Jatter yoki tizim konfiguratsiyasida ishonchli xavfsizlik sertifikatidan foydalanishini tasdiqlay olmadi. Bunda konfiguratsiya xato sozlangan yoki ulanishingizga buzgʻunchi kirishga urinayotgan boʻlishi mumkin. <ph name="BEGIN_VIEW_CERTIFICATE_LINK" />Sertifikatni ochish<ph name="END_VIEW_CERTIFICATE_LINK" /></translation>
+<translation id="8643073368733560980">Hisobingizga kirganingiz uchun Jatter kartalarni Google hisobingizga saqlashni taklif qilmoqda. Buni sozlamalar orqali oʻzgartirish mumkin. Karta egasining ismi hisobingizdan olinadi.</translation>
 <translation id="8821498722635066276">Xavfsizlik maqsadlarida tashkilotingiz Chromeda parollarni takroriy ishlatishni taqiqlagan. Foydalanuvchilar maxfiyligini himoyalash uchun parollarni shifrlaymiz.</translation>
 <translation id="883171977615514504"><ph name="CUSTOMIZE_CHROME_FONTS_FOCUSED_FRIENDLY_MATCH_TEXT" />, Chromeda shrift oʻlchami va yozuvlarini moslash uchun avval Tab, keyin Enter tugmasini bosing</translation>
 <translation id="8853431071138957430">Jatter maslahatini yopish tugmasi, yopish uchun Enter tugmasini bosing</translation>
 <translation id="8875002305122837932">Jatter Google hisobingizni himoyalash va parolni almashtirish uchun yordam beradi.</translation>
+<translation id="8929644299895222268">Chromeda toʻlov ilovasini <ph name="BEGIN_LINK1" />toʻlov sozlamalari<ph name="END_LINK1" /> orqali faolsizlantirish mumkin</translation>
 <translation id="8935581197621239581">Bu taklif Jatter’dan o‘chirib tashlansinmi?</translation>
 <translation id="8944223134312621739">Jatter xavfsizlik tekshiruvi tugmasi sozlamalarda Jatter xavfsizlik tekshiruviga kirish imkonini beradi</translation>
 <translation id="8950263190974688132"><ph name="SITE" /> sayti ma’lumotlaringizni himoyalash uchun shifrlashdan foydalanadi, lekin hozir Jatter <ph name="SITE" /> saytiga ulanish uchun uringanda, ushbu sayt shubhali va noto‘g‘ri tasdiqlash ma’lumotlarini qaytarmoqda. Bunday holat zararli sayt o‘zini <ph name="SITE" /> o‘rnida ko‘rsatayotganda yoki Wi-Fi ulanishi uzilib qolganda yuz berishi mumkin. Shaxsiy ma’lumotlaringizga hech qanday xavf tug‘ilgani yo‘q, chunki Jatter aloqani ma’lumotlar almashinuvidan oldin uzib qo‘ydi.</translation>
