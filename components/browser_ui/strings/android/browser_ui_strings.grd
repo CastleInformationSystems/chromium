@@ -283,7 +283,7 @@
       <message name="IDS_SEARCH" desc="The label for a search button.">
         Search
       </message>
-      <message name="IDS_SETTINGS" desc="Title for Chrome's Settings.">
+      <message name="IDS_SETTINGS" desc="Title for Jatter's Settings.">
         Settings
       </message>
       <message name="IDS_SHOW_INFO" desc="The label for a info button to show info.">
@@ -403,7 +403,7 @@
       <message name="IDS_MENU_HELP_NO_FEEDBACK" desc="Menu item for opening the help page when feedback is disabled. [CHAR_LIMIT=27]">
         Help
       </message>
-      <message name="IDS_AUTOMATICALLY_BLOCKED" desc="Description displayed next to an origin when it was placed under embargo by Chrome. This indicates to the user that the origin is blocked automatically instead of being the result of the user's decision.">
+      <message name="IDS_AUTOMATICALLY_BLOCKED" desc="Description displayed next to an origin when it was placed under embargo by Jatter. This indicates to the user that the origin is blocked automatically instead of being the result of the user's decision.">
         Automatically blocked
       </message>
 
@@ -562,11 +562,11 @@
         Cookies and other site data are used to remember you, for example to sign you in or to personalize ads. To manage cookies for all sites, see <ph name="BEGIN_LINK">&lt;link&gt;</ph>Settings<ph name="END_LINK">&lt;/link&gt;</ph>.
       </message>
       <message name="IDS_PAGE_INFO_COOKIES_BLOCKING_RESTART_TODAY_TITLE" desc="Subtitle shown on the Page Info UI when cookies are allowed temporarily, indicating how long until they are no longer allowed. Used for the Today's variation.">
-        Chrome will block cookies again today
+        Jatter will block cookies again today
       </message>
       <message name="IDS_PAGE_INFO_COOKIES_BLOCKING_RESTART_TRACKING_PROTECTION_TITLE" desc="Subtitle shown on the Page Info UI when cookies are allowed temporarily, indicating how long until they are no longer allowed.">
         {DAYS, plural,
-          =1 {Chrome will block cookies again tomorrow}
+          =1 {Jatter will block cookies again tomorrow}
           other {# days until cookies are blocked again}}
       </message>
       <message name="IDS_PAGE_INFO_COOKIES_PERMANENT_ALLOWED_TITLE" desc="A subtitle in the Page Info UI if cookies were allowed by the user and they won't be automatically blocked again the future.">
@@ -1075,7 +1075,7 @@
         Match Android font size
       </message>
       <message name="IDS_PAGE_ZOOM_INCLUDE_OS_ADJUSTMENT_SUMMARY" translateable="false" desc="Summary of the preference that allows the user to control if page zoom adjusts for OS level setting">
-        When enabled, Chrome will adjust web content size to match your Android setting
+        When enabled, Jatter will adjust web content size to match your Android setting
       </message>
       <message name="IDS_PAGE_ZOOM_ALWAYS_SHOW_PREFERENCE_TITLE" desc="Title of the preference that allows the user to always show the menu item for zoom">
         Show zoom option in main menu
@@ -1155,13 +1155,13 @@
 
       <!-- Auxiliary search Magic Stack strings -->
       <message name="IDS_AUXILIARY_SEARCH_BROWSING_DATA_MODULE_NAME" desc="Name of the auxiliary search module on NTP for browsing data donation.">
-        Get Chrome suggestions in other apps
+        Get Jatter suggestions in other apps
       </message>
       <message name="IDS_AUXILIARY_SEARCH_BROWSING_DATA_MODULE_CONTEXT_MENU_HIDE" desc="The string that is going to be part of the context menu item string to hide the auxiliary search browsing data card.">
-        Hide Get Chrome suggestions in other apps
+        Hide Get Jatter suggestions in other apps
       </message>
       <message name="IDS_AUXILIARY_SEARCH_BROWSING_DATA_MODULE_CONTENT" desc="Content of the auxiliary search module on NTP for browsing data donation.">
-        Chrome can now show you suggestions in other apps based on your browsing data, such as recent browsing history. This data is processed securely on your device. You can turn this off anytime in Chrome settings.
+        Jatter can now show you suggestions in other apps based on your browsing data, such as recent browsing history. This data is processed securely on your device. You can turn this off anytime in Jatter settings.
       </message>
       <message name="IDS_AUXILIARY_SEARCH_MODULE_NAME" desc="Name of the auxiliary search module on NTP.">
         View tabs in your app list
@@ -1170,16 +1170,16 @@
         Hide View tabs in your app list
       </message>
       <message name="IDS_AUXILIARY_SEARCH_MODULE_CONTENT" desc="Content of the auxiliary search module on NTP for a device with this feature enabled by default..">
-        Chrome now shares your recent tabs with your device. You’ll see them in your device’s app list and search results. You can turn this off anytime in Chrome settings.
+        Jatter now shares your recent tabs with your device. You’ll see them in your device’s app list and search results. You can turn this off anytime in Jatter settings.
       </message>
       <message name="IDS_AUXILIARY_SEARCH_MODULE_CONTENT_SHORT" desc="Content of the auxiliary search module on NTP for a device with this feature enabled by default..">
-        Chrome now shows your recent tabs in your device's app list and search results. You can turn this off anytime in Chrome settings.
+        Jatter now shows your recent tabs in your device's app list and search results. You can turn this off anytime in Jatter settings.
       </message>
       <message name="IDS_AUXILIARY_SEARCH_MODULE_CONTENT_DEFAULT_OFF" desc="Content of the auxiliary search module on NTP for a device with this feature disabled by default.">
-        Let Chrome share your recent tabs with your device to see them in your device's app list and search results. You can turn this on or off in Chrome settings.
+        Let Jatter share your recent tabs with your device to see them in your device's app list and search results. You can turn this on or off in Jatter settings.
       </message>
       <message name="IDS_AUXILIARY_SEARCH_MODULE_CONTENT_DEFAULT_OFF_SHORT" desc="Content of the auxiliary search module on NTP for a device with this feature disabled by default.">
-        Let Chrome show your recent tabs in your device’s app list and search results. You can turn this off anytime in Chrome settings.
+        Let Jatter show your recent tabs in your device’s app list and search results. You can turn this off anytime in Jatter settings.
       </message>
       <message name="IDS_AUXILIARY_SEARCH_MODULE_BUTTON_GO_TO_SETTINGS" desc="The text shown on the Go to settings button on the auxiliary search module on NTP.">
         Go to settings
@@ -1196,10 +1196,10 @@
 
       <!-- Educational tip module strings -->
       <message name="IDS_EDUCATIONAL_TIP_MODULE_NAME" desc="The string that is shown in settings to customize whether the educational tip card should be enabled.">
-        Chrome tips
+        Jatter tips
       </message>
       <message name="IDS_EDUCATIONAL_TIP_MODULE_CONTEXT_MENU_HIDE" desc="The string that is going to be part of the context menu item string to hide the educational tip card.">
-        Hide Chrome tips card
+        Hide Jatter tips card
       </message>
       <message name="IDS_EDUCATIONAL_TIP_MODULE_BUTTON" desc="Name of the clickable button in the educational tip module on NTP.">
         Show me how
@@ -1210,13 +1210,13 @@
       <message name="IDS_ACCESSIBILITY_EDUCATIONAL_TIP_SETUP_LIST_SEE_MORE" is_accessibility_with_no_ui="true" desc="Accessibility label of the see more button of the setup list module.">
         See more setup list
       </message>
-      <message name="IDS_USE_CHROME_BY_DEFAULT" desc="Generic title prompting the user to set Chrome as their default browser.">
-        Use Chrome by default
+      <message name="IDS_USE_CHROME_BY_DEFAULT" desc="Generic title prompting the user to set Jatter as their default browser.">
+        Use Jatter by default
       </message>
       <message name="IDS_EDUCATIONAL_TIP_DEFAULT_BROWSER_DESCRIPTION" desc="Description of the default browser section in the educational tip module on NTP.">
-        You can use Chrome any time you tap links in messages, documents and other apps
+        You can use Jatter any time you tap links in messages, documents and other apps
       </message>
-      <message name="IDS_SETUP_LIST_DEFAULT_BROWSER_PROMO_BUTTON" desc="Text on the clickable button for the default browser promo in the setup list that invites users to set Chrome as their default browser.">
+      <message name="IDS_SETUP_LIST_DEFAULT_BROWSER_PROMO_BUTTON" desc="Text on the clickable button for the default browser promo in the setup list that invites users to set Jatter as their default browser.">
         Set default
       </message>
       <message name="IDS_EDUCATIONAL_TIP_TAB_GROUP_TITLE" desc="Title of the tab group promo in the educational tip module on NTP.">
@@ -1235,7 +1235,7 @@
         Customize your homepage
       </message>
       <message name="IDS_EDUCATIONAL_TIP_NTP_THEME_DESCRIPTION" desc="Description of the NTP theme promo in the educational tip module on NTP.">
-        Make Chrome your own with custom colors and images for your homepage
+        Make Jatter your own with custom colors and images for your homepage
       </message>
       <message name="IDS_EDUCATIONAL_TIP_NTP_THEME_PROMO_BUTTON" desc="Text on the clickable button for the ntp theme promo in the Educational tip module on NTP.">
         Try it now
@@ -1247,7 +1247,7 @@
         You can delete some or all of your history, cookies, site data and more
       </message>
       <message name="IDS_EDUCATIONAL_TIP_DEFAULT_BROWSER_BOTTOM_SHEET_DESCRIPTION" desc="Description of the default browser section's bottom sheet in the educational tip module on NTP.">
-        You can now use Chrome anytime you browse or tap links in messages, documents, and other apps.
+        You can now use Jatter anytime you browse or tap links in messages, documents, and other apps.
       </message>
       <message name="IDS_EDUCATIONAL_TIP_DEFAULT_BROWSER_BOTTOM_SHEET_FIRST_STEP" desc="The first step in the bottom sheet of the default browser section within the educational tip module on the NTP.">
         On your phone, open Settings
@@ -1259,10 +1259,10 @@
         Tap Apps then tap Default apps
       </message>
       <message name="IDS_EDUCATIONAL_TIP_DEFAULT_BROWSER_BOTTOM_SHEET_THIRD_STEP" desc="The third step in the bottom sheet of the default browser section within the educational tip module on the NTP.">
-        Tap Browser app > Chrome
+        Tap Browser app > Jatter
       </message>
       <message name="IDS_EDUCATIONAL_TIP_DEFAULT_BROWSER_BOTTOM_SHEET_THIRD_STEP_ACCESSIBILITY" desc="Accessibility string that describes the third step in the bottom sheet of the default browser section within the educational tip module on the NTP.">
-        Tap Browser app then tap Chrome
+        Tap Browser app then tap Jatter
       </message>
       <message name="IDS_EDUCATIONAL_TIP_DEFAULT_BROWSER_BOTTOM_SHEET_BUTTON" desc="The name of the button in the bottom sheet of the default browser section within the educational tip module on the NTP">
         Settings
@@ -1287,10 +1287,10 @@
       </message>
 
       <!-- Sign in promo strings -->
-      <message name="IDS_EDUCATIONAL_TIP_SIGN_IN_PROMO_TITLE" desc="Title of the sign in promo that invites users to sign in to Chrome in the educational tip module on NTP.">
-        Make Chrome your own
+      <message name="IDS_EDUCATIONAL_TIP_SIGN_IN_PROMO_TITLE" desc="Title of the sign in promo that invites users to sign in to Jatter in the educational tip module on NTP.">
+        Make Jatter your own
       </message>
-      <message name="IDS_EDUCATIONAL_TIP_SIGN_IN_PROMO_DESCRIPTION" desc="Description of the sign in promo that invites users to sign in to Chrome in the educational tip module on NTP.">
+      <message name="IDS_EDUCATIONAL_TIP_SIGN_IN_PROMO_DESCRIPTION" desc="Description of the sign in promo that invites users to sign in to Jatter in the educational tip module on NTP.">
         Sign in to easily continue on all your devices
       </message>
 
@@ -1301,7 +1301,7 @@
         Enhance your security
       </message>
       <message name="IDS_EDUCATIONAL_TIP_ENHANCED_SAFE_BROWSING_DESCRIPTION" desc="Description of the enhanced safe browsing promo that invites users to turn on enhanced safe browsing in the educational tip module on NTP.">
-        Get Chrome’s strongest protection against online threats
+        Get Jatter’s strongest protection against online threats
       </message>
 
       <!-- Setup list Address Bar Placement promo strings -->
@@ -1317,7 +1317,7 @@
         You’re all set!
       </message>
       <message name="IDS_SETUP_LIST_CELEBRATORY_PROMO_DESCRIPTION" desc="Description for the celebratory promo shown when all setup tasks are completed.">
-        You’ll now get the most out of Chrome on your device.
+        You’ll now get the most out of Jatter on your device.
       </message>
 
       <message name="IDS_EDUCATIONAL_TIP_BUTTON_GO_TO_SETTINGS" desc="Text on the clickable button for promos that invites users to adjust settings in the educational tip module on NTP.">
@@ -1329,11 +1329,11 @@
       </message>
 
       <!-- Setup List "See More" bottom sheet strings -->
-      <message name="IDS_GET_THE_MOST_OUT_OF_CHROME" desc="a generic promotional title for Chrome.">
-        Get the most out of Chrome
+      <message name="IDS_GET_THE_MOST_OUT_OF_CHROME" desc="a generic promotional title for Jatter.">
+        Get the most out of Jatter
       </message>
       <message name="IDS_EDUCATIONAL_TIP_SEE_MORE_BOTTOM_SHEET_DESCRIPTION" desc="Description text for the setup list bottom sheet when set up tasks are still remaining.">
-        Complete these suggested actions below to get the most out of Chrome
+        Complete these suggested actions below to get the most out of Jatter
       </message>
       <message name="IDS_EDUCATIONAL_TIP_SEE_MORE_BOTTOM_SHEET_ACCESSIBILITY_CLOSED" desc="Accessibility string that describes that the setup list bottom sheet has closed.">
         Setup sheet closed
@@ -1404,7 +1404,7 @@
         Now you can customize your homepage
       </message>
       <message name="IDS_NTP_CUSTOMIZATION_THEME_TIP_DESCRIPTION" desc="Description for the NTP theme tip bottom sheet.">
-        Make Chrome your own by choosing a custom theme
+        Make Jatter your own by choosing a custom theme
       </message>
       <message name="IDS_NTP_CUSTOMIZATION_THEME_TIP_CUSTOMIZE_BUTTON" desc="Button text for the NTP theme tip bottom sheet to go to customization.">
         Customize my homepage
@@ -1443,10 +1443,10 @@
         New tab page appearance bottom sheet opened at half height
       </message>
       <message name="IDS_NTP_CUSTOMIZATION_CHROME_COLORS_BOTTOM_SHEET_OPENED_FULL" desc="Accessibility string that describes the new tab page appearance bottom sheet is fully opened.">
-        Chrome colors bottom sheet opened at full height
+        Jatter colors bottom sheet opened at full height
       </message>
       <message name="IDS_NTP_CUSTOMIZATION_CHROME_COLORS_BOTTOM_SHEET_OPENED_HALF" desc="Accessibility string that describes the new tab page appearance bottom sheet is fully opened.">
-        Chrome colors bottom sheet opened at half height
+        Jatter colors bottom sheet opened at half height
       </message>
       <message name="IDS_NTP_CUSTOMIZATION_MAIN_BOTTOM_SHEET_CLOSED" desc="Accessibility string that describes a new tab page customization bottom sheet is closed">
         Customize your new tab page bottom sheet closed
@@ -1491,13 +1491,13 @@
         New tab page appearance bottom sheet
       </message>
       <message name="IDS_NTP_CUSTOMIZATION_THEME_BOTTOM_SHEET_DEFAULT_OPTION" desc="Title of the default option in the new tab page customization theme bottom sheet">
-        Chrome default
+        Jatter default
       </message>
       <message name="IDS_NTP_CUSTOMIZATION_THEME_BOTTOM_SHEET_UPLOAD_IMAGE_OPTION" desc="Title of the upload image option in the new tab page customization theme bottom sheet">
         Upload an image
       </message>
       <message name="IDS_NTP_CUSTOMIZATION_THEME_BOTTOM_SHEET_CHROME_COLORS_OPTION" desc="Title of the chrome colors option in the new tab page customization theme bottom sheet">
-        Chrome colors
+        Jatter colors
       </message>
       <message name="IDS_NTP_CUSTOMIZATION_THEME_BOTTOM_SHEET_THEME_COLLECTIONS_OPTION" desc="Title of the theme collections option in the new tab page customization theme bottom sheet">
         Theme collections
@@ -1514,8 +1514,8 @@
       <message name="IDS_NTP_CUSTOMIZATION_THEME_COLLECTIONS_DAILY_UPDATE" desc="Title of the toggle switch for updating theme collection background daily">
         Refresh daily
       </message>
-      <message name="IDS_NTP_CUSTOMIZATION_CHROME_COLORS_BOTTOM_SHEET" desc="Accessibility string to announce the currently displaying bottom sheet is the Chrome Colors bottom sheet." is_accessibility_with_no_ui="true">
-        Chrome Colors bottom sheet
+      <message name="IDS_NTP_CUSTOMIZATION_CHROME_COLORS_BOTTOM_SHEET" desc="Accessibility string to announce the currently displaying bottom sheet is the Jatter Colors bottom sheet." is_accessibility_with_no_ui="true">
+        Jatter Colors bottom sheet
       </message>
       <message name="IDS_NTP_CUSTOMIZATION_THEME_IMAGE_PREVIEW_PINCH_TO_RESIZE" desc="Text explaining the image could be resized by pinching it.">
         Pinch to resize
@@ -1532,31 +1532,31 @@
       <message name="IDS_NTP_CUSTOMIZATION_HINT_TO_TYPE_COLOR_HEX" desc="Hint in the edit box to ask users to type a color hex.">
         Type hex here
       </message>
-      <message name="IDS_ACCESSIBILITY_NTP_BLUE_COLOR_THEME" is_accessibility_with_no_ui="true" desc="Name of the color theme shown on the Chrome Colors bottom sheet.">
+      <message name="IDS_ACCESSIBILITY_NTP_BLUE_COLOR_THEME" is_accessibility_with_no_ui="true" desc="Name of the color theme shown on the Jatter Colors bottom sheet.">
         Blue theme
       </message>
-      <message name="IDS_ACCESSIBILITY_NTP_AQUA_COLOR_THEME" is_accessibility_with_no_ui="true" desc="Name of the color theme shown on the Chrome Colors bottom sheet.">
+      <message name="IDS_ACCESSIBILITY_NTP_AQUA_COLOR_THEME" is_accessibility_with_no_ui="true" desc="Name of the color theme shown on the Jatter Colors bottom sheet.">
         Aqua theme
       </message>
-      <message name="IDS_ACCESSIBILITY_NTP_GREEN_COLOR_THEME" is_accessibility_with_no_ui="true" desc="Name of the color theme shown on the Chrome Colors bottom sheet.">
+      <message name="IDS_ACCESSIBILITY_NTP_GREEN_COLOR_THEME" is_accessibility_with_no_ui="true" desc="Name of the color theme shown on the Jatter Colors bottom sheet.">
         Green theme
       </message>
-      <message name="IDS_ACCESSIBILITY_NTP_VIRIDIAN_COLOR_THEME" is_accessibility_with_no_ui="true" desc="Name of the color theme shown on the Chrome Colors bottom sheet.">
+      <message name="IDS_ACCESSIBILITY_NTP_VIRIDIAN_COLOR_THEME" is_accessibility_with_no_ui="true" desc="Name of the color theme shown on the Jatter Colors bottom sheet.">
         Viridian theme
       </message>
-      <message name="IDS_ACCESSIBILITY_NTP_CITRON_COLOR_THEME" is_accessibility_with_no_ui="true" desc="Name of the color theme shown on the Chrome Colors bottom sheet.">
+      <message name="IDS_ACCESSIBILITY_NTP_CITRON_COLOR_THEME" is_accessibility_with_no_ui="true" desc="Name of the color theme shown on the Jatter Colors bottom sheet.">
         Citron theme
       </message>
-      <message name="IDS_ACCESSIBILITY_NTP_ORANGE_COLOR_THEME" is_accessibility_with_no_ui="true" desc="Name of the color theme shown on the Chrome Colors bottom sheet.">
+      <message name="IDS_ACCESSIBILITY_NTP_ORANGE_COLOR_THEME" is_accessibility_with_no_ui="true" desc="Name of the color theme shown on the Jatter Colors bottom sheet.">
         Orange theme
       </message>
-      <message name="IDS_ACCESSIBILITY_NTP_ROSE_COLOR_THEME" is_accessibility_with_no_ui="true" desc="Name of the color theme shown on the Chrome Colors bottom sheet.">
+      <message name="IDS_ACCESSIBILITY_NTP_ROSE_COLOR_THEME" is_accessibility_with_no_ui="true" desc="Name of the color theme shown on the Jatter Colors bottom sheet.">
         Rose theme
       </message>
-      <message name="IDS_ACCESSIBILITY_NTP_FUCHSIA_COLOR_THEME" is_accessibility_with_no_ui="true" desc="Name of the color theme shown on the Chrome Colors bottom sheet.">
+      <message name="IDS_ACCESSIBILITY_NTP_FUCHSIA_COLOR_THEME" is_accessibility_with_no_ui="true" desc="Name of the color theme shown on the Jatter Colors bottom sheet.">
         Fuchsia theme
       </message>
-      <message name="IDS_ACCESSIBILITY_NTP_VIOLET_COLOR_THEME" is_accessibility_with_no_ui="true" desc="Name of the color theme shown on the Chrome Colors bottom sheet.">
+      <message name="IDS_ACCESSIBILITY_NTP_VIOLET_COLOR_THEME" is_accessibility_with_no_ui="true" desc="Name of the color theme shown on the Jatter Colors bottom sheet.">
         Violet theme
       </message>
       <message name="IDS_ACCESSIBILITY_UPLOAD_IMAGE" is_accessibility_with_no_ui="true" desc="Accessibility string for the uploaded image option on the new tab page.">
@@ -1592,13 +1592,13 @@
         What&apos;s New
       </message>
       <message name="IDS_WHATS_NEW_PAGE_DESCRIPTION" translateable="false" desc="Description of the what's new page.">
-        What&apos;s New in Chrome
+        What&apos;s New in Jatter
       </message>
 
       <!-- Android Advanced Protection -->
       <message name="IDS_ADVANCED_PROTECTION_MESSAGE_ENABLED_TITLE" desc="Title of message to notify user that the Android-OS Advanced-Protection mode has been enabled">
         Advanced Protection is on                                                                  </message>
-      <message name="IDS_ADVANCED_PROTECTION_MESSAGE_DESCRIPTION" desc="Description of message to notify user that Android-OS Advanced-Protection mode has changed. Informs user that the Android OS setting affects some Chrome settings.">                                                   Some Chrome settings changed
+      <message name="IDS_ADVANCED_PROTECTION_MESSAGE_DESCRIPTION" desc="Description of message to notify user that Android-OS Advanced-Protection mode has changed. Informs user that the Android OS setting affects some Jatter settings.">                                                   Some Jatter settings changed
       </message>                                                                                   <message name="IDS_ADVANCED_PROTECTION_MESSAGE_PRIMARY_BUTTON" desc="Label of button. Tapping the button sends user to page with information about which settings have changed as a result of the Android-OS Advanced-Protection mode change.">
         Details                                                                                    </message>
       <message name="IDS_HTTPS_FIRST_MODE_ENFORCED_BY_ADVANCED_PROTECTION_WARNING" desc="Message displayed on https-first-settings page notifying the user that the setting is uneditable because the setting is controlled by the Android-OS-advanced-protection setting's 'on' state">                                                                                                    This setting remains on as long as you have Advanced Protection turned on in Android Settings.

@@ -229,6 +229,12 @@ MANAGED_SINCE_M159 = [
     ('components/omnibox_pedal_ui_strings.grdp', SOURCE, SCRUB_CHROME,
      FLAG_CHROME),
     ('components/omnibox_strings.grdp', SOURCE, SCRUB_CHROME, FLAG_CHROME),
+    # Android's shared browser strings: cookie blocking, default browser setup
+    # ("Tap Browser app > Jatter"), recent tabs shared with Android, new tab
+    # page tips and colors. Its part site_settings.grdp is managed above, and
+    # its translations (browser_ui_strings_*.xtb) are an XTB family.
+    ('components/browser_ui/strings/android/browser_ui_strings.grd', SOURCE,
+     SCRUB_CHROME, FLAG_CHROME),
 ]
 FAMILIES += MANAGED_SINCE_M159
 KEEP_UPSTREAM_TRANSLATION = frozenset(
