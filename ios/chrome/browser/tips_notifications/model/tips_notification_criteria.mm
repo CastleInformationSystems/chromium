@@ -4,10 +4,8 @@
 
 #import "ios/chrome/browser/tips_notifications/model/tips_notification_criteria.h"
 
-#import "base/feature_list.h"
 #import "base/time/time.h"
 #import "components/feature_engagement/public/tracker.h"
-#import "components/jatter/core/jatter_features.h"  // JATTER(strings-d8)
 #import "components/omnibox/browser/omnibox_pref_names.h"
 #import "components/password_manager/core/browser/password_manager_util.h"
 #import "components/prefs/pref_service.h"
@@ -166,10 +164,7 @@ bool TipsNotificationCriteria::ShouldSendSetUpListContinuation() {
 }
 
 bool TipsNotificationCriteria::ShouldSendDocking() {
-  // Jatter: no Dock promotion while its animations draw Chrome's logo
-  // (strings decision D8 section 5).
-  return !FETHasEverTriggered(feature_engagement::kIPHiOSDockingPromoFeature) &&
-         !base::FeatureList::IsEnabled(jatter::kJatterHideDockingPromo);
+  return !FETHasEverTriggered(feature_engagement::kIPHiOSDockingPromoFeature);
 }
 
 bool TipsNotificationCriteria::ShouldSendOmniboxPosition() {

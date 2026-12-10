@@ -6,12 +6,10 @@
 
 #import "base/apple/bundle_locations.h"
 #import "base/apple/foundation_util.h"
-#import "base/feature_list.h"
 #import "base/notreached.h"
 #import "base/strings/string_util.h"
 #import "base/strings/sys_string_conversions.h"
 #import "base/version.h"
-#import "components/jatter/core/jatter_features.h"  // JATTER(strings-d8)
 #import "ios/chrome/browser/intelligence/features/features.h"
 #import "ios/chrome/browser/shared/ui/symbols/symbols.h"
 #import "ios/chrome/browser/whats_new/coordinator/whats_new_util.h"
@@ -167,13 +165,6 @@ NSArray<WhatsNewItem*>* WhatsNewItemsFromFileAndKey(NSString* path,
 
     WhatsNewItem* item = ConstructWhatsNewItem(entry);
     if (!item) {
-      continue;
-    }
-
-    // Jatter: no Dock tip while its animation draws Chrome's logo (strings
-    // decision D8 section 5).
-    if (item.type == WhatsNewType::kDockingBling &&
-        base::FeatureList::IsEnabled(jatter::kJatterHideDockingPromo)) {
       continue;
     }
 

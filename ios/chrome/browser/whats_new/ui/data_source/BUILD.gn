@@ -21,7 +21,6 @@ source_set("data_source") {
     "resources:screenshots_files",
     "resources:whats_new_entries_plist",
     "//base",
-    "//components/jatter/core",  # JATTER(strings-d8)
     "//ios/chrome/app/strings",
     "//ios/chrome/browser/default_browser/promo/resources:animation_files",
     "//ios/chrome/browser/intelligence/features",
@@ -45,7 +44,6 @@ source_set("unit_tests") {
     "resources:unit_tests_resources",
     "//base",
     "//base/test:test_support",
-    "//components/jatter/core",  # JATTER(strings-d8)
     "//ios/chrome/app/strings",
     "//ios/chrome/browser/whats_new/coordinator:util",
     "//testing/gtest",

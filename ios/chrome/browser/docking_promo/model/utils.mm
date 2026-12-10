@@ -4,12 +4,10 @@
 
 #import "ios/chrome/browser/docking_promo/model/utils.h"
 
-#import "base/feature_list.h"
 #import "base/strings/sys_string_conversions.h"
 #import "components/feature_engagement/public/event_constants.h"
 #import "components/feature_engagement/public/feature_constants.h"
 #import "components/feature_engagement/public/tracker.h"
-#import "components/jatter/core/jatter_features.h"  // JATTER(strings-d8)
 #import "ios/chrome/browser/default_browser/model/utils.h"
 #import "ios/chrome/browser/feature_engagement/model/tracker_factory.h"
 #import "ios/chrome/browser/promos_manager/model/constants.h"
@@ -21,13 +19,6 @@
 #import "ios/chrome/browser/start_surface/ui_bundled/start_surface_util.h"
 
 IOSDockingPromoEligibility DockingPromoEligibility(ProfileIOS* profile) {
-  // Jatter: no Dock promotion while its animations draw Chrome's logo
-  // (strings decision D8 section 5), so the promotion closes before it shows,
-  // whatever opened it.
-  if (base::FeatureList::IsEnabled(jatter::kJatterHideDockingPromo)) {
-    return IOSDockingPromoEligibility::kIneligible;
-  }
-
   feature_engagement::Tracker* tracker =
       feature_engagement::TrackerFactory::GetForProfile(profile);
 

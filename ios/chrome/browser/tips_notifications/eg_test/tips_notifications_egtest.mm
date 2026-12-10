@@ -5,7 +5,6 @@
 #import "base/strings/stringprintf.h"
 #import "base/test/ios/wait_util.h"
 #import "base/threading/platform_thread.h"
-#import "components/jatter/core/jatter_features.h"  // JATTER(strings-d8)
 #import "ios/chrome/browser/authentication/test/signin_earl_grey.h"
 #import "ios/chrome/browser/authentication/test/signin_matchers.h"
 #import "ios/chrome/browser/authentication/ui_bundled/signin/signin_constants.h"
@@ -105,9 +104,6 @@ void MaybeDismissNotification() {
   }
 
   config.features_disabled.push_back(kIOSOneTimeDefaultBrowserNotification);
-  // Jatter: testToggleTipsNotificationsMenuItem opens the Dock promotion,
-  // which Jatter hides.
-  config.features_disabled.push_back(jatter::kJatterHideDockingPromo);
 
   return config;
 }
