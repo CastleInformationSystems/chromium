@@ -5012,6 +5012,7 @@
 <translation id="1506895793707833333">お支払い方法を管理...</translation>
 <translation id="1557258687296416071">Jatter には、ブラウジング中のユーザーを保護する安全機能が組み込まれています。その一部である Google セーフ ブラウジングにより、アクセスしようとしたサイトで<ph name="BEGIN_LINK" />最近フィッシングが検出<ph name="END_LINK" />されました。フィッシング サイトは、他のサイトになりすましてユーザーを騙そうとするサイトです。<ph name="NEW_LINE" />通常は安全なサイトであっても、攻撃者によって侵害されることがあります。この情報が間違いで、このサイトに危険がないと思われる場合は、<ph name="BEGIN_ERROR_LINK" />Google までお知らせください<ph name="END_ERROR_LINK" />。</translation>
 <translation id="1709168631498628958">偽のサイトでパスワードを入力しました。Jatter を使って不正利用への対策ができます。パスワードを変更し、Google にアカウントの状況を通知するには、[アカウントを保護] をクリックしてください。</translation>
+<translation id="1787240725409396360">アクセスしようとしたサイトでは、攻撃者がユーザーを騙してソフトウェアをインストールさせたり、パスワード、電話番号、クレジット カード番号などを開示させたりする可能性があります。安全なページに戻ることを強くおすすめします。<ph name="BEGIN_LEARN_MORE_LINK" />この警告の詳細<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="1805789002543781606"><ph name="SITE" /> から送信された暗号化済みの認証情報を Jatter で処理できないため、現在このウェブサイトにアクセスできません。通常、ネットワーク エラーやネットワークへの攻撃は一時的なものです。しばらくするとページにアクセスできるようになります。</translation>
 <translation id="1823855096555775080">Jatter から候補を削除しました</translation>
 <translation id="2026063491153255134">お使いのオペレーティング システムでパスワード マネージャーを使用するには、Jatter を再起動してパソコンのパスワード マネージャーへのアクセスを許可してください。再起動すると、タブが再度開きます。</translation>
@@ -5019,6 +5020,7 @@
 <translation id="2286962478100798069">Jatter には、ブラウジング中のユーザーを保護する安全機能が組み込まれています。その一部である Google セーフ ブラウジングにより、アクセスしようとしたサイトで<ph name="BEGIN_LINK" />最近マルウェアが検出<ph name="END_LINK" />されました。</translation>
 <translation id="2346748244432086088">Jatter からクレジット カードを削除してもよろしいですか？</translation>
 <translation id="2400818836116289262">Jatter が、設定を変更する前に本人確認を行うことを求めています</translation>
+<translation id="2411843740400129491">偽のサイトでパスワードを入力しました。アカウントを保護するため、保存したパスワードをすぐに確認することをおすすめします。</translation>
 <translation id="2430994657125263466">Jatter から削除</translation>
 <translation id="250802348211230245">このカードをこのデバイスに保存すると、Jatter で購入する際に自動入力されます</translation>
 <translation id="2523703365774233403">Jatter が <ph name="APP_NAME" /> に機密情報を入力しようとしています。</translation>
@@ -5029,6 +5031,7 @@
 <translation id="3155505299131480085"><ph name="BEGIN_ENHANCED_PROTECTION_LINK" />保護強化機能をオンにする<ph name="END_ENHANCED_PROTECTION_LINK" />と、Jatter の最高レベルのセキュリティで保護できます。</translation>
 <translation id="3353523650271374382">管理者は、ユーザーのプロフィールやブラウザをリモートで変更したり、レポートを通じてブラウザに関する情報を分析したり、その他の必要なタスクを行ったりすることができます。このデバイス上のアクティビティは、Jatter の外部でも管理されている可能性があります。<ph name="BEGIN_LINK" />詳細<ph name="END_LINK" /></translation>
 <translation id="3512067550150875106">Jatter ブラウザがパスワードを表示しようとしています</translation>
+<translation id="3527013153166094882">通常はサイトに安全に接続できますが、今回は安全な接続を使用できませんでした。攻撃者がネットワーク接続を傍受するか変更しようとしている可能性があります。<ph name="BEGIN_LEARN_MORE_LINK" />この警告の詳細<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="3529920523510995297">Google のサーバーでデータを安全に処理することで、Jatter が複雑なフォームをより的確に理解して入力できるようにします。お客様の情報は非公開に保たれ、人の目に触れることはありません。</translation>
 <translation id="3740876577924802859">Google アカウント（<ph name="USER_EMAIL" />）の情報を使用して、Jatter でフォームにすばやく入力できるようにします</translation>
 <translation id="3787897650779523211">Jatter ブラウザが、設定を変更する前に本人確認を行うことを求めています</translation>
@@ -5053,6 +5056,7 @@
 <translation id="5291103700841104092">住所を管理...</translation>
 <translation id="5324697910020579054">検索エンジンは Jatter の設定でいつでも変更できます。ご希望の検索エンジンが表示されない場合は、その検索エンジンのサイトで検索してください。Jatter の設定に最近アクセスした検索エンジンとして表示され、デフォルトに設定できます。</translation>
 <translation id="5437725215386863750">Jatter から削除しますか？</translation>
+<translation id="5572890964456163962"><ph name="ORG_NAME" /> アカウントにアクセスできなくなったり、個人情報が盗まれたりする可能性があります。今すぐパスワードを変更することをおすすめします。</translation>
 <translation id="564848109725283998">Jatter ブラウザでパスワードを自動入力する際に指紋認証が不要になります</translation>
 <translation id="5804968484497875736">Google アカウント（<ph name="ACCOUNT" />）の情報を使用して、Jatter でフォームにすばやく入力できるようにします</translation>
 <translation id="5818153827230270294">Jatter には、ブラウジング中のユーザーを保護する安全機能が組み込まれています。その一部である Google セーフ ブラウジングにより、アクセスしようとしたサイトで最近<ph name="BEGIN_LINK" />有害なソフトウェアが検出<ph name="END_LINK" />されました。</translation>
@@ -5062,6 +5066,7 @@
 <translation id="5994694614937148323">Jatter からアドレスを削除してもよろしいですか？</translation>
 <translation id="6315434318300858452">Jatter ブラウザが <ph name="APP_NAME" /> に機密情報を入力しようとしています。</translation>
 <translation id="6440758084878438649">住所を管理...</translation>
+<translation id="6441910732626042205">通常はこのサイトに安全に接続できますが、今回は安全な接続を使用できませんでした。攻撃者がネットワーク接続を傍受するか変更しようとしている可能性があります。<ph name="BEGIN_LEARN_MORE_LINK" />この警告の詳細<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="650698668730177063"><ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" /> パスワードを他のサイトで再使用した場合、Jatter ではパスワードの再設定を促すメッセージが表示されます。</translation>
 <translation id="6523806858827890543">Jatter で別の自動入力サービスを使用するには、Android 設定とここでオンにします</translation>
 <translation id="6735820346851984477">Jatter が機密情報を表示しようとしています</translation>
@@ -5072,17 +5077,22 @@
 <translation id="6992398308387587571">アプリケーションが原因で、Jatter からこのサイトに安全に接続することができません</translation>
 <translation id="6998855880760840399">このカードを Google Pay で使用できるように保存すると、Jatter で購入する際に自動入力されます</translation>
 <translation id="7227026625971485498">Jatter がパスワード入力で Windows Hello を有効にしようとしています。</translation>
+<translation id="7243440609991803284">アクセスしようとしたサイトでは、攻撃者がパスワード、写真、メッセージ、クレジット カード番号などを盗んだり削除したりする有害なソフトウェアをインストールする可能性があります。安全なページに戻ることを強くおすすめします。<ph name="BEGIN_LEARN_MORE_LINK" />この警告の詳細<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="7278169518018955199">ポイントカードを管理...</translation>
 <translation id="7315233583169649042">Google アカウントにアクセスできなくなる可能性があります。Jatter で今すぐパスワードを変更することをおすすめします。変更の際には、ログインするよう求められます。</translation>
 <translation id="7343480903878203987">Jatter で保存した情報には Google ウォレットの設定が適用されます</translation>
 <translation id="7413403943200348112">お支払い方法を管理...</translation>
 <translation id="7595633333884121133">お住まいの地域の法律に基づき、Jatter ではデフォルトの検索エンジンの選択を求めるメッセージが表示されます。これらの検索エンジンはお住まいの地域で一般的に使用されているもので、順不同です。</translation>
 <translation id="7658375320664722918">Jatter で、アクセスしようとしたウェブサイトが危険と判断されました。これらの警告を改善するため、1 分間のアンケートにご協力ください。</translation>
+<translation id="7665332644563982024">組織のアカウントにアクセスできなくなったり、個人情報が盗まれたりする可能性があります。今すぐパスワードを変更することをおすすめします。</translation>
 <translation id="7685843087050189216">Jatter ブラウザが機密情報を表示しようとしています</translation>
 <translation id="7754652526634166111">検索エンジンは Jatter の設定でいつでも変更できます。</translation>
 <translation id="7948902316925337630">Jatter　でお支払い情報を入力できるよう、本人確認を行ってください。</translation>
 <translation id="7969585368843629592">Jatter の再起動</translation>
 <translation id="8248936382635214118">Jatter のパスワード保護の仕組みについて</translation>
+<translation id="8316078631880294236">アクセスしようとしたサイトでは、攻撃者がユーザーを騙してブラウジングに影響を与える（ホームページを変更する、アクセス先のサイトで余計な広告を表示するなど）有害なソフトウェアをインストールさせる可能性があります。危害を避けるため安全なページに戻ることを強くおすすめします。<ph name="BEGIN_LEARN_MORE_LINK" />この警告の詳細<ph name="END_LEARN_MORE_LINK" /></translation>
+<translation id="8365366153638540219">通常はサイトに安全に接続できますが、今回は安全な接続を使用できませんでした。攻撃者がネットワーク接続を傍受するか変更しようとしている可能性があります。<ph name="LEARN_MORE" /></translation>
+<translation id="8387801832323880984">通常はこのサイトに安全に接続できますが、今回は安全な接続を使用できませんでした。攻撃者がネットワーク接続を傍受するか変更しようとしている可能性があります。<ph name="LEARN_MORE" /></translation>
 <translation id="8478925545881460368">このサーバーは、Jatter またはウェブ トラフィック暗号化のシステム構成で信頼されていないセキュリティ証明書を使用しているため、<ph name="DOMAIN" /> であることを証明できませんでした。原因として、設定が不適切であるか、悪意のあるユーザーが接続を妨害していることが考えられます。<ph name="BEGIN_VIEW_CERTIFICATE_LINK" />証明書を表示<ph name="END_VIEW_CERTIFICATE_LINK" /></translation>
 <translation id="8821498722635066276">セキュリティを維持するため、Jatter でのパスワードの再利用は組織で禁止されています。Jatter のパスワードは、ユーザーのプライバシーを保護するために暗号化されています。</translation>
 <translation id="8875002305122837932">Jatter には Google アカウントの保護とパスワードの変更をサポートする機能があります。</translation>

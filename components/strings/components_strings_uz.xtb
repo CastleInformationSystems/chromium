@@ -5017,6 +5017,8 @@ Batafsil axborot:
 <translation id="2652834021504046907">Jatter toʻlov usuli kiritilishi sozlamasini oʻzgaritishga urinmoqda.</translation>
 <translation id="2751668956703768951">Jatter parollari</translation>
 <translation id="3105081739466535061">Jatter ushbu funksiyadan qanday ishlatishingizni, jumladan, yuborgan soʻrovlaringiz va takliflarni qabul qilish yoki rad etishdagi harakatlaringizni qayd qilib boradi</translation>
+<translation id="3127536536218818871">Parolingizni tashkilot domenidan tashqaridagi saytda kiritgan bo‘lsangiz, uni zudlik bilan o‘zgartirishingizni tavsiya etamiz.</translation>
+<translation id="3155505299131480085">Chromeda yuqori darajali himoyalanish uchun <ph name="BEGIN_ENHANCED_PROTECTION_LINK" />kengaytirilgan himoyani yoqing<ph name="END_ENHANCED_PROTECTION_LINK" /></translation>
 <translation id="3353523650271374382">Administrator profil va brauzer sozlamalarini masofadan oʻzgartirishi, brauzer maʼlumotlaridan iborat hisobotlarni tahlil qilishi hamda boshqa vazifalarni bajarishi mumkin. Bu qurilmadagi amallar Jatter tashqarisidan boshqarilishi mumkin. <ph name="BEGIN_LINK" />Batafsil<ph name="END_LINK" /></translation>
 <translation id="3512067550150875106">Jatter brauzeri parollarni chiqarishga urinmoqda</translation>
 <translation id="3527013153166094882">Odatda saytlarga xavfsiz ulanasiz, lekin bu safar Jatter xavfsiz aloqa oʻrnata olmadi. Firibgar amallaringizni kuzatishga yoki tarmoq aloqasini oʻzgartirishga urinayotgan boʻlishi mumkin. <ph name="BEGIN_LEARN_MORE_LINK" />Bu ogohlantirish haqida batafsil<ph name="END_LEARN_MORE_LINK" /></translation>
@@ -5042,9 +5044,11 @@ Batafsil axborot:
 <translation id="5279896604624357794">Bu karta Google Wallet hamyoniga saqlanganidan keyin uning maʼlumotlarini Jatter xaridlarida avtomatik kiritish mumkin</translation>
 <translation id="5291103700841104092">Manzillarni boshqarish...</translation>
 <translation id="5324697910020579054">Qidiruv vositasini istalgan vaqt Jatter sozlamalari orqali almashtirishingiz mumkin. Kerakli qidiruv tizimi chiqmasa, uning sayti orqali qidirish mumkin. U Jatter sozlamalarida yaqinda ochilgan qidiruv tizimi sifatida chiqadi va uni birlamchi qilib belgilashingiz mumkin.</translation>
+<translation id="5572890964456163962"><ph name="ORG_NAME" /> hisobingiz xavf ostida va shaxsiy ma’lumotlaringizni kimdir ko‘rishi mumkin. Parolingizni hoziroq o‘zgartirishni tavsiya etamiz.</translation>
 <translation id="564848109725283998">Jatter endi parollarni avtomatik kiritishda barmoq izingizni talab qilmaydi</translation>
 <translation id="5804968484497875736">Google hisobingizdagi (<ph name="ACCOUNT" />) axborotlar Jatter orqali shakllarda tezroq kiritilishi mumkin</translation>
 <translation id="5818153827230270294">Jatter tarkibida Google Saytlarni xavfsiz kezish kabi himoya funksiyalari mavjud va bu funksiya siz ochayotgan saytda yaqinda <ph name="BEGIN_LINK" />zararli dasturni aniqlagan<ph name="END_LINK" />.</translation>
+<translation id="5872755899808794708">Bu muammo qurilmangizda oʻrnatilgan sertifikat sababli yuz berishi ham mumkin. Bunday sertifikat ishonchli hisoblanmaydi, chunki u odatda tarmoqdagi maʼlumotlarni kuzatish va olish uchun foydalaniladi. Bunday funksiyadan ish joylarida yoki taʼlim muassasalarida foydalanishadi. Nima boʻlganda ham biz ushbu sertifikat mavjudligi haqida sizni ogohlantirmoqchimiz. Har qanday internetga ulangan brauzer yoki ilovada faoliyatni kuzatish mumkin.</translation>
 <translation id="5885196576174161817"><ph name="BEGIN_BOLD" />Asosiy qidiruv vositangiz internetda qidirish imkonini beradi<ph name="END_BOLD" /> hamda manzil qatoridan va veb-sahifalardagi rasmlardan qidirish kabi Jatter funksiyalarini yoqadi. Qidiruv vositangiz dastaklamaydigan funksiyalar ishlamasligi mumkin.</translation>
 <translation id="5957369876129858933">Kirish kaliti • Jatter profilingiz</translation>
 <translation id="5994694614937148323">Bu manzil Jatter’dan o‘chirib tashlansinmi?</translation>
@@ -5052,17 +5056,20 @@ Batafsil axborot:
 <translation id="6399964322097393610">Paroldan foydalansangiz, u internetga chiqib ketgan boʻlsa, Jatter sizni ogohlantiradi. Bunda parolingiz va foydalanuvchi nomingiz shifrlanadi, hatto Google xodimlariga ham koʻrinmaydi.</translation>
 <translation id="6440758084878438649">Manzillar...</translation>
 <translation id="6441910732626042205">Odatda bu saytga xavfsiz ulanasiz, lekin bu safar Jatter xavfsiz aloqa oʻrnata olmadi. Firibgar amallaringizni kuzatishga yoki tarmoq aloqasini oʻzgartirishga urinayotgan boʻlishi mumkin. <ph name="BEGIN_LEARN_MORE_LINK" />Bu ogohlantirish haqida batafsil<ph name="END_LEARN_MORE_LINK" /></translation>
+<translation id="650698668730177063">Parolingizni <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" /> domenidan tashqaridagi saytda kiritgan bo‘lsangiz, uni zudlik bilan almashtirishingizni tavsiya etamiz.</translation>
 <translation id="6523806858827890543">Jatter orqali boshqa avtomatik kiritish xizmatidan foydalanish uchun uni Android sozlamalari va shu yerda yoqing</translation>
 <translation id="6735820346851984477">Jatter maxfiy axborotni chiqarishga urinmoqda</translation>
 <translation id="682064553899747044">Jatter orqali boshqa avtomatik kiritish xizmatidan foydalanish uchun uni Android sozlamalaridan tanlang.</translation>
 <translation id="68531651112179465">Jatter’ni qayta ishga tushiring</translation>
 <translation id="6853210402425378588">Tezkor havfsiz aloqa o‘rnatish uchun tizim soati to‘g‘ri sozlangan bo‘lishi kerak. Chunki sertifikatlar saytlarda haqiqiylik tekshiruvi uchun muddat cheklamalariga ega. Agar qurilmadagi vaqt noto‘g‘ri bo‘lsa, Jatter sertifikatlardan hali ham foydalanish mumkinligini tekshira olmaydi.</translation>
 <translation id="6882668605843842568">Ish manzili Jatter avtomatik kiritish vositasidan olib tashlansinmi?</translation>
+<translation id="6992398308387587571">Ilova Chromening bu saytga xavfsiz ulanishiga xalaqit qilmoqda</translation>
 <translation id="6998855880760840399">Bu karta Google Play hisobiga saqlanganidan keyin uning maʼlumotlarini Jatter xaridlarida avtomatik kiritish mumkin</translation>
 <translation id="7112073964714279959">Keyingi safar ishlatganingizda Jatter “<ph name="IDS_AUTOFILL_GOOGLE_WALLET_TITLE" />” amalini taklif qiladi.</translation>
 <translation id="7227026625971485498">Jatter parollarni kiritishda Windows Hello himoyasini yoqishga urinmoqda.</translation>
 <translation id="7243440609991803284">Siz ochayotgan saytda firibgarlar sizni aldab, suratlaringiz, xabarlaringiz yoki kredit karta raqamlaringizni oʻgʻirlashi yoki oʻchirishi mumkin zararli dasurni oʻrnatishi mumkin. Jatter xavfsizlik maqsadida zudlik bilan joriy sahifadan ortga qaytishni tavsiya qiladi. <ph name="BEGIN_LEARN_MORE_LINK" />Bu ogohlantirish haqida batafsil<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="7278169518018955199">Sodiq mijoz kartalarini boshqarish...</translation>
+<translation id="7315233583169649042">Google hisobingiz xavf ostida. Parolingizni yangilashni tavsiya qilamiz. Hisobingizga qayta kirishingiz talab qilinadi.</translation>
 <translation id="7343480903878203987">Google Wallet sozlamalari Jatter orqali saqlangan maʼlumotlarga tatbiq etiladi</translation>
 <translation id="7413403943200348112">To‘lov usullarini boshqarish</translation>
 <translation id="7595633333884121133">Mintaqangizdagi qonunga asoslanib, Jatter sizdan asosiy qidiruv tizimini tanlashingizni soʻraydi. Bu qidiruv tizimlari mintaqangizda mashhur va tasodifiy tartibda chiqariladi.</translation>
@@ -5078,6 +5085,7 @@ Batafsil axborot:
 <translation id="8365366153638540219">Odatda saytlarga xavfsiz ulanasiz, lekin bu safar Jatter xavfsiz aloqa oʻrnata olmadi. Firibgar amallaringizni kuzatishga yoki tarmoq aloqasini oʻzgartirishga urinayotgan boʻlishi mumkin. <ph name="LEARN_MORE" /></translation>
 <translation id="8387801832323880984">Odatda bu saytga xavfsiz ulanasiz, lekin bu safar Jatter xavfsiz aloqa oʻrnata olmadi. Firibgar amallaringizni kuzatishga yoki tarmoq aloqasini oʻzgartirishga urinayotgan boʻlishi mumkin. <ph name="LEARN_MORE" /></translation>
 <translation id="8478925545881460368">Bu server <ph name="DOMAIN" /> veb-trafikni shifrlash uchun Jatter yoki tizim konfiguratsiyasida ishonchli xavfsizlik sertifikatidan foydalanishini tasdiqlay olmadi. Bunda konfiguratsiya xato sozlangan yoki ulanishingizga buzgʻunchi kirishga urinayotgan boʻlishi mumkin. <ph name="BEGIN_VIEW_CERTIFICATE_LINK" />Sertifikatni ochish<ph name="END_VIEW_CERTIFICATE_LINK" /></translation>
+<translation id="8821498722635066276">Xavfsizlik maqsadlarida tashkilotingiz Chromeda parollarni takroriy ishlatishni taqiqlagan. Foydalanuvchilar maxfiyligini himoyalash uchun parollarni shifrlaymiz.</translation>
 <translation id="8875002305122837932">Jatter Google hisobingizni himoyalash va parolni almashtirish uchun yordam beradi.</translation>
 <translation id="8935581197621239581">Bu taklif Jatter’dan o‘chirib tashlansinmi?</translation>
 <translation id="8950263190974688132"><ph name="SITE" /> sayti ma’lumotlaringizni himoyalash uchun shifrlashdan foydalanadi, lekin hozir Jatter <ph name="SITE" /> saytiga ulanish uchun uringanda, ushbu sayt shubhali va noto‘g‘ri tasdiqlash ma’lumotlarini qaytarmoqda. Bunday holat zararli sayt o‘zini <ph name="SITE" /> o‘rnida ko‘rsatayotganda yoki Wi-Fi ulanishi uzilib qolganda yuz berishi mumkin. Shaxsiy ma’lumotlaringizga hech qanday xavf tug‘ilgani yo‘q, chunki Jatter aloqani ma’lumotlar almashinuvidan oldin uzib qo‘ydi.</translation>

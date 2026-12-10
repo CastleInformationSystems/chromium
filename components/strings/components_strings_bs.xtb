@@ -5025,6 +5025,7 @@ Dodatni detalji:
 <translation id="2751668956703768951">Jatter lozinke</translation>
 <translation id="3105081739466535061">Jatter zapisuje kako koristite ovu funkciju, npr. vaše zahtjeve i ponašanje kada prihvatate ili zanemarujete prijedloge</translation>
 <translation id="3127536536218818871">Jatter preporučuje ponovno postavljanje lozinke ukoliko ste je iskoristili na drugim web lokacijama.</translation>
+<translation id="3155505299131480085"><ph name="BEGIN_ENHANCED_PROTECTION_LINK" />Uključite poboljšanu zaštitu<ph name="END_ENHANCED_PROTECTION_LINK" /> da dobijete Chromeov najviši nivo zaštite</translation>
 <translation id="3353523650271374382">Administrator može daljinski unositi izmjene profila i preglednika, analizirati informacije o pregledniku putem izvještavanja i obavljati druge potrebne zadatke. Aktivnostima na ovom uređaju se može upravljati i izvan Jattera. <ph name="BEGIN_LINK" />Saznajte više<ph name="END_LINK" /></translation>
 <translation id="3512067550150875106">Preglednik Jatter pokušava prikazati lozinke</translation>
 <translation id="3527013153166094882">Inače se sigurno povezujete s ovom web lokacijom, ali Jatter ovaj put nije mogao koristiti sigurnu vezu. Moguće je da napadač pokušava prisluškivati ili izmijeniti vašu mrežnu vezu. <ph name="BEGIN_LEARN_MORE_LINK" />Saznajte više o ovom upozorenju<ph name="END_LEARN_MORE_LINK" /></translation>
@@ -5063,6 +5064,7 @@ Dodatni detalji:
 <translation id="6735820346851984477">Jatter pokušava prikazati osjetljive informacije</translation>
 <translation id="68531651112179465">Ponovo pokrenite Jatter</translation>
 <translation id="6853210402425378588">Ispravno podesite sat da uspostavite sigurnu vezu. Razlog tome je taj što su certifikati koji web lokacije koriste da se identificiraju valjane samo na određeni period. Kako sat na vašem uređaju nije ispravan, Jatter ne može provjeriti ove certifikate.</translation>
+<translation id="6992398308387587571">Jedna aplikacija sprečava sigurno povezivanje Chromea na ovu web lokaciju</translation>
 <translation id="6998855880760840399">Podaci o kartici se automatski popunjavaju za kupovine izvršene u Jatteru kada je kartica sačuvana za korištenje putem Google Paya</translation>
 <translation id="7112073964714279959">Jatter će vam ponuditi da ih sačuvate u aplikaciji <ph name="IDS_AUTOFILL_GOOGLE_WALLET_TITLE" /> sljedeći put kada ih upotrijebite</translation>
 <translation id="7227026625971485498">Jatter pokušava uključiti Windows Hello za popunjavanje lozinki.</translation>
@@ -5083,6 +5085,7 @@ Dodatni detalji:
 <translation id="8365366153638540219">Inače se sigurno povezujete s ovom web lokacijom, ali Jatter ovaj put nije mogao koristiti sigurnu vezu. Moguće je da napadač pokušava prisluškivati ili izmijeniti vašu mrežnu vezu. <ph name="LEARN_MORE" /></translation>
 <translation id="8387801832323880984">Inače se sigurno povezujete s ovom web lokacijom, ali Jatter ovaj put nije mogao koristiti sigurnu vezu. Moguće je da napadač pokušava prisluškivati ili izmijeniti vašu mrežnu vezu. <ph name="LEARN_MORE" /></translation>
 <translation id="8478925545881460368">Server nije mogao dokazati da je <ph name="DOMAIN" /> jer koristi sigurnosni certifikat koji Jatter ili konfiguracija sistema za šifriranje web saobraćaja ne smatraju pouzdanim. Uzrok tome može biti pogrešna konfiguracija ili napadač koji je prekinuo vašu vezu. <ph name="BEGIN_VIEW_CERTIFICATE_LINK" />Pregledajte certifikat<ph name="END_VIEW_CERTIFICATE_LINK" /></translation>
+<translation id="8821498722635066276">Radi zaštite vaša organizacija ne dozvoljava ponovno korištenje lozinki u Chromeu. Lozinke u Chromeu se šifriraju radi zaštite privatnosti korisnika.</translation>
 <translation id="8875002305122837932">Jatter vam može pomoći da zaštitite svoj Google račun i promijenite lozinku.</translation>
 <translation id="8935581197621239581">Ukloniti prijedlog obrasca iz Jattera?</translation>
 <translation id="8950263190974688132"><ph name="SITE" /> obično koristi šifriranje za zaštitu vaših informacija. Kada se Jatter ovaj put pokušao povezati s web lokacijom <ph name="SITE" />, web lokacija je vratila neobične i netačne akreditive. To se može dogoditi kada se napadač pokušava predstaviti kao web lokacija <ph name="SITE" /> ili kada vezu prekine ekran za prijavu na WiFi. Vaše informacije su i dalje sigurne jer je Jatter prekinuo vezu prije bilo kakve razmjene podataka.</translation>

@@ -5014,6 +5014,7 @@ Dodatne podrobnosti:
 <translation id="1787240725409396360">Napadalci vas lahko na spletnem mestu, ki ste ga poskušali obiskati, zavedejo, da namestite programsko opremo ali razkrijete stvari, kot so gesla, telefonske številke ali številke kreditnih kartic. Jatter močno priporoča, da se vrnete na varno. <ph name="BEGIN_LEARN_MORE_LINK" />Več o tem opozorilu<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="1805789002543781606">Spletnega mesta <ph name="SITE" /> trenutno ne morete obiskati, ker je poslalo šifrirane poverilnice, ki jih Jatter ne more obdelati. Napake v omrežju in napadi so običajno začasni, zato bo ta stran verjetno delovala pozneje.</translation>
 <translation id="2026063491153255134">Če želite z operacijskim sistemom uporabljati upravitelja gesel, znova zaženite Jatter in omogočite dostop do upravitelja gesel v računalniku. Zavihki se bodo po vnovičnem zagonu znova odprli.</translation>
+<translation id="2276053194404133476">»Programska oprema v računalniku Chromu preprečuje vzpostavitev varne povezave s spletom« (samo računalniki s sistemom Windows)</translation>
 <translation id="2286962478100798069">Jatter ima vgrajene varnostne funkcije, ki vas ščitijo med brskanjem, na primer Google Varno brskanje, ki je na spletnem mestu, ki ste ga poskušali obiskati, <ph name="BEGIN_LINK" />nedavno odkrilo zlonamerno programsko opremo<ph name="END_LINK" />.</translation>
 <translation id="2346748244432086088">Želite kreditno kartico odstraniti iz Jattera?</translation>
 <translation id="2400818836116289262">Jatter želi preveriti, ali ste to vi, preden spremenite nastavitve</translation>
@@ -5024,6 +5025,7 @@ Dodatne podrobnosti:
 <translation id="2751668956703768951">Gesla za Jatter</translation>
 <translation id="3105081739466535061">Jatter beleži, kako uporabljate to funkcijo, na primer vaše zahteve in vedenje, ko sprejmete ali prezrete predloge</translation>
 <translation id="3127536536218818871">Jatter priporoča, da ponastavite geslo, če ste ga uporabljali tudi na drugih spletnih mestih.</translation>
+<translation id="3155505299131480085"><ph name="BEGIN_ENHANCED_PROTECTION_LINK" />Vklopite izboljšano zaščito<ph name="END_ENHANCED_PROTECTION_LINK" />, če si želite zagotoviti Chromovo najvišjo raven varnosti</translation>
 <translation id="3353523650271374382">Skrbnik lahko na daljavo spreminja vaš profil in brskalnik, analizira podatke o brskalniku prek poročanja in izvaja druga potrebna opravila. Dejavnost v tej napravi morda tudi upravljajo zunaj Jattera. <ph name="BEGIN_LINK" />Več o tem<ph name="END_LINK" /></translation>
 <translation id="3512067550150875106">Brskalnik Jatter poskuša prikazati gesla</translation>
 <translation id="3527013153166094882">S temi spletnimi mesti se običajno varno povežete, vendar Jatter varne povezave tokrat ni mogel uporabiti. Napadalec morda poskuša prisluškovati ali spremeniti vašo omrežno povezavo. <ph name="BEGIN_LEARN_MORE_LINK" />Več o tem opozorilu<ph name="END_LEARN_MORE_LINK" /></translation>
@@ -5061,6 +5063,7 @@ Dodatne podrobnosti:
 <translation id="6735820346851984477">Jatter poskuša prikazati občutljive podatke</translation>
 <translation id="68531651112179465">Znova zaženite Jatter</translation>
 <translation id="6853210402425378588">Če želite vzpostaviti varno povezavo, mora biti ura pravilno nastavljena. Potrdila, ki jih uporabljajo spletna mesta za prepoznavanje, namreč veljajo samo določen čas. Ker je ura sistema nepravilna, Jatter teh potrdil ne more preveriti.</translation>
+<translation id="6992398308387587571">Aplikacija Chromu preprečuje vzpostavitev varne povezave s tem mestom</translation>
 <translation id="6998855880760840399">Samodejno izpolnjevanje te kartice za nakupe v Jatteru, ko je shranjena za uporabo z Googlom Pay</translation>
 <translation id="7112073964714279959">Jatter bo ob naslednji uporabi ponudil, da jih shranite tukaj: <ph name="IDS_AUTOFILL_GOOGLE_WALLET_TITLE" /></translation>
 <translation id="7227026625971485498">Jatter poskuša vklopiti Windows Hello za izpolnjevanje gesel.</translation>
@@ -5081,6 +5084,7 @@ Dodatne podrobnosti:
 <translation id="8365366153638540219">S temi spletnimi mesti se običajno varno povežete, vendar Jatter varne povezave tokrat ni mogel uporabiti. Napadalec morda poskuša prisluškovati ali spremeniti vašo omrežno povezavo. <ph name="LEARN_MORE" /></translation>
 <translation id="8387801832323880984">S tem spletnim mestom se običajno varno povežete, vendar Jatter varne povezave tokrat ni mogel uporabiti. Napadalec morda poskuša prisluškovati ali spremeniti vašo omrežno povezavo. <ph name="LEARN_MORE" /></translation>
 <translation id="8478925545881460368">Strežniku ni uspelo dokazati, da je <ph name="DOMAIN" />, ker uporablja varnostno potrdilo, ki mu Jatter ali konfiguracija sistema za šifriranje spletnega prometa ne zaupa. Razlog za to je lahko napačna konfiguracija ali napadalčevo prestrezanje povezave. <ph name="BEGIN_VIEW_CERTIFICATE_LINK" />Prikaži potrdilo<ph name="END_VIEW_CERTIFICATE_LINK" /></translation>
+<translation id="8821498722635066276">Zaradi varnosti vaša organizacija ne dovoljuje vnovične uporabe gesel v Chromu. Gesla v Chromu so zaradi zaščite zasebnosti uporabnikov šifrirana.</translation>
 <translation id="8875002305122837932">Jatter vam lahko pomaga zaščititi račun za Google in spremeniti geslo.</translation>
 <translation id="8935581197621239581">Želite predlog obrazca odstraniti iz Jattera?</translation>
 <translation id="8950263190974688132">Spletno mesto <ph name="SITE" /> za zaščito vaših podatkov običajno uporablja šifriranje. Ko se je Jatter tokrat poskusil povezati s spletnim mestom <ph name="SITE" />, je to vrnilo nenavadne in nepravilne poverilnice. Do tega lahko pride, če se napadalec lažno predstavlja za spletno mesto <ph name="SITE" /> ali če je povezavo prekinil zaslon za prijavo v omrežje Wi-Fi. Vaši podatki so še vedno varni, saj je Jatter pred izmenjavo podatkov prekinil povezavo.</translation>

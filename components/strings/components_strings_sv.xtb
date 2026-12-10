@@ -5028,6 +5028,8 @@ Mer information:
 <translation id="2652834021504046907">Jatter försöker ändra inställningarna för att fylla i betalningsmetoder.</translation>
 <translation id="2751668956703768951">Lösenord i Jatter</translation>
 <translation id="3105081739466535061">Jatter loggar hur du använder funktionen, till exempel dina begäranden och ditt beteende när du godkänner eller ignorerar förslag</translation>
+<translation id="3127536536218818871">Du rekommenderas att återställa lösenordet om du har återanvänt det på andra webbplatser.</translation>
+<translation id="3155505299131480085"><ph name="BEGIN_ENHANCED_PROTECTION_LINK" />Aktivera utökat skydd<ph name="END_ENHANCED_PROTECTION_LINK" /> för att få Chromes högsta säkerhet</translation>
 <translation id="3353523650271374382">Administratören kan göra ändringar i din profil och webbläsare på distans, analysera information om webbläsaren genom rapportering och utföra andra nödvändiga uppgifter. Aktivitet på den här enheten kan även hanteras utanför Jatter. <ph name="BEGIN_LINK" />Läs mer<ph name="END_LINK" /></translation>
 <translation id="3512067550150875106">Jatter-webbläsaren försöker visa lösenord</translation>
 <translation id="3527013153166094882">Du ansluter vanligtvis till webbplatser på ett säkert sätt, men den här gången kunde inte Jatter använda en säker anslutning. Det kan hända att en angripare försöker avlyssna eller ändra din nätverksanslutning. <ph name="BEGIN_LEARN_MORE_LINK" />Läs mer om den här varningen<ph name="END_LEARN_MORE_LINK" /></translation>
@@ -5055,6 +5057,7 @@ Mer information:
 <translation id="5291103700841104092">Hantera adresser …</translation>
 <translation id="5324697910020579054">Du kan när som helst ändra sökmotor i inställningarna för Jatter. Om du inte ser den sökmotor du vill använda kan du göra en sökning på deras webbplats. Då visas den som en sökmotor som du har besökt nyligen i Jatter-inställningarna och du kan ställa in den som standardsökmotor.</translation>
 <translation id="5437725215386863750">Vill du ta bort från Jatter?</translation>
+<translation id="5572890964456163962">Du kan förlora åtkomsten till kontot på <ph name="ORG_NAME" /> eller bli utsatt för identitetsstöld. Du rekommenderas att ändra lösenordet nu.</translation>
 <translation id="564848109725283998">Du behöver inte längre registrera ditt fingeravtryck för att Jatter-webbläsaren ska fylla i lösenord automatiskt</translation>
 <translation id="5804968484497875736">Du kan fylla i formulär i Jatter snabbare med uppgifter från ditt Google-konto <ph name="ACCOUNT" /></translation>
 <translation id="5818153827230270294">Jatter har inbyggda säkerhetsfunktioner som skyddar dig när du surfar, till exempel Google Säker webbsökning, som nyligen <ph name="BEGIN_LINK" />hittade skadlig mjukvara<ph name="END_LINK" /> på webbplatsen du försökte besöka.</translation>
@@ -5066,6 +5069,7 @@ Mer information:
 <translation id="6399964322097393610">När du använder ett lösenord visas en varning i Jatter om det har publicerats online. Under kontrollen krypteras dina lösenord och användarnamn så att varken Google eller någon annan kan läsa dem.</translation>
 <translation id="6440758084878438649">Hantera adresser …</translation>
 <translation id="6441910732626042205">Du ansluter vanligtvis till den här webbplatsen på ett säkert sätt, men den här gången kunde inte Jatter använda en säker anslutning. Det kan hända att en angripare försöker avlyssna eller ändra din nätverksanslutning. <ph name="BEGIN_LEARN_MORE_LINK" />Läs mer om den här varningen<ph name="END_LEARN_MORE_LINK" /></translation>
+<translation id="650698668730177063">Du rekommenderas att återställa lösenordet för <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" /> om du har återanvänt det på andra webbplatser.</translation>
 <translation id="6523806858827890543">Om du vill använda en annan autofyllningstjänst i Jatter aktiverar du den i Android-inställningarna och här</translation>
 <translation id="6735820346851984477">Jatter försöker visa känsliga uppgifter</translation>
 <translation id="682064553899747044">Om du vill använda en annan autofylltjänst i Jatter väljer du autofylltjänsten i Android-inställningarna</translation>
@@ -5078,10 +5082,12 @@ Mer information:
 <translation id="7227026625971485498">Jatter försöker aktivera Windows Hello för att fylla i lösenord.</translation>
 <translation id="7243440609991803284">Angripare på webbplatsen som du försökte besöka kan installera skadlig mjukvara som stjäl eller raderar sådant som lösenord, foton, meddelanden eller kreditkortsnummer. Jatter rekommenderar starkt att du går tillbaka till säkra webbplatser. <ph name="BEGIN_LEARN_MORE_LINK" />Läs mer om den här varningen<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="7278169518018955199">Hantera stamkundskort …</translation>
+<translation id="7315233583169649042">Du kan förlora tillgången till Google-kontot. Du rekommenderas att ändra lösenordet nu. Du blir uppmanad att logga in.</translation>
 <translation id="7343480903878203987">Dina Google Wallet-inställningar gäller information som har sparats från Jatter</translation>
 <translation id="7413403943200348112">Hantera betalningsmetoder …</translation>
 <translation id="7595633333884121133">Enligt lagen i din region ber Jatter dig att välja en standardsökmotor. Dessa sökmotorer är populära i din region och visas i slumpmässig ordning.</translation>
 <translation id="7658375320664722918">Jatter har precis flaggat en webbplats som du försökte besöka. Hjälp oss att förbättra dessa varningar genom att svara på en enkät på en minut.</translation>
+<translation id="7665332644563982024">Du kan förlora åtkomsten till organisationens konto eller bli utsatt för identitetsstöld. Du rekommenderas att ändra lösenordet nu.</translation>
 <translation id="7685843087050189216">Jatter-webbläsaren försöker visa känsliga uppgifter</translation>
 <translation id="7754652526634166111">Du kan när som helst ändra sökmotor i inställningarna för Jatter.</translation>
 <translation id="7948902316925337630">Verifiera din identitet så att Jatter kan fylla i dina betalningsuppgifter.</translation>
@@ -5093,6 +5099,7 @@ Mer information:
 <translation id="8387801832323880984">Du ansluter vanligtvis till den här webbplatsen på ett säkert sätt, men den här gången kunde inte Jatter använda en säker anslutning. Det kan hända att en angripare försöker avlyssna eller ändra din nätverksanslutning. <ph name="LEARN_MORE" /></translation>
 <translation id="8478925545881460368">Serverns identitet som <ph name="DOMAIN" /> gick inte att styrka eftersom den använder ett säkerhetscertifikat som inte är betrott av Jatter eller din systemkonfiguration för kryptering av webbtrafik. Det kan bero på att servern är felkonfigurerad eller att anslutningen har blivit kapad. <ph name="BEGIN_VIEW_CERTIFICATE_LINK" />Visa certifikat<ph name="END_VIEW_CERTIFICATE_LINK" />.</translation>
 <translation id="8821498722635066276">För att upprätthålla säkerheten tillåter inte organisationen att lösenord återanvänds i Jatter. Lösenord i Jatter är krypterade för att skydda användarnas integritet.</translation>
+<translation id="8875002305122837932">Du kan skydda Google-kontot genom att byta lösenord.</translation>
 <translation id="8935581197621239581">Vill du ta bort formulärförslaget från Jatter?</translation>
 <translation id="8950263190974688132">På <ph name="SITE" /> används normalt kryptering (SSL) för att skydda din information. När Jatter försökte ansluta till <ph name="SITE" /> den här gången skickade webbplatsen tillbaka ovanliga och felaktiga uppgifter. Sådant kan hända när en angripare utger sig för att vara <ph name="SITE" /> eller när anslutningen har avbrutits av en wifi-inloggningsskärm. Din information är fortfarande säker eftersom Jatter avbröt anslutningen innan någon data utbyttes.</translation>
 <translation id="8968256367973228581">Jatter-webbläsaren försöker fylla i ditt lösenord i <ph name="APP_NAME" />.</translation>

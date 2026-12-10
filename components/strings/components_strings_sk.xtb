@@ -5010,6 +5010,7 @@ Ak chcete skryť možnosti zaplatenia neskôr, prejdite do sekcie <ph name="BEGI
 <translation id="1787240725409396360">Útočníci na webe, na ktorý ste sa pokúsili prejsť, sa vás môžu pokúsiť podvodom presvedčiť, aby ste si nainštalovali softvér alebo prezradili informácie, ako sú vaše heslá, telefónne čísla či čísla kreditných kariet. Jatter dôrazne odporúča, aby ste sa vrátili do bezpečia. <ph name="BEGIN_LEARN_MORE_LINK" />Ďalšie informácie o tomto upozornení<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="1805789002543781606">Webové stránky <ph name="SITE" /> momentálne nemôžete navštíviť, pretože odoslali zakódované poverenia, ktoré Jatter neodkáže spracovať. Chyby siete a útoky sú zvyčajne dočasné, takže táto stránka by mala pravdepodobne neskôr fungovať.</translation>
 <translation id="2026063491153255134">Ak chcete používať Správcu hesiel so svojím operačným systémom, znova spustite Jatter a povoľte prístup k Správcovi hesiel v počítači. Po opätovnom spustení sa karty znova otvoria.</translation>
+<translation id="2276053194404133476">„Softvér vo vašom počítači bráni Chromu bezpečne sa pripojiť k internetu“ (iba počítače so systémom Windows)</translation>
 <translation id="2286962478100798069">Jatter má integrované bezpečnostné funkcie na vašu ochranu pri prehliadaní – napríklad Bezpečné prehliadanie Google, ktoré <ph name="BEGIN_LINK" />nedávno našlo malvér<ph name="END_LINK" /> na webe, ktorý ste sa pokúsili navštíviť.</translation>
 <translation id="2346748244432086088">Chcete kreditnú kartu odstrániť z prehliadača Jatter?</translation>
 <translation id="2400818836116289262">Jatter chce pred zmenou nastavení overiť, že ste to vy</translation>
@@ -5019,6 +5020,7 @@ Ak chcete skryť možnosti zaplatenia neskôr, prejdite do sekcie <ph name="BEGI
 <translation id="2652834021504046907">Jatter sa pokúša upraviť nastavenia vypĺňania spôsobov platby.</translation>
 <translation id="3105081739466535061">Jatter zaznamenáva, ako funkciu používate, napríklad vaše žiadosti a správanie, keď prijímate alebo ignorujete návrhy</translation>
 <translation id="3127536536218818871">Ak ste heslo použili aj na iných weboch, Jatter ho odporúča obnoviť.</translation>
+<translation id="3155505299131480085"><ph name="BEGIN_ENHANCED_PROTECTION_LINK" />Zapnite Rozšírenú ochranu<ph name="END_ENHANCED_PROTECTION_LINK" /> a získajte najvyššiu úroveň zabezpečenia Chromu</translation>
 <translation id="3353523650271374382">Správca môže vzdialene vykonávať zmeny v profile a prehliadači, analyzovať informácie o prehliadači na základe reportov a vykonávať ďalšie potrebné úlohy. Aktivita v tomto zariadení môže byť spravovaná aj mimo prehliadača Jatter. <ph name="BEGIN_LINK" />Ďalšie informácie<ph name="END_LINK" /></translation>
 <translation id="3512067550150875106">Prehliadač Jatter sa pokúša zobraziť heslá</translation>
 <translation id="3527013153166094882">K webom sa zvyčajne pripájate bezpečne, ale Jatter tentoraz nemohol použiť zabezpečené pripojenie. Útočník sa môže pokúsiť odpočúvať alebo upraviť vaše pripojenie k sieti. <ph name="BEGIN_LEARN_MORE_LINK" />Ďalšie informácie o tomto upozornení<ph name="END_LEARN_MORE_LINK" /></translation>
@@ -5063,6 +5065,7 @@ Ak chcete skryť možnosti zaplatenia neskôr, prejdite do sekcie <ph name="BEGI
 <translation id="68531651112179465">Reštartujte Jatter</translation>
 <translation id="6853210402425378588">Ak chcete nadviazať zabezpečené pripojenie, vaše hodiny musia byť nastavené správne. Je to preto, že certifikáty, ktoré webové stránky používajú na vlastnú identifikáciu, sú platné iba určitý čas. Keďže nie sú hodiny vášho zariadenia nastavené správne, Jatter nemôže tieto certifikáty overiť.</translation>
 <translation id="6882668605843842568">Chcete odstrániť adresu práce z automatického dopĺňania v Jatter?</translation>
+<translation id="6992398308387587571">Bezpečnému pripojeniu Chromu k tomuto webu bráni aplikácia</translation>
 <translation id="6998855880760840399">Keď si túto kartu uložíte na používanie so službou Google Pay, budú sa pri nákupoch v prehliadači Jatter automaticky dopĺňať jej údaje</translation>
 <translation id="7112073964714279959">Jatter vám pri ďalšom použití ponúkne uloženie do služby <ph name="IDS_AUTOFILL_GOOGLE_WALLET_TITLE" />.</translation>
 <translation id="7227026625971485498">Jatter sa pokúša zapnúť Windows Hello, aby sa vypĺňali heslá.</translation>

@@ -49,8 +49,10 @@ Commands (run from anywhere in the checkout; paths are relative to src/):
                     .xtb file. Messages curated by hand stay English, and so
                     does a translation that lacks a word the English replaced
                     (the brand in the language's own script) or names Google
-                    where Jatter's English doesn't. Run it after `merge` and
-                    after editing messages; it rewrites the block each time.
+                    where Jatter's English doesn't; in files Jatter started
+                    managing in M159 such a translation is kept as upstream
+                    wrote it instead. Run it after `merge` and after editing
+                    messages; it rewrites the block each time.
 
 See docs/jatter/chromium-159-merge-plan.md (Phase 1 and Phase 2).
 """
@@ -161,13 +163,19 @@ FAMILIES = [
     # chrome/app/chromium_strings.grd.
     ('extensions/strings/extensions_chromium_strings.grdp', SOURCE, CHROMIUM,
      FLAG_CHROMIUM),
-    # Added by the M159 merge (D8 section 5): Jatter never rebranded these, so
-    # they said "Relaunch Chromium", "not trusted by Chromium", "Open in
-    # Chromium". Every "Chromium" in their messages names the browser. Two
-    # descriptions in ssl_errors_strings.grdp keep "Chromium Certificate
-    # Transparency Policy", a real policy name, as curation. Their literal
-    # "Chrome" is still upstream's unless the file is in the next group: see
-    # D8 section 5 of docs/jatter/m159-strings-review.md.
+]
+
+# Files Jatter started managing in the M159 merge (D8 section 5). M147 showed
+# them as upstream wrote them, translations included, so `rekey` keeps
+# upstream's translation where it can't rebrand one (see rekey_xtb): the
+# message stays in the user's language, with the old brand there.
+MANAGED_SINCE_M159 = [
+    # "Chromium" only: they said "Relaunch Chromium", "not trusted by
+    # Chromium", "Open in Chromium". Every "Chromium" in their messages names
+    # the browser. Two descriptions in ssl_errors_strings.grdp keep "Chromium
+    # Certificate Transparency Policy", a real policy name, as curation. Their
+    # literal "Chrome" is still upstream's: see D8 section 5 of
+    # docs/jatter/m159-strings-review.md.
     ('chrome/app/password_manager_ui_strings.grdp', SOURCE, CHROMIUM,
      FLAG_CHROMIUM),
     ('components/autofill_payments_strings.grdp', SOURCE, CHROMIUM,
@@ -194,6 +202,9 @@ FAMILIES = [
     ('components/security_interstitials_strings.grdp', SOURCE, SCRUB_CHROME,
      FLAG_CHROME),
 ]
+FAMILIES += MANAGED_SINCE_M159
+KEEP_UPSTREAM_TRANSLATION = frozenset(
+    glob for glob, _, _, _ in MANAGED_SINCE_M159)
 
 Family = collections.namedtuple('Family', 'kind steps flag')
 
@@ -738,14 +749,15 @@ def google_chrome_only(text):
 
 
 def rekey_pairs(upstream, group):
-  """Returns ([(upstream id, Jatter id, steps, Jatter's English)], number of
-  curated messages) for the messages of group that Jatter changed.
+  """Returns ([(upstream id, Jatter id, steps, Jatter's English, keep
+  upstream's translation)], number of curated messages) for the messages of
+  group that Jatter changed.
 
   A message that exists once for Google Chrome ("Chrome cannot process…") and
   once for other builds ("Chromium cannot process…") becomes one Jatter
   message, and both upstream copies have translations for it. The pairs from
   copies that Jatter builds come first, so their translations win."""
-  up_blocks, our_blocks, branded = [], [], []
+  up_blocks, our_blocks, branded, keep = [], [], [], []
   for path in group:
     ours, theirs = read_file(path), blob(upstream, path)
     if theirs is None or theirs == ours:
@@ -764,16 +776,18 @@ def rekey_pairs(upstream, group):
           up_blocks.append(u.block)
           our_blocks.append(o.block)
           branded.append(starts[name][i] in only_google)
+          keep.append(path in KEEP_UPSTREAM_TRANSLATION)
   if not up_blocks:
     return [], 0
   pairs, curated = [], 0
-  for u, o, late in zip(message_ids(up_blocks), message_ids(our_blocks),
-                        branded):
+  for u, o, late, keep_upstream in zip(message_ids(up_blocks),
+                                       message_ids(our_blocks), branded, keep):
     if not u or not o or u[0] == o[0]:
       continue
     for steps in REKEY_RULES:
       if apply_steps(steps, u[1]) == o[1]:
-        pairs.append((late, (u[0], o[0], steps_used(steps, u[1]), o[1])))
+        pairs.append((late, (u[0], o[0], steps_used(steps, u[1]), o[1],
+                             keep_upstream)))
         break
     else:
       curated += 1
@@ -786,10 +800,12 @@ def rekey_xtb(text, upstream_text, pairs):
   text = strip_rekey_block(text)
   have = set(TRANSLATION_ID_RE.findall(text))
   upstream = dict(TRANSLATION_RE.findall(upstream_text or ''))
-  entries = {}
-  for up_id, our_id, steps, english in pairs:
+  entries, fallback = {}, {}
+  for up_id, our_id, steps, english, keep_upstream in pairs:
     if our_id in have or our_id in entries or up_id not in upstream:
       continue
+    if keep_upstream and our_id not in fallback:
+      fallback[our_id] = upstream[up_id]
     translation = upstream[up_id]
     # Each word the English replaced must be in the translation, in Latin
     # script: some languages write the brand in their own script, or leave it
@@ -809,6 +825,11 @@ def rekey_xtb(text, upstream_text, pairs):
     if 'Google' in translation and 'Google' not in english:
       continue
     entries[our_id] = translation
+  # In files Jatter started managing in M159 (KEEP_UPSTREAM_TRANSLATION), a
+  # translation that can't be rebranded is kept as upstream wrote it, old
+  # brand included: before, the language showed exactly that.
+  for our_id, translation in fallback.items():
+    entries.setdefault(our_id, translation)
   if not entries:
     return text, 0
   block = '\n'.join([REKEY_BEGIN] + [
