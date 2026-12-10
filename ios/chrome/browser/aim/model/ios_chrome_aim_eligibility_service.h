@@ -34,6 +34,12 @@ class IOSChromeAimEligibilityService : public AimEligibilityService {
   ~IOSChromeAimEligibilityService() override;
 
   // AimEligibilityService:
+  // JATTER(omnibox-ask): false while Ask Jatter is on, which hides every AI
+  // Mode entry point (the composebox's AI Mode, its tools and "+" menu, the
+  // app bar button, the NTP button and tile, AI Mode suggestions) as for users
+  // Google says aren't eligible. The composebox stays a plain omnibox, where
+  // the Ask Jatter row shows.
+  bool IsAimAllowedByFeatureAndPolicy() const override;
   std::string GetLocaleImpl() const override;
   variations::VariationsService* GetVariationsService() const override;
 };

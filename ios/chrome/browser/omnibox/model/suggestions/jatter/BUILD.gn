@@ -15,12 +15,15 @@ source_set("unit_tests") {
     "//components/jatter/core",
     "//components/omnibox/browser",
     "//components/omnibox/browser:test_support",
+    "//components/search_engines",
+    "//ios/chrome/browser/aim/model:aim_availability",
     "//ios/chrome/browser/omnibox/model/suggestions",
     "//ios/chrome/browser/omnibox/model/suggestions:ui_interface",
     "//ios/chrome/browser/omnibox/public",
-    "//ios/chrome/browser/shared/public/features",
+    "//ios/chrome/browser/search_engines/model:template_url_service_factory",
+    "//ios/chrome/browser/shared/model/profile/test",
+    "//ios/web/public/test",
     "//testing/gtest",
-    "//ui/base",
     "//url",
   ]
 }
@@ -36,7 +39,9 @@ test("ios_jatter_omnibox_unittests") {
     "//ios/chrome/test:run_all_unittests",
     "//ios/chrome/test/providers",
 
-    # ios_chrome_unittests lists this one separately from the providers too.
+    # ios_chrome_unittests lists these separately from the providers too (the
+    # device resources through their own tests).
+    "//ios/chrome/browser/providers/device_resources:chromium_device_resources",
     "//ios/chrome/test/providers/signin:trusted_vault_provider",
   ]
 }

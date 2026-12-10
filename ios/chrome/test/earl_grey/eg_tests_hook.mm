@@ -32,6 +32,7 @@
 #import "components/feature_engagement/public/feature_activation.h"
 #import "components/gcm_driver/gcm_profile_service.h"
 #import "components/gcm_driver/instance_id/fake_gcm_driver_for_instance_id.h"
+#import "components/jatter/core/jatter_features.h"  // JATTER(omnibox-ask)
 #import "components/password_manager/core/browser/sharing/fake_recipients_fetcher.h"
 #import "components/password_manager/ios/fake_bulk_leak_check_service.h"
 #import "components/saved_tab_groups/delegate/tab_group_sync_delegate.h"
@@ -534,8 +535,25 @@ UIImage* GetPHPickerViewControllerImage() {
 
 std::unique_ptr<AimEligibilityService> CreateAimEligibilityService(
     ProfileIOS* profile) {
-  return MockIOSChromeAimEligibilityService::CreateTestingProfileService(
-      profile);
+  auto service =
+      MockIOSChromeAimEligibilityService::CreateTestingProfileService(profile);
+  // JATTER(omnibox-ask): like IOSChromeAimEligibilityService, AI Mode is off
+  // while Ask Jatter is on. Tests of AI Mode turn Ask Jatter off.
+  if (jatter::IsOmniboxAskRowEnabled()) {
+    using testing::Return;
+    ON_CALL(*service, IsAimAllowedByFeatureAndPolicy)
+        .WillByDefault(Return(false));
+    ON_CALL(*service, IsAimLocallyEligible).WillByDefault(Return(false));
+    ON_CALL(*service, IsAimEligible).WillByDefault(Return(false));
+    ON_CALL(*service, IsFuseboxEligible).WillByDefault(Return(false));
+    ON_CALL(*service, IsCsbEligible).WillByDefault(Return(false));
+    ON_CALL(*service, IsCobrowseServerEligible).WillByDefault(Return(false));
+    ON_CALL(*service, IsCobrowseEligible).WillByDefault(Return(false));
+    ON_CALL(*service, IsCanvasEligible).WillByDefault(Return(false));
+    ON_CALL(*service, IsDeepSearchEligible).WillByDefault(Return(false));
+    ON_CALL(*service, IsCreateImagesEligible).WillByDefault(Return(false));
+  }
+  return service;
 }
 
 std::unique_ptr<contextual_search::ContextualSearchService>

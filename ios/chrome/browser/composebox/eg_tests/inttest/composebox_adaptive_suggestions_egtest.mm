@@ -57,7 +57,7 @@ id<GREYMatcher> PopupRowMatcher(NSInteger row, NSString* string) {
 
 - (AppLaunchConfiguration)appConfigurationForTestCase {
   AppLaunchConfiguration config = [super appConfigurationForTestCase];
-  // JATTER(omnibox-ask): Ask Jatter, on by default, turns the composebox off.
+  // JATTER(omnibox-ask): Ask Jatter, on by default, turns AI Mode off.
   config.features_disabled.push_back(jatter::kJatterOmniboxAskRow);
   return config;
 }

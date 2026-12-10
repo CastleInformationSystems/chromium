@@ -213,7 +213,7 @@ void RemoveAttachmentWithTitle(NSString* title) {
   AppLaunchConfiguration config = [super appConfigurationForTestCase];
   config.features_enabled.push_back(kAssistantContainer);
   config.features_enabled.push_back(kAimCobrowse);
-  // JATTER(omnibox-ask): Ask Jatter, on by default, turns the composebox off.
+  // JATTER(omnibox-ask): Ask Jatter, on by default, turns AI Mode off.
   config.features_disabled.push_back(jatter::kJatterOmniboxAskRow);
   // Only rely on local conditions for AIM eligibility, so disable the
   // server-side checks.

@@ -179,6 +179,7 @@ _ui_eg2tests_deps = [
   "//ios/chrome/browser/intelligence/bwg/first_run/ui:eg2_tests",
   "//ios/chrome/browser/intelligence/bwg/ui:eg2_tests",
   "//ios/chrome/browser/intelligence/proto_wrappers:eg2_tests",
+  "//ios/chrome/browser/jatter/eg_tests:eg2_tests",  # JATTER
   "//ios/chrome/browser/keyboard/ui_bundled:eg2_tests",
   "//ios/chrome/browser/lens_overlay/ui:eg2_tests",
   "//ios/chrome/browser/level_up/test:eg2_tests",
@@ -327,6 +328,14 @@ chrome_ios_eg2_test("ios_chrome_signin_eg2tests_module") {
   xcode_test_application_name = "ios_chrome_eg2tests"
 
   deps = _signin_eg2tests_deps
+  data_deps = [ ":ios_chrome_eg2tests" ]
+}
+
+# JATTER: Jatter's EarlGrey tests alone (they also run in the UI module).
+chrome_ios_eg2_test("ios_jatter_eg2tests_module") {
+  xcode_test_application_name = "ios_chrome_eg2tests"
+
+  deps = [ "//ios/chrome/browser/jatter/eg_tests:eg2_tests" ]
   data_deps = [ ":ios_chrome_eg2tests" ]
 }
 

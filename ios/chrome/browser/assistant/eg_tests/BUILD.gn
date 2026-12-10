@@ -8,6 +8,7 @@ source_set("eg2_tests") {
   sources = [ "assistant_egtest.mm" ]
   deps = [
     "//base",
+    "//components/jatter/core",  # JATTER(omnibox-ask)
     "//ios/chrome/app/strings",
     "//ios/chrome/browser/assistant/ui:constants",
     "//ios/chrome/browser/composebox/public:features",

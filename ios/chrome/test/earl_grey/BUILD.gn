@@ -47,6 +47,7 @@ source_set("hooks") {
     "//components/feature_engagement/public",
     "//components/gcm_driver:test_support",
     "//components/gcm_driver/instance_id:test_support",
+    "//components/jatter/core",  # JATTER(omnibox-ask)
     "//components/password_manager/core/browser:test_support",
     "//components/password_manager/core/browser/sharing:test_support",
     "//components/password_manager/ios:fake_bulk_leak_check_service",

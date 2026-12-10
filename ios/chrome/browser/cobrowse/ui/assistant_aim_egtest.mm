@@ -9,6 +9,7 @@
 #import "base/strings/sys_string_conversions.h"
 #import "base/test/ios/wait_util.h"
 #import "base/time/time.h"
+#import "components/jatter/core/jatter_features.h"  // JATTER(omnibox-ask)
 #import "components/omnibox/browser/aim_eligibility_service_features.h"
 #import "ios/chrome/browser/assistant/ui/assistant_container_constants.h"
 #import "ios/chrome/browser/assistant/ui/assistant_container_detent.h"
@@ -323,6 +324,8 @@ void RemoveSharedTab(NSString* title) {
   config.features_enabled.push_back(kAimCobrowse);
   config.features_enabled.push_back(kAssistantContainer);
   config.features_enabled.push_back(kComposeboxPhysicalKeyboardReturnKeys);
+  // JATTER(omnibox-ask): Ask Jatter, on by default, turns AI Mode off.
+  config.features_disabled.push_back(jatter::kJatterOmniboxAskRow);
   config.features_disabled.push_back(omnibox::kAimServerEligibilityEnabled);
   config.features_disabled.push_back(kComposeboxServerSideState);
 

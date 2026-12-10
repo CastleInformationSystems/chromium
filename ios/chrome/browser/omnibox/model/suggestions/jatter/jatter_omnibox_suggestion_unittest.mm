@@ -2,24 +2,32 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-// The Ask Jatter row in the iOS omnibox popup. Fork-owned.
+// The Ask Jatter row in the iOS omnibox popup, and AI Mode turned off for it.
+// Fork-owned.
 
 #import <UIKit/UIKit.h>
+
+#import <memory>
 
 #import "base/memory/scoped_refptr.h"
 #import "base/test/scoped_feature_list.h"
 #import "components/jatter/core/jatter_features.h"
+#import "components/omnibox/browser/aim_eligibility_service.h"
+#import "components/omnibox/browser/aim_eligibility_service_features.h"
 #import "components/omnibox/browser/autocomplete_match.h"
 #import "components/omnibox/browser/autocomplete_match_type.h"
 #import "components/omnibox/browser/autocomplete_provider.h"
 #import "components/omnibox/browser/fake_autocomplete_provider.h"
+#import "components/search_engines/template_url_service.h"
+#import "ios/chrome/browser/aim/model/ios_chrome_aim_eligibility_service_factory.h"
 #import "ios/chrome/browser/omnibox/model/suggestions/autocomplete_match_formatter.h"
 #import "ios/chrome/browser/omnibox/model/suggestions/omnibox_icon.h"
-#import "ios/chrome/browser/shared/public/features/features.h"
+#import "ios/chrome/browser/search_engines/model/template_url_service_factory.h"
+#import "ios/chrome/browser/shared/model/profile/test/test_profile_ios.h"
+#import "ios/web/public/test/web_task_environment.h"
 #import "testing/gtest/include/gtest/gtest.h"
 #import "testing/gtest_mac.h"
 #import "testing/platform_test.h"
-#import "ui/base/device_form_factor.h"
 #import "url/gurl.h"
 
 namespace {
@@ -27,7 +35,7 @@ namespace {
 // A row for another engine, built like the Ask Jatter row.
 AutocompleteMatch OtherEngineMatch(AutocompleteProvider* provider) {
   AutocompleteMatch match(provider, 1000, /*deletable=*/false,
-                          AutocompleteMatchType::SEARCH_OTHER_ENGINE);
+                          omnibox::AutocompleteMatchType::kSearchOtherEngine);
   match.contents = u"why is the sky blue";
   match.contents_class = {{0, ACMatchClassification::NONE}};
   match.description = u"Ask Jatter";
@@ -43,10 +51,10 @@ class JatterOmniboxSuggestionTest : public PlatformTest {
  protected:
   scoped_refptr<FakeAutocompleteProvider> jatter_provider_ =
       base::MakeRefCounted<FakeAutocompleteProvider>(
-          AutocompleteProvider::TYPE_JATTER);
+          AutocompleteProvider::Type::kJatter);
   scoped_refptr<FakeAutocompleteProvider> keyword_provider_ =
       base::MakeRefCounted<FakeAutocompleteProvider>(
-          AutocompleteProvider::TYPE_KEYWORD);
+          AutocompleteProvider::Type::kKeyword);
 };
 
 TEST_F(JatterOmniboxSuggestionTest, AskJatterRow) {
@@ -86,21 +94,45 @@ TEST_F(JatterOmniboxSuggestionTest, OtherEnginesKeepTheirRow) {
   EXPECT_TRUE(formatter.matchTypeIcon.isSymbolImage);
 }
 
-TEST_F(JatterOmniboxSuggestionTest, AskJatterTurnsOffTheComposebox) {
-  if (ui::GetDeviceFormFactor() != ui::DEVICE_FORM_FACTOR_PHONE) {
-    GTEST_SKIP() << "The composebox has its own iPad flag.";
+// 159 has no classic omnibox on iOS: typing always happens in the composebox.
+// Ask Jatter hides AI Mode there, and everywhere else, by making the profile's
+// AI Mode eligibility service say no, so the composebox stays in regular
+// search, where the Ask Jatter row shows.
+class JatterAimEligibilityTest : public PlatformTest {
+ protected:
+  // Whether AI Mode would be offered with only local conditions checked
+  // (feature, policy, Google as the search engine).
+  bool IsAimLocallyEligible() {
+    TestProfileIOS::Builder builder;
+    builder.AddTestingFactory(
+        ios::TemplateURLServiceFactory::GetInstance(),
+        ios::TemplateURLServiceFactory::GetDefaultFactory());
+    builder.AddTestingFactory(
+        IOSChromeAimEligibilityServiceFactory::GetInstance(),
+        IOSChromeAimEligibilityServiceFactory::GetDefaultFactory());
+    std::unique_ptr<TestProfileIOS> profile = std::move(builder).Build();
+    ios::TemplateURLServiceFactory::GetForProfile(profile.get())->Load();
+
+    AimEligibilityService* service =
+        IOSChromeAimEligibilityServiceFactory::GetForProfile(profile.get());
+    EXPECT_TRUE(service);
+    return service && service->IsAimLocallyEligible();
   }
-  {
-    base::test::ScopedFeatureList features;
-    features.InitWithFeatures({kComposeboxIOS}, {jatter::kJatterOmniboxAskRow});
-    EXPECT_TRUE(IsComposeboxIOSEnabled());
-  }
-  {
-    base::test::ScopedFeatureList features;
-    features.InitWithFeatures({kComposeboxIOS, jatter::kJatterOmniboxAskRow},
-                              {});
-    EXPECT_FALSE(IsComposeboxIOSEnabled());
-  }
+
+  web::WebTaskEnvironment task_environment_;
+  base::test::ScopedFeatureList features_;
+};
+
+TEST_F(JatterAimEligibilityTest, AimEligibleWithoutAskJatter) {
+  features_.InitWithFeatures({omnibox::kAimEnabled},
+                             {jatter::kJatterOmniboxAskRow});
+  EXPECT_TRUE(IsAimLocallyEligible());
+}
+
+TEST_F(JatterAimEligibilityTest, AskJatterTurnsOffAiMode) {
+  features_.InitWithFeatures(
+      {omnibox::kAimEnabled, jatter::kJatterOmniboxAskRow}, {});
+  EXPECT_FALSE(IsAimLocallyEligible());
 }
 
 }  // namespace

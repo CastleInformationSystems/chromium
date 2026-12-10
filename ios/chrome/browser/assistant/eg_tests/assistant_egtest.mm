@@ -2,6 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#import "components/jatter/core/jatter_features.h"  // JATTER(omnibox-ask)
 #import "ios/chrome/browser/assistant/ui/assistant_container_constants.h"
 #import "ios/chrome/browser/composebox/public/features.h"
 #import "ios/chrome/browser/composebox/shared/ui/composebox_ui_constants.h"
@@ -67,6 +68,8 @@ void OpenAssistantFromOmnibox() {
   AppLaunchConfiguration config = [super appConfigurationForTestCase];
 
   config.features_enabled.push_back(kAimCobrowse);
+  // JATTER(omnibox-ask): Ask Jatter, on by default, turns AI Mode off.
+  config.features_disabled.push_back(jatter::kJatterOmniboxAskRow);
   config.features_enabled_and_params.push_back(
       {kAssistantContainer,
        {{kAssistantContainerParam, kAssistantContainerParamDebug}}});

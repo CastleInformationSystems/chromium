@@ -53,6 +53,7 @@ source_set("aim_availability") {
   deps = [
     "//build:branding_buildflags",
     "//components/contextual_tasks/public:feature_list",
+    "//components/jatter/core",  # JATTER(omnibox-ask)
     "//components/omnibox/browser",
     "//components/search",
     "//components/variations/service",

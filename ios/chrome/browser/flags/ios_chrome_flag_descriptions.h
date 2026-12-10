@@ -1306,7 +1306,8 @@ inline constexpr char kInfobarBannerRevampDescription[] =
 inline constexpr char kJatterOmniboxAskRowName[] = "Ask Jatter in the omnibox";
 inline constexpr char kJatterOmniboxAskRowDescription[] =
     "Adds an \"Ask Jatter\" suggestion for typed text that isn't a URL, and "
-    "the @jatter keyword. Turns off the composebox.";
+    "the @jatter keyword. Turns off AI Mode in the composebox and its other "
+    "entry points.";
 
 inline constexpr char kLensBypassCompressionForC2paName[] =
     "Lens Bypass Compression for C2PA";

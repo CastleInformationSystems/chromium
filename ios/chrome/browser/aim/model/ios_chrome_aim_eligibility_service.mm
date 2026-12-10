@@ -6,6 +6,7 @@
 
 #import "base/strings/string_util.h"
 #import "base/strings/sys_string_conversions.h"
+#import "components/jatter/core/jatter_features.h"
 #import "components/prefs/pref_registry_simple.h"
 #import "components/prefs/pref_service.h"
 #import "components/variations/service/variations_service.h"
@@ -27,6 +28,14 @@ IOSChromeAimEligibilityService::IOSChromeAimEligibilityService(
                             std::move(configuration)) {}
 
 IOSChromeAimEligibilityService::~IOSChromeAimEligibilityService() = default;
+
+bool IOSChromeAimEligibilityService::IsAimAllowedByFeatureAndPolicy() const {
+  // JATTER(omnibox-ask): Ask Jatter replaces AI Mode on iOS.
+  if (jatter::IsOmniboxAskRowEnabled()) {
+    return false;
+  }
+  return AimEligibilityService::IsAimAllowedByFeatureAndPolicy();
+}
 
 std::string IOSChromeAimEligibilityService::GetLocaleImpl() const {
   std::string locale;

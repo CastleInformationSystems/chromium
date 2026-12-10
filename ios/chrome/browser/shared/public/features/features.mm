@@ -757,15 +757,6 @@ bool IsLocationBarBadgeMigrationEnabled() {
 }
 
 bool IsComposeboxIOSEnabled() {
-  // TODO(jatter-m159): Jatter returned false here while
-  // jatter::IsOmniboxAskRowEnabled() ("Ask Jatter replaces AI Mode, which the
-  // composebox is built around; use the classic omnibox, where the Ask Jatter
-  // row shows"). 159 removed the classic omnibox (MaybeShowComposebox() and
-  // -showComposebox always open the composebox, and the location bar no longer
-  // hosts the edit view), so returning false here would leave a broken
-  // omnibox. Re-port Ask Jatter into the composebox instead: hide its AI Mode
-  // entry points (see ShouldForceDisableComposeboxAIM()) and let JatterProvider
-  // show the row on composebox page classifications.
   return true;
 }
 
