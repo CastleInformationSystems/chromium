@@ -2208,6 +2208,7 @@ A beállítás módosításához <ph name="BEGIN_LINK" />törölje a fiókjában
 <translation id="1148709012899896782">A Jatter felügyelet alatt áll</translation>
 <translation id="1321181708569960838">Jelentkezzen be minden eszközén, hogy bárhol hozzáférhessen a lapjaihoz, ahol a Jatter-ot használja.</translation>
 <translation id="1343750680407679254">Eszköze nem tudta megnyitni a Jatter-ot. A probléma elhárításához töltse le a legújabb Jatter-frissítést eszköze alkalmazásboltjából.</translation>
+<translation id="1498760057883865529">Inkognitó ablakok zárolása a Jatter elhagyásakor</translation>
 <translation id="1533436218228904269">A Jatter lehetséges spamet észlelt innen: <ph name="DOMAIN" />.</translation>
 <translation id="154804355537635235">A Jatter új megjelenése a kényelmet szolgálja. A <ph name="BEGIN_LINK" />beállításokban<ph name="END_LINK" /> bármikor visszaválthat.</translation>
 <translation id="1591182634653159351">Gyors keresés indítása a Jatter-ban</translation>
@@ -2221,6 +2222,7 @@ A beállítás módosításához <ph name="BEGIN_LINK" />törölje a fiókjában
 <translation id="1954187761790599417">A módosítás befejezéséhez indítsa újra a Jatter-ot. A lapok automatikusan újra megnyílnak az újraindításkor.</translation>
 <translation id="1957267813349153811">Offline. A Jatter nem tud frissítéseket keresni.</translation>
 <translation id="201906884086015847">Koppintson a Jatter-ban tárolt böngészési adatok törléséhez</translation>
+<translation id="2121586045816119217">Inkognitó lapok zárolása a Jatter elhagyásakor</translation>
 <translation id="2191248211111976555">Vigye magával a Jatter-ot</translation>
 <translation id="2312352669259247893">A Jatter felkínálja a jelszó mentését.</translation>
 <translation id="2467131345287453270">A rendszer információt küld a Google-nak az Ön Jatter-használatáról, de ez az információ nem köthető Önhöz\n\nHa a Jatter összeomlik, az összeomlással kapcsolatos adatok között szerepelhetnek bizonyos személyes adatok\n\nHa szinkronizálja előzményeit Google-fiókjával, a mutatók tartalmazhatnak információkat az Ön által felkeresett URL-ekre vonatkozóan</translation>
@@ -2234,6 +2236,7 @@ A beállítás módosításához <ph name="BEGIN_LINK" />törölje a fiókjában
 <translation id="2753623800240240037">Jelszavak mentése a Jatter-ban</translation>
 <translation id="2780482531605396567">Ha engedélyezi a cookie-kat, előfordulhat, hogy a Jatter előtöltéshez használja fel őket.</translation>
 <translation id="2796506099892975522">Szervezete megköveteli a bejelentkezést a Jatter használatához</translation>
+<translation id="2842759131810772089">Az inkognitó lapok a Jatter elhagyásakor zárolódnak</translation>
 <translation id="2898774774833858114">{NUM_PASSWORDS,plural, =1{A Jatter talált egy gyenge jelszót, amelyen lehetne javítani}other{A Jatter talált # gyenge jelszót, amelyen lehetne javítani}}</translation>
 <translation id="2930945490180926150">Állítsa be a Jatter legerősebb védelmét</translation>
 <translation id="2947976290257683181">Itt jelennek majd meg a(z) <ph name="APP_LABEL" /> használata közben a Jatter-ban megnyitott oldalai.</translation>

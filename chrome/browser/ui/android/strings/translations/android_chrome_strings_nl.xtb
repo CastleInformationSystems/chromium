@@ -2208,6 +2208,7 @@ Als je deze instelling wilt wijzigen, <ph name="BEGIN_LINK" />verwijder je de Ja
 <translation id="1148709012899896782">Jatter wordt beheerd</translation>
 <translation id="1321181708569960838">Log in op al je apparaten om je tabbladen te bekijken vanaf elk apparaat waarop je Jatter gebruikt</translation>
 <translation id="1343750680407679254">Jatter kan niet worden geopend op je apparaat. Download de nieuwste Jatter-update via de appstore om het probleem op te lossen.</translation>
+<translation id="1498760057883865529">Incognitovensters vergrendelen als je Jatter sluit</translation>
 <translation id="1533436218228904269">Jatter heeft mogelijk spam van <ph name="DOMAIN" /> gevonden.</translation>
 <translation id="154804355537635235">Jatter heeft een nieuwe look die is ontworpen voor gebruiksgemak. Je kunt op elk moment naar de eerdere werkbalk teruggaan in de <ph name="BEGIN_LINK" />instellingen<ph name="END_LINK" />.</translation>
 <translation id="1591182634653159351">Start snel een zoekopdracht in Jatter</translation>
@@ -2221,6 +2222,7 @@ Als je deze instelling wilt wijzigen, <ph name="BEGIN_LINK" />verwijder je de Ja
 <translation id="1954187761790599417">Start Jatter opnieuw op om deze wijziging af te ronden. Tabbladen worden automatisch opnieuw geopend als je opnieuw opstart.</translation>
 <translation id="1957267813349153811">Offline. Jatter kan niet checken op updates.</translation>
 <translation id="201906884086015847">Tik om browsegegevens in Jatter te verwijderen</translation>
+<translation id="2121586045816119217">Incognitotabbladen vergrendelen als je Jatter sluit</translation>
 <translation id="2191248211111976555">Neem Jatter met je mee</translation>
 <translation id="2312352669259247893">Jatter biedt aan om je wachtwoord op te slaan</translation>
 <translation id="2467131345287453270">Er wordt informatie naar Google gestuurd over je Jatter-gebruik, maar de informatie wordt niet aan jou gekoppeld.\n\nAls Jatter crasht, kunnen de gegevens over de crash wat persoonlijke informatie bevatten.\n\nAls je je geschiedenis synchroniseert met je Google-account, kunnen de statistieken ook informatie bevatten over de URL's die je bezoekt.</translation>
@@ -2234,6 +2236,7 @@ Als je deze instelling wilt wijzigen, <ph name="BEGIN_LINK" />verwijder je de Ja
 <translation id="2753623800240240037">Wachtwoorden opslaan in Jatter</translation>
 <translation id="2780482531605396567">Als je cookies toestaat, kan Jatter deze voor vooraf laden gebruiken.</translation>
 <translation id="2796506099892975522">Je organisatie vereist dat je inlogt om Jatter te gebruiken</translation>
+<translation id="2842759131810772089">Incognitotabbladen worden vergrendeld als je Jatter verlaat</translation>
 <translation id="2898774774833858114">{NUM_PASSWORDS,plural, =1{Jatter heeft een zwak wachtwoord gevonden dat je kunt verbeteren}other{Jatter heeft # zwakke wachtwoorden gevonden die je kunt verbeteren}}</translation>
 <translation id="2930945490180926150">Gebruik het hoogste beveiligingsniveau van Jatter</translation>
 <translation id="2947976290257683181">Hier komen de pagina's te staan die je in Jatter hebt geopend terwijl je <ph name="APP_LABEL" /> gebruikt.</translation>

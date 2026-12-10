@@ -2208,6 +2208,7 @@ Per modificare questa impostazione, <ph name="BEGIN_LINK" />elimina i dati di Ja
 <translation id="1148709012899896782">Jatter è gestito</translation>
 <translation id="1321181708569960838">Esegui l'accesso su tutti i dispositivi su cui utilizzi Jatter per visualizzare le tue schede</translation>
 <translation id="1343750680407679254">Impossibile aprire Jatter sul dispositivo. Per risolvere il problema, scarica l'ultimo aggiornamento di Jatter dallo store.</translation>
+<translation id="1498760057883865529">Blocca le finestre Incognito quando esci da Jatter</translation>
 <translation id="1533436218228904269">Jatter ha rilevato possibile spam da <ph name="DOMAIN" />.</translation>
 <translation id="154804355537635235">Jatter ha un nuovo look, pensato per la tua comodità. Puoi ripristinare la versione precedente in qualsiasi momento nella pagina delle <ph name="BEGIN_LINK" />impostazioni<ph name="END_LINK" />.</translation>
 <translation id="1591182634653159351">Avvia rapidamente una ricerca in Jatter</translation>
@@ -2221,6 +2222,7 @@ Per modificare questa impostazione, <ph name="BEGIN_LINK" />elimina i dati di Ja
 <translation id="1954187761790599417">Riavvia Jatter per completare questa modifica. Le schede vengono riaperte automaticamente al riavvio.</translation>
 <translation id="1957267813349153811">Offline. Jatter non può controllare la disponibilità di aggiornamenti.</translation>
 <translation id="201906884086015847">Tocca per eliminare i dati di navigazione in Jatter</translation>
+<translation id="2121586045816119217">Blocca le schede Incognito quando esci da Jatter</translation>
 <translation id="2191248211111976555">Porta Jatter sempre con te</translation>
 <translation id="2312352669259247893">Jatter ti proporrà di salvare la password</translation>
 <translation id="2467131345287453270">A Google vengono inviate informazioni sul tuo utilizzo di Jatter, ma non sono riconducibili a te\n\nSe Jatter si arresta in modo anomalo, i dettagli su questo evento potrebbero includere alcune delle tue informazioni personali\n\nSe sincronizzi la cronologia dell'Account Google, le metriche potrebbero includere anche informazioni sugli URL che visiti</translation>
@@ -2234,6 +2236,7 @@ Per modificare questa impostazione, <ph name="BEGIN_LINK" />elimina i dati di Ja
 <translation id="2753623800240240037">Salva le password in Jatter</translation>
 <translation id="2780482531605396567">Se consenti i cookie, Jatter potrebbe usarli per il caricamento.</translation>
 <translation id="2796506099892975522">La tua organizzazione richiede l'accesso per usare Jatter</translation>
+<translation id="2842759131810772089">Le schede Incognito verranno bloccate quando uscirai da Jatter</translation>
 <translation id="2898774774833858114">{NUM_PASSWORDS,plural, =1{Jatter ha rilevato una password inefficace che potresti migliorare}other{Jatter ha rilevato # password inefficaci che potresti migliorare}}</translation>
 <translation id="2930945490180926150">Proteggiti con lo strumento di sicurezza più efficace di Jatter</translation>
 <translation id="2947976290257683181">Le pagine che hai aperto in Jatter mentre usavi <ph name="APP_LABEL" /> verranno visualizzate qui.</translation>

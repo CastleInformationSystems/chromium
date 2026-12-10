@@ -2208,6 +2208,7 @@ Untuk menukar tetapan ini, <ph name="BEGIN_LINK" />padamkan data Jatter dalam ak
 <translation id="1148709012899896782">Jatter diurus</translation>
 <translation id="1321181708569960838">Untuk melihat tab anda daripada mana-mana tempat anda menggunakan Jatter, log masuk ke semua peranti anda</translation>
 <translation id="1343750680407679254">Peranti anda tidak dapat membuka Jatter. Untuk menyelesaikan masalah ini, muat turun kemaskinian Jatter terkini daripada gedung apl anda.</translation>
+<translation id="1498760057883865529">Kunci tetingkap Inkognito apabila anda meninggalkan Jatter</translation>
 <translation id="1533436218228904269">Jatter mengesan kemungkinan spam daripada <ph name="DOMAIN" />.</translation>
 <translation id="154804355537635235">Jatter berpenampilan baharu, yang dibina untuk kemudahan. Anda boleh bertukar kembali pada bila-bila masa dalam <ph name="BEGIN_LINK" />tetapan<ph name="END_LINK" />.</translation>
 <translation id="1591182634653159351">Mulakan carian dalam Jatter dengan pantas</translation>
@@ -2221,6 +2222,7 @@ Untuk menukar tetapan ini, <ph name="BEGIN_LINK" />padamkan data Jatter dalam ak
 <translation id="1954187761790599417">Mulakan semula Jatter untuk menamatkan perubahan ini. Tab akan dibuka semula secara automatik apabila anda memulakan semula.</translation>
 <translation id="1957267813349153811">Luar talian. Jatter tidak dapat menyemak kemas kini.</translation>
 <translation id="201906884086015847">Ketik untuk memadamkan data semakan imbas dalam Jatter</translation>
+<translation id="2121586045816119217">Kunci tab Inkognito apabila anda meninggalkan Jatter</translation>
 <translation id="2191248211111976555">Bawa Jatter bersama anda</translation>
 <translation id="2312352669259247893">Jatter akan menawarkan untuk menyimpan kata laluan anda</translation>
 <translation id="2346085317985931979">Untuk memulakan penyimpanan dan penggunaan kata laluan dengan Password Manager, kemas kinikan perkhidmatan Google Play</translation>
@@ -2235,6 +2237,7 @@ Untuk menukar tetapan ini, <ph name="BEGIN_LINK" />padamkan data Jatter dalam ak
 <translation id="2753623800240240037">Simpan kata laluan dalam Jatter</translation>
 <translation id="2780482531605396567">Jika anda membenarkan kuki, Jatter boleh menggunakan kuki itu untuk mempramuat.</translation>
 <translation id="2796506099892975522">Organisasi anda menghendaki anda log masuk untuk menggunakan Jatter</translation>
+<translation id="2842759131810772089">Tab inkognito akan dikunci apabila anda meninggalkan Jatter</translation>
 <translation id="2898774774833858114">{NUM_PASSWORDS,plural, =1{Jatter menemukan kata laluan lemah yang boleh anda tingkatkan}other{Jatter menemukan # kata laluan lemah yang boleh anda tingkatkan}}</translation>
 <translation id="2930945490180926150">Dapatkan keselamatan Jatter yang paling kukuh</translation>
 <translation id="2947976290257683181">Halaman yang telah anda buka dalam Jatter semasa menggunakan <ph name="APP_LABEL" /> akan dipaparkan di sini.</translation>

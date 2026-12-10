@@ -2208,6 +2208,7 @@ Wenn du diese Einstellung ändern möchtest, <ph name="BEGIN_LINK" />lösche die
 <translation id="1148709012899896782">Jatter wird verwaltet</translation>
 <translation id="1321181708569960838">Melde dich auf allen deinen Geräten an, um deine Tabs überall dort aufzurufen, wo du Jatter verwendest</translation>
 <translation id="1343750680407679254">Jatter konnte auf deinem Gerät nicht geöffnet werden. Lade das aktuelle Jatter-Update aus deinem App-Shop herunter, um das Problem zu beheben.</translation>
+<translation id="1498760057883865529">Beim Verlassen von Jatter Inkognitofenster sperren</translation>
 <translation id="1533436218228904269">Jatter hat möglicherweise Spam von <ph name="DOMAIN" /> erkannt.</translation>
 <translation id="154804355537635235">Jatter hat ein neues Design, das für mehr Komfort sorgt. Du kannst jederzeit in den <ph name="BEGIN_LINK" />Einstellungen<ph name="END_LINK" /> zurück zur vorherigen Ansicht wechseln.</translation>
 <translation id="1591182634653159351">Schnell eine Suche in Jatter starten</translation>
@@ -2221,6 +2222,7 @@ Wenn du diese Einstellung ändern möchtest, <ph name="BEGIN_LINK" />lösche die
 <translation id="1954187761790599417">Starte Jatter neu, um diese Änderung abzuschließen. Tabs werden beim Neustart automatisch wieder geöffnet.</translation>
 <translation id="1957267813349153811">Offline. Jatter kann nicht nach Aktualisierungen suchen.</translation>
 <translation id="201906884086015847">Hier tippen, um Browserdaten in Jatter zu löschen</translation>
+<translation id="2121586045816119217">Inkognitotabs beim Verlassen von Jatter sperren</translation>
 <translation id="2191248211111976555">Jatter immer und überall nutzen</translation>
 <translation id="2312352669259247893">Jatter bietet an, dein Passwort zu speichern</translation>
 <translation id="2467131345287453270">Informationen zu deiner Nutzung von Jatter werden an Google gesendet, können aber nicht mit dir in Verbindung gebracht werden\n\nFalls Jatter abstürzt, können die Details zum Absturz personenbezogene Daten enthalten\n\nWenn du deinen Verlauf mit deinem Google-Konto synchronisierst, können die Messwerte auch Informationen zu den von dir besuchten URLs enthalten</translation>
@@ -2234,6 +2236,7 @@ Wenn du diese Einstellung ändern möchtest, <ph name="BEGIN_LINK" />lösche die
 <translation id="2753623800240240037">Passwörter in Jatter speichern</translation>
 <translation id="2780482531605396567">Wenn du Cookies erlaubst, kann Jatter diese beim Vorabladen verwenden.</translation>
 <translation id="2796506099892975522">Deine Organisation verlangt, dass du dich für die Verwendung von Jatter anmeldest</translation>
+<translation id="2842759131810772089">Inkognitotabs werden gesperrt, wenn du Jatter schließt</translation>
 <translation id="2898774774833858114">{NUM_PASSWORDS,plural, =1{Jatter hat ein schwaches Passwort gefunden, dessen Sicherheit du verbessern kannst}other{Jatter hat # schwache Passwörter gefunden, deren Sicherheit du verbessern kannst}}</translation>
 <translation id="2930945490180926150">Höchste Sicherheit in Jatter erhalten</translation>
 <translation id="2947976290257683181">Hier werden die Seiten angezeigt, die du in Jatter während der Verwendung von <ph name="APP_LABEL" /> geöffnet hast.</translation>

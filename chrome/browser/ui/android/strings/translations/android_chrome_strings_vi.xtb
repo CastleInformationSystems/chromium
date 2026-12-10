@@ -2207,6 +2207,7 @@ Ví dụ: một số trang web có thể phản hồi yêu cầu này bằng cá
 <translation id="1133052804056659633">Các bản cập nhật Jatter không còn được hỗ trợ cho phiên bản Android này</translation>
 <translation id="1148709012899896782">Jatter được quản lý</translation>
 <translation id="1343750680407679254">Thiết bị của bạn không thể mở Jatter. Để khắc phục vấn đề, hãy tải xuống bản cập nhật Jatter mới nhất từ cửa hàng ứng dụng của bạn.</translation>
+<translation id="1498760057883865529">Khoá các cửa sổ ẩn danh khi bạn đóng Jatter</translation>
 <translation id="1533436218228904269">Jatter phát hiện thấy thông báo có thể là thông báo rác từ <ph name="DOMAIN" />.</translation>
 <translation id="154804355537635235">Jatter vừa có giao diện mới, được thiết kế để bạn dùng thuận tiện hơn. Bạn có thể chuyển về giao diện cũ bất cứ lúc nào trong phần <ph name="BEGIN_LINK" />cài đặt<ph name="END_LINK" />.</translation>
 <translation id="1591182634653159351">Nhanh chóng bắt đầu tìm kiếm trong Jatter</translation>
@@ -2220,6 +2221,7 @@ Ví dụ: một số trang web có thể phản hồi yêu cầu này bằng cá
 <translation id="1954187761790599417">Hãy khởi động lại Jatter để hoàn tất thay đổi này. Các thẻ sẽ tự động mở lại khi bạn khởi động lại.</translation>
 <translation id="1957267813349153811">Không có kết nối mạng. Jatter không thể kiểm tra để tìm các bản cập nhật.</translation>
 <translation id="201906884086015847">Nhấn để xoá dữ liệu duyệt web trong Jatter</translation>
+<translation id="2121586045816119217">Khóa các thẻ ẩn danh khi bạn đóng Jatter</translation>
 <translation id="2191248211111976555">Sử dụng Jatter trên mọi thiết bị</translation>
 <translation id="2312352669259247893">Jatter sẽ đề xuất lưu mật khẩu của bạn</translation>
 <translation id="2467131345287453270">Thông tin về mức sử dụng Jatter của bạn được gửi cho Google nhưng sẽ không được liên kết với bạn\n\nNếu Jatter gặp sự cố, thông tin chi tiết về sự cố đó có thể bao gồm một số thông tin cá nhân\n\nNếu bạn đồng bộ hoá nhật ký với Tài khoản Google, các chỉ số cũng có thể bao gồm thông tin về các URL mà bạn truy cập</translation>
@@ -2233,6 +2235,7 @@ Ví dụ: một số trang web có thể phản hồi yêu cầu này bằng cá
 <translation id="2753623800240240037">Lưu mật khẩu trong Jatter</translation>
 <translation id="2780482531605396567">Nếu bạn cho phép cookie thì Jatter có thể dùng các cookie này để tải trước.</translation>
 <translation id="2796506099892975522">Tổ chức của bạn yêu cầu bạn đăng nhập để dùng Jatter</translation>
+<translation id="2842759131810772089">Các thẻ ẩn danh sẽ bị khoá khi bạn rời khỏi Jatter</translation>
 <translation id="2898774774833858114">{NUM_PASSWORDS,plural, =1{Jatter đã phát hiện một mật khẩu yếu mà bạn có thể cải thiện}other{Jatter đã phát hiện # mật khẩu yếu mà bạn có thể cải thiện}}</translation>
 <translation id="2930945490180926150">Tận dụng mức bảo mật mạnh nhất của Jatter</translation>
 <translation id="2947976290257683181">Những trang bạn đã mở trong Jatter khi dùng <ph name="APP_LABEL" /> sẽ xuất hiện ở đây.</translation>

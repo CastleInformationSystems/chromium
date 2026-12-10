@@ -2225,6 +2225,7 @@ Ak chcete toto nastavenie zmeniť, <ph name="BEGIN_LINK" />odstráňte údaje Ch
 <translation id="2727384090122074713">Vaša práca je v Jatter zabezpečená</translation>
 <translation id="2753623800240240037">Ukladajte si heslá v Jatter</translation>
 <translation id="2780482531605396567">Keď povolíte súbory cookies, Jatter môže pomocou nich prednačítavať.</translation>
+<translation id="2842759131810772089">Keď opustíte Jatter, karty inkognito budú uzamknuté</translation>
 <translation id="2898774774833858114">{NUM_PASSWORDS,plural, =1{Jatter našiel slabé heslo, ktoré môžete zlepšiť}few{Jatter našiel # slabé heslá, ktoré môžete zlepšiť}many{Jatter found # weak passwords that you could improve}other{Jatter našiel # slabých hesiel, ktoré môžete zlepšiť}}</translation>
 <translation id="2947976290257683181">Tu sa budú zobrazovať stránky, ktoré ste otvorili v Jatter pri používaní aplikácie <ph name="APP_LABEL" />.</translation>
 <translation id="3010271533641473903">Môžete si zobraziť weby, ktoré navštevujete v Jatter, a nastaviť pre ne časovače.\n\nGoogle získa informácie o weboch, pre ktoré nastavíte časovače, a údaje o tom, koľko času na nich strávite. Tieto informácie sa použijú na zlepšenie digitálnej rovnováhy.</translation>

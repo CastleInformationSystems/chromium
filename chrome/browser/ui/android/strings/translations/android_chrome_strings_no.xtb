@@ -2208,6 +2208,7 @@ For å endre denne innstillingen, <ph name="BEGIN_LINK" />slett Jatter-dataene i
 <translation id="1148709012899896782">Jatter administreres</translation>
 <translation id="1321181708569960838">For å se fanene dine overalt hvor du bruker Jatter, logg på alle enhetene dine</translation>
 <translation id="1343750680407679254">Kunne ikke åpne Jatter på enheten. For å løse problemet, last ned den nyeste Jatter-oppdateringen fra appbutikken.</translation>
+<translation id="1498760057883865529">Lås inkognitovinduer når du går ut av Jatter</translation>
 <translation id="1533436218228904269">Jatter har oppdaget mulig nettsøppel fra <ph name="DOMAIN" />.</translation>
 <translation id="154804355537635235">Jatter har et nytt, praktisk utseende. Du kan når som helst bytte tilbake i <ph name="BEGIN_LINK" />innstillingene<ph name="END_LINK" />.</translation>
 <translation id="1591182634653159351">Start et søk raskt i Jatter</translation>
@@ -2221,6 +2222,7 @@ For å endre denne innstillingen, <ph name="BEGIN_LINK" />slett Jatter-dataene i
 <translation id="1954187761790599417">Start Jatter på nytt for å fullføre denne endringen. Faner åpnes automatisk på nytt når du starter på nytt.</translation>
 <translation id="1957267813349153811">Uten nett. Jatter kan ikke se etter oppdateringer.</translation>
 <translation id="201906884086015847">Trykk for å slette nettlesingsdata i Jatter</translation>
+<translation id="2121586045816119217">Lås inkognitofaner når du går ut av Jatter</translation>
 <translation id="2191248211111976555">Ta med deg Jatter</translation>
 <translation id="2312352669259247893">Jatter tilbyr å lagre passordet ditt</translation>
 <translation id="2467131345287453270">Informasjon om bruken din av Jatter blir sendt til Google, men den blir ikke knyttet til deg\n\nHvis Jatter krasjer, kan detaljene om krasjet inneholde enkelte personopplysninger\n\nHvis du synkroniserer loggen din med Google-kontoen din, kan målingene også inneholde informasjon om nettadresser du besøker</translation>
@@ -2234,6 +2236,7 @@ For å endre denne innstillingen, <ph name="BEGIN_LINK" />slett Jatter-dataene i
 <translation id="2753623800240240037">Lagre passord i Jatter</translation>
 <translation id="2780482531605396567">Hvis du tillater informasjonskapsler, kan Jatter bruke dem ved forhåndslasting.</translation>
 <translation id="2796506099892975522">Organisasjonen din krever at du logger på for å bruke Jatter</translation>
+<translation id="2842759131810772089">Inkognitofaner blir låst når du forlater Jatter</translation>
 <translation id="2898774774833858114">{NUM_PASSWORDS,plural, =1{Jatter fant et svakt passord du kan forbedre}other{Jatter fant # svake passord du kan forbedre}}</translation>
 <translation id="2930945490180926150">Få den sterkeste sikkerheten Jatter tilbyr</translation>
 <translation id="2947976290257683181">Sidene du har åpnet i Jatter mens du har brukt <ph name="APP_LABEL" />, vises her.</translation>

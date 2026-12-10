@@ -2208,6 +2208,7 @@ Pour modifier ce paramètre, <ph name="BEGIN_LINK" />supprimez les données Jatt
 <translation id="1148709012899896782">Jatter est géré</translation>
 <translation id="1321181708569960838">Pour retrouver vos onglets Jatter quel que soit l'appareil utilisé, connectez-vous à votre compte</translation>
 <translation id="1343750680407679254">Votre appareil n'a pas pu ouvrir Jatter. Pour résoudre ce problème, téléchargez la dernière mise à jour de Jatter depuis votre plate-forme de téléchargement d'applications.</translation>
+<translation id="1498760057883865529">Verrouiller les fenêtres de navigation privée quand vous fermez Jatter</translation>
 <translation id="1533436218228904269">Jatter a détecté un spam potentiel de <ph name="DOMAIN" />.</translation>
 <translation id="154804355537635235">Jatter dispose d'une nouvelle interface pratique. Vous pouvez revenir à l'ancienne version à tout moment dans les <ph name="BEGIN_LINK" />paramètres<ph name="END_LINK" />.</translation>
 <translation id="1591182634653159351">Lancez rapidement une recherche dans Jatter</translation>
@@ -2221,6 +2222,7 @@ Pour modifier ce paramètre, <ph name="BEGIN_LINK" />supprimez les données Jatt
 <translation id="1954187761790599417">Redémarrez Jatter pour terminer cette modification. Les onglets se rouvrent automatiquement lorsque vous redémarrez.</translation>
 <translation id="1957267813349153811">Hors connexion. Jatter ne parvient pas à rechercher les mises à jour.</translation>
 <translation id="201906884086015847">Appuyez pour supprimer les données de navigation dans Jatter</translation>
+<translation id="2121586045816119217">Verrouiller les onglets de navigation privée quand vous fermez Jatter</translation>
 <translation id="2191248211111976555">Emportez Jatter avec vous</translation>
 <translation id="2312352669259247893">Jatter vous proposera d'enregistrer votre mot de passe</translation>
 <translation id="2467131345287453270">Des infos sur l'utilisation de Jatter, mais qui ne sont pas rattachées à vous, sont transmises à Google\n\n Si Jatter plante, les détails sur ce plantage peuvent contenir des informations personnelles\n\n Si vous synchronisez votre historique avec votre compte Google, les métriques peuvent aussi inclure des infos sur les URL que vous consultez</translation>
@@ -2234,6 +2236,7 @@ Pour modifier ce paramètre, <ph name="BEGIN_LINK" />supprimez les données Jatt
 <translation id="2753623800240240037">Enregistrer les mots de passe dans Jatter</translation>
 <translation id="2780482531605396567">Si vous autorisez les cookies, Jatter peut les utiliser pour le préchargement.</translation>
 <translation id="2796506099892975522">Votre organisation exige que vous vous connectiez pour utiliser Jatter</translation>
+<translation id="2842759131810772089">Les onglets de navigation privée seront verrouillés lorsque vous quitterez Jatter</translation>
 <translation id="2898774774833858114">{NUM_PASSWORDS,plural, =1{Jatter a trouvé un mot de passe peu sécurisé que vous pourriez améliorer}one{Jatter a trouvé # mot de passe peu sécurisé que vous pourriez améliorer}other{Jatter a trouvé # mots de passe peu sécurisés que vous pourriez améliorer}}</translation>
 <translation id="2930945490180926150">Renforcer la sécurité de Jatter</translation>
 <translation id="2947976290257683181">Les pages que vous avez ouvertes dans Jatter tout en utilisant <ph name="APP_LABEL" /> seront affichées ici.</translation>

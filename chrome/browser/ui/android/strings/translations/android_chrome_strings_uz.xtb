@@ -2208,6 +2208,7 @@ Bu sozlamani oʻzgartirish uchun <ph name="BEGIN_LINK" />hisobingizda Jatter ma�
 <translation id="1148709012899896782">Jatter boshqariladi</translation>
 <translation id="1321181708569960838">Boshqa qurilmalardagi Jatter varaqlarini koʻrish uchun barcha qurilmalarda hisobingizga kiring</translation>
 <translation id="1343750680407679254">Qurilmangizda Jatter ochilmadi. Buni tuzatish uchun ilovalar doʻkoni orqali Chromening oxirgi versiyasini yuklab oling.</translation>
+<translation id="1498760057883865529">Jatter yopilganda, Inkognito oynalar qulflansin</translation>
 <translation id="1533436218228904269">Jatter <ph name="DOMAIN" /> saytidan ehtimoliy spamni aniqladi.</translation>
 <translation id="154804355537635235">Jatter yangi qulay qiyofaga ega. Istalgan vaqtda <ph name="BEGIN_LINK" />sozlamalar<ph name="END_LINK" /> orqali ortga qaytishingiz mumkin</translation>
 <translation id="1591182634653159351">Jatter orqali tezkor qidiruv</translation>
@@ -2219,6 +2220,7 @@ Bu sozlamani oʻzgartirish uchun <ph name="BEGIN_LINK" />hisobingizda Jatter ma�
 <translation id="1905875637203405287">Jatter Inkognito</translation>
 <translation id="1957267813349153811">Oflayn. Jatter yangilanishlar chiqqanini tekshira olmadi.</translation>
 <translation id="201906884086015847">Jatter brauzeri maʼlumotlarini oʻchirish uchun bosing</translation>
+<translation id="2121586045816119217">Jatter yopilganda, Inkognito varaqlar qulflansin</translation>
 <translation id="2191248211111976555">Jatter sizga doim hamroh boʻlsin</translation>
 <translation id="2312352669259247893">Jatter parolingizni saqlashni taklif qiladi</translation>
 <translation id="2467131345287453270">Jatter foydalanish statistikasi Googlega yuborildi, lekin bu axborot sizga tegishli emas\n\nChrome ishgan chiqsa, ishdan chiqishlar hisobotiga ayrim shaxsiy axborotlar kirishi mumkin\n\nAgar tarix Google hisobingizga sinxronlansa, yuboriladigan statistikaga siz tashrif buyurgan URL manzillar ham kirishi mumkin</translation>
@@ -2230,6 +2232,7 @@ Bu sozlamani oʻzgartirish uchun <ph name="BEGIN_LINK" />hisobingizda Jatter ma�
 <translation id="2678503570141917231">Barcha Jatter ilovalari ma’lumotlari o‘chiriladi. Bularga barcha fayllar, sozlamalar, hisoblar va ma’lumotlar bazasi kiradi.</translation>
 <translation id="2780482531605396567">Cookie fayllarga ruxsat bersangiz, Jatter oldindan yuklashda ulardan foydalanishi mumkin.</translation>
 <translation id="2796506099892975522">Jatter brauzeridan foydalanishingiz uchun tashkilotingiz roʻyxatdan oʻtishni talab qiladi</translation>
+<translation id="2842759131810772089">Jatter brauzeridan chiqib ketganingizda Inkognito varaqlar qulflanadi</translation>
 <translation id="2898774774833858114">{NUM_PASSWORDS,plural, =1{Jatter yaxshilanishi mumkin zaif parolni aniqladi}other{Jatter yaxshilanishi mumkin # ta zaif parolni aniqladi}}</translation>
 <translation id="2930945490180926150">Jatter brauzerining kuchli xavfsizligidan foydalaning</translation>
 <translation id="2949869651754706929">Jatter maʼlumotlari Google hisobingizga sinxronlanishini tekshiring</translation>

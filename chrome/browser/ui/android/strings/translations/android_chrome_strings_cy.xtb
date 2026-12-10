@@ -2209,6 +2209,7 @@ I newid y gosodiad hwn, <ph name="BEGIN_LINK" />dileu'r data Jatter yn eich cyfr
 <translation id="1148709012899896782">Rheolir Jatter</translation>
 <translation id="1321181708569960838">I weld eich tabiau o ble bynnag rydych yn defnyddio Jatter, mewngofnodwch ar eich holl ddyfeisiau</translation>
 <translation id="1343750680407679254">Ni allai eich dyfais agor Jatter. I ddatrys y broblem, lawrlwythwch y diweddariad Jatter diweddaraf o'ch siop apiau.</translation>
+<translation id="1498760057883865529">Cloi ffenestri Anhysbys pan fyddwch yn cau Jatter</translation>
 <translation id="1533436218228904269">Canfu Jatter sothach posib o <ph name="DOMAIN" />.</translation>
 <translation id="154804355537635235">Mae gan Jatter wedd newydd, wedi'i adeiladu er hwylustod. Gallwch newid yn ôl unrhyw bryd yn y <ph name="BEGIN_LINK" />gosodiadau<ph name="END_LINK" />.</translation>
 <translation id="1591182634653159351">Dechrau chwiliad yn Jatter yn gyflym</translation>
@@ -2222,6 +2223,7 @@ I newid y gosodiad hwn, <ph name="BEGIN_LINK" />dileu'r data Jatter yn eich cyfr
 <translation id="1954187761790599417">Ailgychwynwch Jatter i orffen y newid hwn. Mae tabiau'n ailagor yn awtomatig pan fyddwch yn ailgychwyn.</translation>
 <translation id="1957267813349153811">All-lein. Ni all Jatter wirio am ddiweddariadau.</translation>
 <translation id="201906884086015847">Tapiwch i ddileu data pori yn Jatter</translation>
+<translation id="2121586045816119217">Cloi tabiau Anhysbys pan fyddwch yn cau Jatter</translation>
 <translation id="2191248211111976555">Ewch â Jatter gyda chi</translation>
 <translation id="2312352669259247893">Bydd Jatter yn cynnig cadw eich cyfrinair</translation>
 <translation id="2467131345287453270">Anfonir gwybodaeth at Google am eich defnydd Jatter, ond nid yw'n gysylltiedig â chi\n\nOs bydd Jatter yn torri, gall manylion y toriad gynnwys rhywfaint o wybodaeth bersonol\n\nOs ydych yn cysoni'ch hanes â'ch Cyfrif Google, gall metrigau hefyd gynnwys gwybodaeth am gyfeiriadau URL rydych yn ymweld â nhw</translation>
@@ -2235,6 +2237,7 @@ I newid y gosodiad hwn, <ph name="BEGIN_LINK" />dileu'r data Jatter yn eich cyfr
 <translation id="2753623800240240037">Cadw cyfrineiriau yn Jatter</translation>
 <translation id="2780482531605396567">Os ydych yn caniatáu cwcis, gall Jatter eu defnyddio ar gyfer rhaglwytho.</translation>
 <translation id="2796506099892975522">Mae eich sefydliad yn gofyn i chi fewngofnodi i ddefnyddio Jatter</translation>
+<translation id="2842759131810772089">Bydd tabiau anhysbys yn cael eu cloi pan fyddwch yn gadael Jatter</translation>
 <translation id="2898774774833858114">{NUM_PASSWORDS,plural, =1{Daeth Jatter o hyd i gyfrinair gwan y gallech ei wella}zero{Daeth Jatter o hyd i # cyfrineiriau gwan y gallech eu gwella}two{Daeth Jatter o hyd i # gyfrinair gwan y gallech eu gwella}few{Daeth Jatter o hyd i # chyfrinair gwan y gallech eu gwella}many{Daeth Jatter o hyd i # chyfrinair gwan y gallech eu gwella}other{Daeth Jatter o hyd i # cyfrinair gwan y gallech eu gwella}}</translation>
 <translation id="2930945490180926150">Cael diogelwch cryfaf Jatter</translation>
 <translation id="2947976290257683181">Bydd y tudalennau rydych chi wedi'u hagor yn Jatter wrth ddefnyddio <ph name="APP_LABEL" /> yn ymddangos yma.</translation>

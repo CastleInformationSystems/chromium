@@ -2208,6 +2208,7 @@ Ezarpen hori aldatzeko, <ph name="BEGIN_LINK" />ezabatu kontuko Jatter-ko datuak
 <translation id="1148709012899896782">Jatter kudeatzen da</translation>
 <translation id="1321181708569960838">Jatter erabiltzen duzun gailu guztietan zure fitxak eskura izateko, hasi saioa gailu guztietan</translation>
 <translation id="1343750680407679254">Gailuak ezin izan du ireki Jatter. Arazoa konpontzeko, deskargatu Jatter-ren azken eguneratzea aplikazio-dendatik.</translation>
+<translation id="1498760057883865529">Blokeatu ezkutuko moduko leihoak Jatter-tik irteten zarenean</translation>
 <translation id="1533436218228904269">Jatter-k <ph name="DOMAIN" /> domeinuaren spam posiblea hauteman du.</translation>
 <translation id="154804355537635235">Jatter-k itxura berria du, erosotasunerako diseinatua. Aurreko modura itzultzeko, joan <ph name="BEGIN_LINK" />Ezarpenak<ph name="END_LINK" /> atalera.</translation>
 <translation id="1591182634653159351">Hasi bilaketa bat bizkor Jatter-n</translation>
@@ -2221,6 +2222,7 @@ Ezarpen hori aldatzeko, <ph name="BEGIN_LINK" />ezabatu kontuko Jatter-ko datuak
 <translation id="1954187761790599417">Aldaketa egiten amaitzeko, berrabiarazi Jatter. Berrabiaraztean, fitxak automatikoki irekitzen dira berriro.</translation>
 <translation id="1957267813349153811">Konexiorik gabe. Jatter-k ezin ditu bilatu eguneratzeak.</translation>
 <translation id="201906884086015847">Sakatu hau Jatter-ko arakatze-datuak ezabatzeko</translation>
+<translation id="2121586045816119217">Blokeatu ezkutuko moduko fitxak Jatter-tik irteten zarenean</translation>
 <translation id="2191248211111976555">Eraman Jatter zurekin</translation>
 <translation id="2312352669259247893">Jatter-k pasahitza gorde nahi duzun galdetuko dizu</translation>
 <translation id="2467131345287453270">Jatter-ren erabilerari buruzko informazioa bidaliko zaio Google-ri, baina ez du izango loturarik zurekin.\n\nChrome-k huts egiten badu, baliteke hutsegiteari buruzko xehetasunek informazio pertsonala edukitzea.\n\nHistoria Google-ko kontuarekin sinkronizatuz gero, baliteke neurketek bisitatzen dituzun URLei buruzko informazioa edukitzea.</translation>
@@ -2234,6 +2236,7 @@ Ezarpen hori aldatzeko, <ph name="BEGIN_LINK" />ezabatu kontuko Jatter-ko datuak
 <translation id="2753623800240240037">Gorde pasahitzak Jatter-n</translation>
 <translation id="2780482531605396567">Cookieak onartzen badituzu, baliteke Jatter-k haiek erabiltzea orriak aurrez kargatzeko.</translation>
 <translation id="2796506099892975522">Erakundeak saioa hastea eskatzen du Jatter erabiltzeko</translation>
+<translation id="2842759131810772089">Ezkutuko moduko fitxak blokeatu egingo dira Jatter-tik irteten zarenean</translation>
 <translation id="2898774774833858114">{NUM_PASSWORDS,plural, =1{Hobe dezakezun pasahitz ez-seguru bat aurkitu du Jatter-k}other{Hobe ditzakezun # pasahitz ez-seguru aurkitu ditu Jatter-k}}</translation>
 <translation id="2930945490180926150">Lortu Jatter-ren segurtasun-neurri sendoenak</translation>
 <translation id="2947976290257683181"><ph name="APP_LABEL" /> erabili bitartean Jatter-n ireki dituzun orriak agertuko dira hemen.</translation>

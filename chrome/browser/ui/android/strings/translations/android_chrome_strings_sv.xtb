@@ -2209,6 +2209,7 @@ Om du vill ändra den här inställningen <ph name="BEGIN_LINK" />raderar du Jat
 <translation id="1148709012899896782">Jatter hanteras</translation>
 <translation id="1321181708569960838">Logga in på alla dina enheter om du vill ha samma flikar tillgängliga på alla enheter där du använder Jatter</translation>
 <translation id="1343750680407679254">Det gick inte att öppna Jatter på enheten. Åtgärda problemet genom att ladda ned den senaste Jatter-uppdateringen från appbutiken.</translation>
+<translation id="1498760057883865529">Låsa inkognitofönster när du stänger Jatter</translation>
 <translation id="1533436218228904269">Jatter har upptäckt möjlig spam från <ph name="DOMAIN" />.</translation>
 <translation id="154804355537635235">Jatter har ett nytt utseende – utformat för att vara smidigt. Du kan när som helst byta tillbaka i <ph name="BEGIN_LINK" />inställningarna<ph name="END_LINK" />.</translation>
 <translation id="1591182634653159351">Starta snabbt en sökning i Jatter</translation>
@@ -2220,6 +2221,7 @@ Om du vill ändra den här inställningen <ph name="BEGIN_LINK" />raderar du Jat
 <translation id="1954187761790599417">Starta om Jatter för att slutföra ändringen. Flikarna öppnas automatiskt när du startar om.</translation>
 <translation id="1957267813349153811">Offline. Jatter kan inte söka efter uppdateringar.</translation>
 <translation id="201906884086015847">Tryck för att radera webbinformation i Jatter</translation>
+<translation id="2121586045816119217">Lås inkognitoflikar när du stänger Jatter</translation>
 <translation id="2191248211111976555">Ta Jatter med dig</translation>
 <translation id="2312352669259247893">Jatter frågar om du vill spara lösenordet</translation>
 <translation id="2467131345287453270">Information om hur du använder Jatter skickas till Google men kopplas inte till dig\n\nOm Jatter kraschar kan personliga uppgifter finnas med i kraschinformationen\n\nOm du synkroniserar historiken med Google-kontot kan mätvärdena även innehålla information om webbadresser du besöker</translation>
@@ -2232,6 +2234,7 @@ Om du vill ändra den här inställningen <ph name="BEGIN_LINK" />raderar du Jat
 <translation id="2753623800240240037">Spara lösenord i Jatter</translation>
 <translation id="2780482531605396567">Om du tillåter cookies kan Jatter använda dem för att läsa in innehåll i förväg.</translation>
 <translation id="2796506099892975522">Organisationen kräver att du loggar in för att använda Jatter</translation>
+<translation id="2842759131810772089">Inkognitoflikar låses när du lämnar Jatter</translation>
 <translation id="2898774774833858114">{NUM_PASSWORDS,plural, =1{Jatter har hittat ett svagt lösenord som du kan förbättra}other{Jatter har hittat # svaga lösenord som du kan förbättra}}</translation>
 <translation id="2930945490180926150">Få det bästa skyddet i Jatter</translation>
 <translation id="2947976290257683181">Sidorna som du har öppnat i Jatter medan du har använt <ph name="APP_LABEL" /> visas här.</translation>

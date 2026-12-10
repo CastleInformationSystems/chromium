@@ -2208,6 +2208,7 @@ Para baguhin ang setting na ito, <ph name="BEGIN_LINK" />i-delete ang data sa Ja
 <translation id="1148709012899896782">Pinapamahalaan ang Jatter</translation>
 <translation id="1321181708569960838">Para makita ang iyong mga tab sa kahit saan ka man gumagamit ng Jatter, mag-sign in sa lahat ng device mo</translation>
 <translation id="1343750680407679254">Hindi mabuksan ng iyong device ang Jatter. Para ayusin ang isyu, i-download ang pinakabagong update sa Jatter sa iyong app store.</translation>
+<translation id="1498760057883865529">I-lock ang mga incognito window kapag umalis ka sa Jatter</translation>
 <translation id="1533436218228904269">Naka-detect ang Jatter ng posibleng spam mula sa <ph name="DOMAIN" />.</translation>
 <translation id="154804355537635235">May bagong hitsura ang Jatter, na binuo para sa kaginhawaan. Puwede kang bumalik anumang oras sa <ph name="BEGIN_LINK" />mga setting<ph name="END_LINK" />.</translation>
 <translation id="1591182634653159351">Mabilis na magsimula ng paghahanap sa Jatter</translation>
@@ -2221,6 +2222,7 @@ Para baguhin ang setting na ito, <ph name="BEGIN_LINK" />i-delete ang data sa Ja
 <translation id="1954187761790599417">I-restart ang Jatter para tapusin ang pagbabagong ito. Awtomatikong bubukas ulit ang mga tab kapag nag-restart ka.</translation>
 <translation id="1957267813349153811">Offline. Hindi matingnan ng Jatter kung may mga update.</translation>
 <translation id="201906884086015847">I-tap para i-delete ang data ng pag-browse sa Jatter</translation>
+<translation id="2121586045816119217">I-lock ang mga tab na Incognito kapag lumabas ka sa Jatter</translation>
 <translation id="2191248211111976555">Dalhin mo ang Jatter</translation>
 <translation id="2312352669259247893">Mag-aalok ang Jatter na i-save ang iyong password</translation>
 <translation id="2346085317985931979">Para simulan ang pag-save at paggamit ng mga password gamit ang Password Manager, i-update ang mga serbisyo ng Google Play</translation>
@@ -2235,6 +2237,7 @@ Para baguhin ang setting na ito, <ph name="BEGIN_LINK" />i-delete ang data sa Ja
 <translation id="2753623800240240037">Mag-save ng mga password sa Jatter</translation>
 <translation id="2780482531605396567">Kung papayagan mo ang cookies, posibleng gamitin ng Jatter ang mga ito para sa pag-preload.</translation>
 <translation id="2796506099892975522">Nire-require sa iyo ng organisasyon mo na mag-sign in para magamit ang Jatter.</translation>
+<translation id="2842759131810772089">Ila-lock ang mga tab na incognito kapag umalis ka sa Jatter</translation>
 <translation id="2898774774833858114">{NUM_PASSWORDS,plural, =1{Nakakita ang Jatter ng mahinang password na puwede mo pang palakasin}one{Nakakita ang Jatter ng # mahinang password na puwede mo pang palakasin}other{Nakakita ang Jatter ng # na mahinang password na puwede mo pang palakasin}}</translation>
 <translation id="2930945490180926150">Kunin ang pinakamahusay na seguridad ng Jatter</translation>
 <translation id="2947976290257683181">Lalabas dito ang mga binuksan mong page sa Jatter habang ginagamit ang <ph name="APP_LABEL" />.</translation>

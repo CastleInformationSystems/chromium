@@ -2209,6 +2209,7 @@ Para mudar essa configuração, <ph name="BEGIN_LINK" />exclua os dados do Jatte
 <translation id="1148709012899896782">O Jatter está sendo gerenciado</translation>
 <translation id="1321181708569960838">Para acessar suas guias em qualquer lugar onde você usar o Jatter, faça login em todos os seus dispositivos</translation>
 <translation id="1343750680407679254">Não foi possível abrir o Jatter no dispositivo. Para corrigir o problema, faça o download da atualização mais recente desse navegador na app store.</translation>
+<translation id="1498760057883865529">Bloquear janelas anônimas ao sair do Jatter</translation>
 <translation id="1533436218228904269">O Jatter detectou um possível spam de <ph name="DOMAIN" />.</translation>
 <translation id="154804355537635235">O Jatter tem um novo visual, criado para facilitar sua vida. Você pode voltar a qualquer momento nas <ph name="BEGIN_LINK" />configurações<ph name="END_LINK" />.</translation>
 <translation id="1591182634653159351">Comece uma pesquisa no Jatter</translation>
@@ -2222,6 +2223,7 @@ Para mudar essa configuração, <ph name="BEGIN_LINK" />exclua os dados do Jatte
 <translation id="1954187761790599417">Reinicie o Jatter para concluir essa mudança. As guias são reabertas automaticamente quando você reinicia.</translation>
 <translation id="1957267813349153811">Off-line. O Jatter não pode verificar se há atualizações.</translation>
 <translation id="201906884086015847">Toque para excluir dados de navegação do Jatter</translation>
+<translation id="2121586045816119217">Bloquear guias anônimas ao sair do Jatter</translation>
 <translation id="2191248211111976555">Leve o Jatter com você</translation>
 <translation id="2312352669259247893">O Jatter vai oferecer a opção de salvar sua senha</translation>
 <translation id="2467131345287453270">São enviadas ao Google informações sobre seu uso do Jatter, mas elas não são vinculadas a você.\n\nSe o Jatter falhar, os detalhes sobre a falha poderão incluir algumas informações pessoais.\n\nSe você sincronizar seu histórico com sua Conta do Google, as métricas também poderão incluir informações sobre os URLs que você acessa.</translation>
@@ -2235,6 +2237,7 @@ Para mudar essa configuração, <ph name="BEGIN_LINK" />exclua os dados do Jatte
 <translation id="2753623800240240037">Salvar senhas no Jatter</translation>
 <translation id="2780482531605396567">Se você autorizar, o Jatter pode usar cookies no pré-carregamento.</translation>
 <translation id="2796506099892975522">Sua organização exige que você faça login para usar o Jatter</translation>
+<translation id="2842759131810772089">As guias anônimas vão ser bloqueadas quando você sair do Jatter</translation>
 <translation id="2898774774833858114">{NUM_PASSWORDS,plural, =1{O Jatter encontrou uma senha fraca que pode ser melhorada}one{O Jatter encontrou # senha fraca que pode ser melhorada}other{O Jatter encontrou # senhas fracas que podem ser melhoradas}}</translation>
 <translation id="2930945490180926150">Usar o nível mais alto de segurança do Jatter</translation>
 <translation id="2947976290257683181">As páginas que você abriu no Jatter usando o app <ph name="APP_LABEL" /> vão aparecer aqui.</translation>

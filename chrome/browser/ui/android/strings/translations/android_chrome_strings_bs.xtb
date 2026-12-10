@@ -2218,6 +2218,7 @@ Da promijenite ovu postavku, <ph name="BEGIN_LINK" />izbrišite podatke Jattera 
 <translation id="2678503570141917231">Svi podaci aplikacije Jatter bit će trajno izbrisani. To uključuje sve fajlove, postavke, račune, baze podataka, itd.</translation>
 <translation id="2780482531605396567">Ako dozvolite kolačiće, Jatter ih može koristiti za predučitavanje.</translation>
 <translation id="2796506099892975522">Vaša organizacija zahtijeva da se prijavite da koristite Jatter</translation>
+<translation id="2842759131810772089">Anonimne kartice će se zaključati kada napustite Jatter</translation>
 <translation id="2898774774833858114">{NUM_PASSWORDS,plural, =1{Jatter je pronašao slabu lozinku koju možete poboljšati}one{Jatter je pronašao # slabu lozinku koje možete poboljšati}few{Jatter je pronašao # slabe lozinke koje možete poboljšati}other{Jatter je pronašao # slabih lozinki koje možete poboljšati}}</translation>
 <translation id="2930945490180926150">Odaberite maksimalnu sigurnost koju nudi Jatter</translation>
 <translation id="3039128823469842275">{NUM_REVOKED_PERMISSIONS,plural, =1{Jatter je zaustavio slanje obavještenja s ove web lokacije zbog neželjenog ili obmanjujućeg sadržaja}one{Jatter je zaustavio slanje obavještenja s ovih web lokacija zbog neželjenog ili obmanjujućeg sadržaja}few{Jatter je zaustavio slanje obavještenja s ovih web lokacija zbog neželjenog ili obmanjujućeg sadržaja}other{Jatter je zaustavio slanje obavještenja s ovih web lokacija zbog neželjenog ili obmanjujućeg sadržaja}}</translation>

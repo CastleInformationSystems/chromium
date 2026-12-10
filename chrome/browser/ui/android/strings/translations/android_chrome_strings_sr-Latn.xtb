@@ -2208,6 +2208,7 @@ Da biste promenili ovo podešavanje, <ph name="BEGIN_LINK" />izbrišite Jatter p
 <translation id="1148709012899896782">Jatter-om se upravlja</translation>
 <translation id="1321181708569960838">Da biste videli kartice na bilo kojem uređaju na kom koristite Jatter, prijavite se na svim uređajima</translation>
 <translation id="1343750680407679254">Uređaj nije mogao da otvori Jatter. Da biste rešili ovaj problem, preuzmite najnovije ažuriranje Jatter-a iz prodavnice aplikacija.</translation>
+<translation id="1498760057883865529">Zaključajte prozore bez arhiviranja posle zatvaranja Jatter-a</translation>
 <translation id="1533436218228904269">Jatter je otkrio mogući nepoželjan sadržaj sa domena <ph name="DOMAIN" />.</translation>
 <translation id="154804355537635235">Jatter ima nov izgled, napravljen radi praktičnosti. Uvek možete da se vratite na prethodnu u <ph name="BEGIN_LINK" />podešavanjima<ph name="END_LINK" />.</translation>
 <translation id="1591182634653159351">Brzo započnite pretragu u Jatter-u</translation>
@@ -2221,6 +2222,7 @@ Da biste promenili ovo podešavanje, <ph name="BEGIN_LINK" />izbrišite Jatter p
 <translation id="1954187761790599417">Restartujte Jatter da biste dovršili ovu promenu. Kartice se automatski ponovo otvaraju kada restartujete.</translation>
 <translation id="1957267813349153811">Oflajn. Jatter ne može da traži ažuriranja.</translation>
 <translation id="201906884086015847">Dodirnite da biste izbrisali podatke pregledanja u Jatter-u</translation>
+<translation id="2121586045816119217">Zaključaj kartice bez arhiviranja posle zatvaranja Jatter-a</translation>
 <translation id="2191248211111976555">Ponesite Jatter sa sobom</translation>
 <translation id="2312352669259247893">Jatter će vam ponuditi da sačuva lozinku</translation>
 <translation id="2467131345287453270">Google-u se šalju informacije o vašem korišćenju Jatter-a, ali nisu povezane sa vama\n\nAko Jatter otkaže, detalji o otkazivanju mogu da obuhvataju neke lične podatke\n\nAko sinhronizujete istoriju sa Google nalogom, pokazatelji mogu da sadrže i informacije o URL-ovima koje posećujete</translation>
@@ -2234,6 +2236,7 @@ Da biste promenili ovo podešavanje, <ph name="BEGIN_LINK" />izbrišite Jatter p
 <translation id="2753623800240240037">Čuvajte lozinke u Jatter-u</translation>
 <translation id="2780482531605396567">Ako dozvolite kolačiće, Jatter može da ih koristi za predučitavanje.</translation>
 <translation id="2796506099892975522">Organizacija zahteva da se prijavite da biste koristili Jatter</translation>
+<translation id="2842759131810772089">Kartice bez arhiviranja će se zaključati kada napustite Jatter</translation>
 <translation id="2898774774833858114">{NUM_PASSWORDS,plural, =1{Jatter je pronašao slabu lozinku koju možete da poboljšate}one{Jatter je pronašao # slabu lozinku koju možete da poboljšate}few{Jatter je pronašao # slabe lozinke koje možete da poboljšate}other{Jatter je pronašao # slabih lozinki koje možete da poboljšate}}</translation>
 <translation id="2930945490180926150">Nabavite najjaču zaštitu u Jatter-u</translation>
 <translation id="2947976290257683181">Stranice koje ste otvorili u Jatter-u dok koristite aplikaciju <ph name="APP_LABEL" /> će se prikazati ovde.</translation>

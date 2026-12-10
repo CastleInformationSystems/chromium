@@ -2208,6 +2208,7 @@ Selle seade muutmiseks <ph name="BEGIN_LINK" />kustutage oma kontol Jatter'i and
 <translation id="1148709012899896782">Jatter’i hallatakse</translation>
 <translation id="1321181708569960838">Selleks et näha vahelehti kõikjalt, kus Jatter'i kasutate, logige kõigisse oma seadmetesse sisse</translation>
 <translation id="1343750680407679254">Teie seade ei saanud Jatter’i avada. Probleemi lahendamiseks laadige oma rakenduste poest alla uusim Jatter’i värskendus.</translation>
+<translation id="1498760057883865529">Jatter'ist lahkumisel inkognito akende lukustamine</translation>
 <translation id="1533436218228904269">Jatter tuvastas võimaliku rämpsposti domeenilt <ph name="DOMAIN" />.</translation>
 <translation id="154804355537635235">Jatter’il on uus välimus, mis on loodud mugavust silmas pidades. <ph name="BEGIN_LINK" />Seadete<ph name="END_LINK" /> kaudu saate igal ajal tagasi vahetada.</translation>
 <translation id="1591182634653159351">Kiirotsing Jatter'is</translation>
@@ -2221,6 +2222,7 @@ Selle seade muutmiseks <ph name="BEGIN_LINK" />kustutage oma kontol Jatter'i and
 <translation id="1954187761790599417">Selle muudatuse lõpuleviimiseks taaskäivitage Jatter. Vahelehed avatakse taaskäivitamise korral automaatselt uuesti.</translation>
 <translation id="1957267813349153811">Võrguühenduseta. Jatter ei saa värskendusi otsida.</translation>
 <translation id="201906884086015847">Puudutage Jatter'is sirvimisandmete kustutamiseks.</translation>
+<translation id="2121586045816119217">Lukusta Jatter'ist lahkumisel inkognito vahelehed</translation>
 <translation id="2191248211111976555">Võtke Jatter endaga kaasa</translation>
 <translation id="2312352669259247893">Jatter pakub võimalust parool salvestada</translation>
 <translation id="2467131345287453270">Google'ile saadetakse teavet teie Jatter'i kasutuse kohta, kuid see teave pole teiega seotud.\n\nKui Jatter jookseb kokku, võivad krahhi üksikasjad isiklikku teavet sisaldada.\n\nKui sünkroonite ajaloo oma Google'i kontoga, võivad mõõdikud sisaldada ka teavet teie külastatavate URL-ide kohta.</translation>
@@ -2234,6 +2236,7 @@ Selle seade muutmiseks <ph name="BEGIN_LINK" />kustutage oma kontol Jatter'i and
 <translation id="2753623800240240037">Paroolide salvestamine Jatter'is</translation>
 <translation id="2780482531605396567">Kui lubate küpsised, võib Jatter neid kasutada eellaadimise jaoks.</translation>
 <translation id="2796506099892975522">Teie organisatsioon nõuab, et logiksite Jatter'i kasutamiseks sisse.</translation>
+<translation id="2842759131810772089">Jatter'ist lahkumisel lukustatakse inkognito vahelehed</translation>
 <translation id="2898774774833858114">{NUM_PASSWORDS,plural, =1{Jatter leidis nõrga parooli, mida saaksite tugevdada}other{Jatter leidis # nõrka parooli, mida saaksite tugevdada}}</translation>
 <translation id="2930945490180926150">Hankige Jatter'i parim turvatase</translation>
 <translation id="2947976290257683181">Lehed, mille Jatter'is rakenduse <ph name="APP_LABEL" /> kasutamise ajal avasite, kuvatakse siin.</translation>

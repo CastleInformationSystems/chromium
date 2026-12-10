@@ -2208,6 +2208,7 @@ Bu ayarı değiştirmek için <ph name="BEGIN_LINK" />hesabınızdaki Jatter ver
 <translation id="1148709012899896782">Jatter yönetiliyor</translation>
 <translation id="1321181708569960838">Jatter kullandığınız her yerde sekmelerinizi görmek için tüm cihazlarınızda oturum açın.</translation>
 <translation id="1343750680407679254">Cihazınız Jatter'u açamadı. Sorunu düzeltmek için uygulama mağazanızdan en son Jatter güncellemesini indirin.</translation>
+<translation id="1498760057883865529">Jatter'dan ayrıldığımda gizli pencereleri kilitle</translation>
 <translation id="1533436218228904269">Jatter, <ph name="DOMAIN" /> adresinden gelen olası bir spam mesajını algıladı.</translation>
 <translation id="154804355537635235">Jatter'un artık kullanım kolaylığı sağlayacak şekilde tasarlanan yeni bir görünümü var. İstediğiniz zaman <ph name="BEGIN_LINK" />ayarlardan<ph name="END_LINK" /> geri dönebilirsiniz.</translation>
 <translation id="1591182634653159351">Jatter'da hızlıca arama işlemi başlatın</translation>
@@ -2221,6 +2222,7 @@ Bu ayarı değiştirmek için <ph name="BEGIN_LINK" />hesabınızdaki Jatter ver
 <translation id="1954187761790599417">Bu değişikliği tamamlamak için Jatter'u yeniden başlatın. Yeniden başlattığınızda sekmeler otomatik olarak yeniden açılır.</translation>
 <translation id="1957267813349153811">Çevrimdışı. Jatter, güncellemeleri denetleyemiyor.</translation>
 <translation id="201906884086015847">Jatter'daki tarama verilerini silmek için dokunun</translation>
+<translation id="2121586045816119217">Jatter'dan ayrıldığınızda Gizli sekmeler kilitlensin</translation>
 <translation id="2191248211111976555">Jatter'u yanınızda taşıyın</translation>
 <translation id="2312352669259247893">Jatter, şifrenizi kaydetmeyi önerir</translation>
 <translation id="2467131345287453270">Jatter kullanımınızla ilgili Google'a bilgi gönderilir ancak bu bilgiler kimliğinizle ilişkilendirilmez\n\nChrome kilitlenirse bu kilitlenmeyle ilgili ayrıntılarda bazı kişisel bilgiler yer alabilir\n\nGeçmişinizi Google Hesabınızla senkronize ederseniz ziyaret ettiğiniz URL'ler hakkındaki bilgiler de metriklerde yer alabilir</translation>
@@ -2234,6 +2236,7 @@ Bu ayarı değiştirmek için <ph name="BEGIN_LINK" />hesabınızdaki Jatter ver
 <translation id="2753623800240240037">Jatter'da şifreleri kaydedin</translation>
 <translation id="2780482531605396567">Çerezlere izin verirseniz Jatter bunları önceden yükleme işlemi için kullanabilir.</translation>
 <translation id="2796506099892975522">Kuruluşunuz, Jatter'u kullanmak için oturum açmanızı zorunlu tutuyor</translation>
+<translation id="2842759131810772089">Jatter'dan ayrıldığınızda gizli sekmeler kilitlenir</translation>
 <translation id="2898774774833858114">{NUM_PASSWORDS,plural, =1{Jatter, iyileştirilebilecek zayıf bir şifre tespit etti}other{Jatter, iyileştirilebilecek # zayıf şifre tespit etti}}</translation>
 <translation id="2930945490180926150">Jatter’un en güçlü güvenlik özelliklerinden faydalanın</translation>
 <translation id="2947976290257683181"><ph name="APP_LABEL" /> uygulamasını kullanırken Jatter'da açtığınız sayfalar burada gösterilir.</translation>

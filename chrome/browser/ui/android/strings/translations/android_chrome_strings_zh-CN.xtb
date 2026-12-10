@@ -2206,6 +2206,7 @@
 <translation id="1148709012899896782">Jatter 处于受管理状态</translation>
 <translation id="1321181708569960838">要查看您在其他设备上用 Jatter 打开的标签页，请在所有设备上登录</translation>
 <translation id="1343750680407679254">您的设备无法打开 Jatter。若要解决此问题，请从应用商店下载最新的 Jatter 更新。</translation>
+<translation id="1498760057883865529">退出 Jatter 时锁定无痕式窗口</translation>
 <translation id="1533436218228904269">Jatter 检测到 <ph name="DOMAIN" /> 可能发送了垃圾内容。</translation>
 <translation id="154804355537635235">Jatter 焕新外观，让操作更顺手。您随时可在<ph name="BEGIN_LINK" />设置<ph name="END_LINK" />中切换回来。</translation>
 <translation id="1591182634653159351">在 Jatter 中快速发起搜索</translation>
@@ -2219,6 +2220,7 @@
 <translation id="1954187761790599417">重启 Jatter 即可完成此更改。重启后，标签页会自动重新打开。</translation>
 <translation id="1957267813349153811">设备已离线。Jatter 无法检查是否有更新。</translation>
 <translation id="201906884086015847">点按即可删除 Jatter 中的浏览数据</translation>
+<translation id="2121586045816119217">在您退出 Jatter 时锁定无痕式标签页</translation>
 <translation id="2191248211111976555">随时随地使用 Jatter</translation>
 <translation id="2312352669259247893">Jatter 会询问您是否保存密码</translation>
 <translation id="2467131345287453270">系统会向 Google 发送与您的 Jatter 使用情况相关的信息，但这些信息未关联到您\n\n如果 Jatter 崩溃了，崩溃事件的相关详情可能会包含一些个人信息\n\n如果您将历史记录同步到 Google 账号，相关指标可能也会包含与您访问的网址有关的信息</translation>
@@ -2232,6 +2234,7 @@
 <translation id="2753623800240240037">在 Jatter 中保存密码</translation>
 <translation id="2780482531605396567">如果您允许使用 Cookie，Jatter 便可能会使用 Cookie 进行预加载。</translation>
 <translation id="2796506099892975522">根据您所在组织的要求，您必须登录才能使用 Jatter</translation>
+<translation id="2842759131810772089">当您退出 Jatter 时，无痕式标签页将被锁定</translation>
 <translation id="2898774774833858114">{NUM_PASSWORDS,plural, =1{Jatter 发现了 1 个安全系数低的密码，建议您改进}other{Jatter 发现了 # 个安全系数低的密码，建议您改进}}</translation>
 <translation id="2930945490180926150">获享 Jatter 的最强安全保护</translation>
 <translation id="2947976290257683181">您使用“<ph name="APP_LABEL" />”在 Jatter 中打开的网页将显示在此处。</translation>

@@ -2208,6 +2208,7 @@ Til að breyta þessari stillingu skaltu <ph name="BEGIN_LINK" />eyða Jatter-g�
 <translation id="1148709012899896782">Jatter er stýrt</translation>
 <translation id="1321181708569960838">Skráðu þig inn í öllum tækjunum þínum til að sjá flipana þína hvar sem þú notar Jatter</translation>
 <translation id="1343750680407679254">Tækið þitt gat ekki opnað Jatter. Sæktu nýjustu Jatter-uppfærsluna úr forritaverslun til að lagfæra vandamálið.</translation>
+<translation id="1498760057883865529">Læsa huliðsgluggum þegar þú lokar Jatter</translation>
 <translation id="1533436218228904269">Jatter greindi mögulegt ruslefni frá <ph name="DOMAIN" />.</translation>
 <translation id="154804355537635235">Jatter er með nýtt útlit sem er hannað til að auðvelda þér lífið. Þú getur skipt aftur hvenær sem er í <ph name="BEGIN_LINK" />stillingum<ph name="END_LINK" />.</translation>
 <translation id="1591182634653159351">Leitaðu í Jatter í einum grænum</translation>
@@ -2221,6 +2222,7 @@ Til að breyta þessari stillingu skaltu <ph name="BEGIN_LINK" />eyða Jatter-g�
 <translation id="1954187761790599417">Endurræstu Jatter til að ljúka breytingunni. Flipar opnast sjálfkrafa þegar þú endurræsir.</translation>
 <translation id="1957267813349153811">Án nettengingar. Jatter getur ekki leitað að uppfærslum.</translation>
 <translation id="201906884086015847">Ýttu til að eyða vefskoðunargögnum í Jatter</translation>
+<translation id="2121586045816119217">Læsa huliðsflipum um leið og þú hættir í Jatter</translation>
 <translation id="2191248211111976555">Taktu Jatter með þér</translation>
 <translation id="2312352669259247893">Jatter býðst til að vista aðgangsorðið þitt</translation>
 <translation id="2467131345287453270">Google fær sendar upplýsingar um notkun þína á Jatter en þær eru ekki tengdar við þig\n\nEf Jatter hrynur er hugsanlegt að upplýsingar um hrunið feli í sér einhverjar persónuupplýsingar\n\nEf þú samstillir ferilinn þinn við Google-reikninginn þinn kunna mæligildi einnig að innihalda upplýsingar um vefslóðirnar sem þú opnar</translation>
@@ -2234,6 +2236,7 @@ Til að breyta þessari stillingu skaltu <ph name="BEGIN_LINK" />eyða Jatter-g�
 <translation id="2753623800240240037">Vistaðu aðgangsorð í Jatter</translation>
 <translation id="2780482531605396567">Jatter kann að nota fótspor við forhleðslu ef þú leyfir fótspor.</translation>
 <translation id="2796506099892975522">Fyrirtækið þitt krefst þess að þú skráir þig inn til að nota Jatter</translation>
+<translation id="2842759131810772089">Huliðsflipum verður læst þegar þú lokar Jatter</translation>
 <translation id="2898774774833858114">{NUM_PASSWORDS,plural, =1{Jatter fann lélegt aðgangsorð sem þú gætir bætt}one{Jatter fann # lélegt aðgangsorð sem þú gætir bætt}other{Jatter fann # léleg aðgangsorð sem þú gætir bætt}}</translation>
 <translation id="2930945490180926150">Fá mesta öryggi Jatter</translation>
 <translation id="2947976290257683181">Síðurnar sem þú opnaðir í Jatter á meðan þú varst að nota <ph name="APP_LABEL" /> birtast hér.</translation>

@@ -2208,6 +2208,7 @@
 <translation id="1148709012899896782">‏‫Jatter מנוהל</translation>
 <translation id="1321181708569960838">‏כדי לראות את הכרטיסיות שלך מכל מקום שבו פתחת את Jatter יש להיכנס לחשבון בכל המכשירים</translation>
 <translation id="1343750680407679254">‏לא ניתן לפתוח את Jatter במכשיר. כדי לפתור את הבעיה, עליך להוריד את העדכון האחרון של Jatter מחנות האפליקציות.</translation>
+<translation id="1498760057883865529">‏נעילת החלונות הפרטיים כשיוצאים מ-Jatter</translation>
 <translation id="1533436218228904269">‏‫Jatter זיהה משהו שנראה כמו ספאם מהכתובת <ph name="DOMAIN" />.</translation>
 <translation id="154804355537635235">‏ל-Jatter יש עיצוב חדש ונוח יותר. תמיד אפשר לחזור לגרסה הקודמת דרך <ph name="BEGIN_LINK" />ההגדרות<ph name="END_LINK" />.</translation>
 <translation id="1591182634653159351">‏חיפוש מהיר ב-Jatter</translation>
@@ -2221,6 +2222,7 @@
 <translation id="1954187761790599417">‏כדי לסיים את השינוי, צריך להפעיל מחדש את Jatter. הכרטיסיות נפתחות מחדש באופן אוטומטי כשמפעילים מחדש את המכשיר.</translation>
 <translation id="1957267813349153811">‏אין חיבור לאינטרנט. מערכת Jatter לא יכולה לבדוק אם יש עדכונים.</translation>
 <translation id="201906884086015847">‏כדי למחוק את נתוני הגלישה ב-Jatter, אפשר ללחוץ כאן</translation>
+<translation id="2121586045816119217">‏נעילת הכרטיסיות הפרטיות כשיוצאים מ-Jatter</translation>
 <translation id="2191248211111976555">‏‫Jatter תמיד איתך</translation>
 <translation id="2312352669259247893">‏‫Jatter יציע לשמור את הסיסמה</translation>
 <translation id="2467131345287453270">‏מידע על אופן השימוש שלך ב-Jatter נשלח אל Google, אבל הוא לא משויך אליך\n\nאם Jatter קורס, הפרטים בנוגע לקריסה עשויים להכיל גם פרטים אישיים\n\nאם ההיסטוריה מסונכרנת עם חשבון Google, יכול להיות שהמדדים יכללו גם מידע על כתובות ה-URL שביקרת בהן</translation>
@@ -2234,6 +2236,7 @@
 <translation id="2753623800240240037">‏שמירת סיסמאות ב-Jatter</translation>
 <translation id="2780482531605396567">‏אם מאפשרים שימוש בקובצי Cookie, יכול להיות שמערכת Jatter תשתמש בהם בטעינה מראש.</translation>
 <translation id="2796506099892975522">‏לפי דרישת הארגון שלך, עליך להיכנס לחשבון כדי להשתמש ב-Jatter</translation>
+<translation id="2842759131810772089">‏כרטיסיות פרטיות ננעלות כשסוגרים את Jatter</translation>
 <translation id="2898774774833858114">{NUM_PASSWORDS,plural, =1{‏‫Jatter זיהה סיסמה חלשה שאפשר לשפר}one{‏‫Jatter זיהה # סיסמאות חלשות שאפשר לשפר}two{‏‫Jatter זיהה # סיסמאות חלשות שאפשר לשפר}other{‏‫Jatter זיהה # סיסמאות חלשות שאפשר לשפר}}</translation>
 <translation id="2930945490180926150">‏רוצה ליהנות מהאבטחה החזקה ביותר של Jatter?</translation>
 <translation id="2947976290257683181">‏הדפים שפתחת ב-Jatter בזמן השימוש ב-<ph name="APP_LABEL" /> יופיעו כאן.</translation>

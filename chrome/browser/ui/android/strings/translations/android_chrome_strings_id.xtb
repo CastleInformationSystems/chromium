@@ -2208,6 +2208,7 @@ Untuk mengubah setelan ini, <ph name="BEGIN_LINK" />hapus data Jatter di akun An
 <translation id="1148709012899896782">Jatter dikelola</translation>
 <translation id="1321181708569960838">Untuk melihat tab Jatter Anda dari perangkat lain, login ke semua perangkat Anda</translation>
 <translation id="1343750680407679254">Perangkat Anda tidak dapat membuka Jatter. Untuk memperbaiki masalah ini, download update Jatter terbaru dari app store.</translation>
+<translation id="1498760057883865529">Kunci jendela Samaran saat Anda menutup Jatter</translation>
 <translation id="1533436218228904269">Jatter mendeteksi kemungkinan spam dari <ph name="DOMAIN" />.</translation>
 <translation id="154804355537635235">Jatter kini memiliki tampilan baru yang dirancang untuk kenyamanan. Anda dapat beralih kembali kapan saja di <ph name="BEGIN_LINK" />setelan<ph name="END_LINK" />.</translation>
 <translation id="1591182634653159351">Mulai penelusuran dengan cepat di Jatter</translation>
@@ -2221,6 +2222,7 @@ Untuk mengubah setelan ini, <ph name="BEGIN_LINK" />hapus data Jatter di akun An
 <translation id="1954187761790599417">Mulai ulang Jatter untuk menyelesaikan perubahan ini. Tab akan otomatis dibuka kembali saat Anda memulai ulang.</translation>
 <translation id="1957267813349153811">Offline. Jatter tidak dapat memeriksa update.</translation>
 <translation id="201906884086015847">Ketuk untuk menghapus data penjelajahan di Jatter</translation>
+<translation id="2121586045816119217">Kunci tab Samaran saat Anda menutup Jatter</translation>
 <translation id="2191248211111976555">Gunakan Jatter Anda di mana saja</translation>
 <translation id="2312352669259247893">Jatter akan menawarkan penyimpanan sandi Anda</translation>
 <translation id="2467131345287453270">Info tentang penggunaan Jatter akan dikirim ke Google, tetapi tidak dikaitkan dengan Anda\n\nJika Jatter mengalami error, detail tentang error tersebut dapat menyertakan beberapa info pribadi\n\nJika Anda menyinkronkan histori Anda ke Akun Google, metrik juga dapat menyertakan info tentang URL yang Anda buka</translation>
@@ -2234,6 +2236,7 @@ Untuk mengubah setelan ini, <ph name="BEGIN_LINK" />hapus data Jatter di akun An
 <translation id="2753623800240240037">Simpan sandi di Jatter</translation>
 <translation id="2780482531605396567">Jika Anda mengizinkan cookie, Jatter dapat menggunakan cookie tersebut untuk melakukan pramuat.</translation>
 <translation id="2796506099892975522">Organisasi mengharuskan Anda login untuk menggunakan Jatter</translation>
+<translation id="2842759131810772089">Tab Samaran akan dikunci saat Anda menutup Jatter</translation>
 <translation id="2898774774833858114">{NUM_PASSWORDS,plural, =1{Jatter menemukan sandi lemah yang dapat Anda perkuat}other{Jatter menemukan # sandi lemah yang dapat Anda perkuat}}</translation>
 <translation id="2930945490180926150">Dapatkan keamanan terkuat Jatter</translation>
 <translation id="2947976290257683181">Halaman yang telah Anda buka di Jatter saat menggunakan <ph name="APP_LABEL" /> akan muncul di sini.</translation>

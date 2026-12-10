@@ -2208,6 +2208,7 @@ Tаны Google бүртгэл <ph name="BEGIN_LINK" />history.google.com<ph name
 <translation id="1148709012899896782">Jatter-г удирддаг</translation>
 <translation id="1321181708569960838">Jatter-г хаанаас ч ашигласан бай табуудаа харахын тулд бүх төхөөрөмж дээрээ нэвтэрнэ үү</translation>
 <translation id="1343750680407679254">Таны төхөөрөмж Jatter-г нээж чадсангүй. Уг асуудлыг засахын тулд апп дэлгүүрээсээ Jatter-н хамгийн сүүлийн үеийн шинэчлэлтийг татна уу.</translation>
+<translation id="1498760057883865529">Таныг Jatter-с гарах үед нууцлалтай табуудыг түгжих</translation>
 <translation id="1533436218228904269">Jatter <ph name="DOMAIN" />-с болзошгүй спам илрүүллээ.</translation>
 <translation id="154804355537635235">Jatter-д дөхөм хэрэглээнд зориулан бүтээсэн шинэ төрх бий. Та хүссэн үедээ <ph name="BEGIN_LINK" />тохиргооноос<ph name="END_LINK" /> буцаж сэлгэх боломжтой.</translation>
 <translation id="1591182634653159351">Jatter-д түргэн хайж эхэлнэ үү</translation>
@@ -2221,6 +2222,7 @@ Tаны Google бүртгэл <ph name="BEGIN_LINK" />history.google.com<ph name
 <translation id="1954187761790599417">Энэ өөрчлөлтийг дуусгахын тулд Jatter-г дахин эхлүүлнэ үү. Таныг дахин эхлүүлэхэд табууд автоматаар дахин нээгдэнэ.</translation>
 <translation id="1957267813349153811">Офлайн. Jatter шинэчлэлтийг шалгах боломжгүй байна.</translation>
 <translation id="201906884086015847">Jatter-н интернэтээр үзсэн өгөгдлийг устгахын тулд товшино уу</translation>
+<translation id="2121586045816119217">Таныг Jatter-с гарах үед Нууцлалтай табуудыг түгжинэ</translation>
 <translation id="2191248211111976555">Jatter-г өөртөө авч яваарай</translation>
 <translation id="2312352669259247893">Jatter танд нууц үгээ хадгалахыг санал болгоно</translation>
 <translation id="2467131345287453270">Таны Jatter-н ашиглалтын талаарх мэдээллийг Google-д илгээдэг хэдий ч тус мэдээллийг тантай холбодоггүй\n\nХэрэв Jatter гэмтвэл тухайн гэмтлийн талаарх дэлгэрэнгүй мэдээлэлд зарим хувийн мэдээлэл багтаж магадгүй\n\nХэрэв та түүхээ Google Бүртгэлтэйгээ синк хийвэл хэмжигдэхүүнүүдэд мөн таны зочилсон URL-уудын талаарх мэдээлэл багтаж магадгүй</translation>
@@ -2234,6 +2236,7 @@ Tаны Google бүртгэл <ph name="BEGIN_LINK" />history.google.com<ph name
 <translation id="2753623800240240037">Jatter-д нууц үг хадгалаарай</translation>
 <translation id="2780482531605396567">Та күүкиг зөвшөөрсөн тохиолдолд тэдгээрийг Jatter урьдчилан ачаалахад ашиглаж магадгүй.</translation>
 <translation id="2796506099892975522">Jatter-г ашиглахын тулд та байгууллагын бүртгэлээрээ нэвтрэх шаардлагатай</translation>
+<translation id="2842759131810772089">Таныг Jatter-с гарах үед нууцлалтай табуудыг түгжинэ</translation>
 <translation id="2898774774833858114">{NUM_PASSWORDS,plural, =1{Jatter таны сайжруулж болох сул нууц үг оллоо}other{Jatter таны сайжруулж болох # сул нууц үг оллоо}}</translation>
 <translation id="2930945490180926150">Jatter-н хамгийн хүчирхэг аюулгүй байдлыг аваарай</translation>
 <translation id="2947976290257683181">Таны <ph name="APP_LABEL" />-г ашиглаж байхдаа Jatter-д нээсэн хуудаснуудыг энд харуулна.</translation>

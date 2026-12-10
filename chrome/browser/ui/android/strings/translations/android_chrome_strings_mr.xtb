@@ -2208,6 +2208,7 @@
 <translation id="1148709012899896782">Jatter व्यवस्थापित केले गेले आहे</translation>
 <translation id="1321181708569960838">तुम्ही जेथून Jatter वापरत असाल तेथून तुमचे टॅब पाहण्यासाठी, तुमच्या सर्व डिव्हाइसवर साइन इन करा</translation>
 <translation id="1343750680407679254">तुमच्या डिव्हाइसला Jatter उघडता आले नाही. समस्येचे निराकरण करण्यासाठी, तुमच्या अ‍ॅप स्टोअरवरून नवीनतम Jatter अपडेट डाउनलोड करा.</translation>
+<translation id="1498760057883865529">तुम्ही Jatter मधून बाहेर पडता, तेव्हा गुप्त विंडो लॉक करा</translation>
 <translation id="1533436218228904269">Jatter ने <ph name="DOMAIN" /> कडील संभाव्य स्पॅम डिटेक्ट केले आहे.</translation>
 <translation id="154804355537635235">Jatter चे नवीन रूप सोयीसाठी तयार केले आहे. तुम्ही <ph name="BEGIN_LINK" />सेटिंग्ज<ph name="END_LINK" /> मध्ये कधीही परत स्विच करू शकता.</translation>
 <translation id="1591182634653159351">Jatter मध्ये झटपट शोध सुरू करा</translation>
@@ -2221,6 +2222,7 @@
 <translation id="1954187761790599417">हा बदल पूर्ण करण्यासाठी Jatter रीस्टार्ट करा. तुम्ही रीस्टार्ट केल्यावर टॅब आपोआप पुन्हा उघडतात.</translation>
 <translation id="1957267813349153811">ऑफलाइन. Jatter ला अपडेट तपासता आले नाहीत.</translation>
 <translation id="201906884086015847">Jatter मधील ब्राउझिंग डेटा हटवण्यासाठी टॅप करा</translation>
+<translation id="2121586045816119217">तुम्ही Jatter मधून बाहेर पडता तेव्हा, गुप्त टॅब लॉक करा</translation>
 <translation id="2191248211111976555">Jatter तुमच्यासोबत घेऊन जा</translation>
 <translation id="2312352669259247893">Jatter तुमचा पासवर्ड सेव्ह करण्याची सुविधा देईल</translation>
 <translation id="2346085317985931979">Password Manager सह पासवर्ड सेव्ह करणे आणि वापरणे सुरू करण्यासाठी, Google Play सेवा अपडेट करा</translation>
@@ -2235,6 +2237,7 @@
 <translation id="2753623800240240037">Jatter मध्ये पासवर्ड सेव्ह करा</translation>
 <translation id="2780482531605396567">तुम्ही कुकीना अनुमती दिल्यास, Jatter प्रीलोडिंगसाठी त्यांचा वापर करू शकते.</translation>
 <translation id="2796506099892975522">तुमच्या संस्थेनुसार Jatter वापरण्यासाठी तुम्ही साइन इन करणे आवश्यक आहे</translation>
+<translation id="2842759131810772089">तुम्ही Jatter मधून बाहेर पडता, तेव्हा गुप्त टॅब लॉक केले जातील</translation>
 <translation id="2898774774833858114">{NUM_PASSWORDS,plural, =1{Jatter ला कमकुवत पासवर्ड आढळला आहे, ज्यामध्ये तुम्ही सुधारणा करू शकता}other{Jatter ला # कमकुवत पासवर्ड आढळले आहेत, ज्यांमध्ये तुम्ही सुधारणा करू शकता}}</translation>
 <translation id="2930945490180926150">Jatter ची सर्वोत्तम सुरक्षितता मिळवा</translation>
 <translation id="2947976290257683181"><ph name="APP_LABEL" /> वापरताना तुम्ही Jatter मध्ये उघडलेली पेज इथे दिसतील.</translation>

@@ -373,8 +373,10 @@ def merge_file(ours, base, theirs):
 
 # --- messages ----------------------------------------------------------------
 
+# XML allows spaces around "=", and upstream writes `<message name ="…"` in
+# some files.
 MESSAGE_RE = re.compile(
-    r'<message\s[^>]*?\bname="([^"]+)"[^>]*>.*?</message>', re.S)
+    r'<message\s[^>]*?\bname\s*=\s*"([^"]+)"[^>]*>.*?</message>', re.S)
 
 
 Block = collections.namedtuple('Block', 'name block column')
@@ -511,16 +513,16 @@ class Merger:
     for i in range(0, len(names), 200):
       args = []
       for name in names[i:i + 200]:
-        args += ['-e', f'name="{name}"']
+        args += ['-e', f'name[[:space:]]*=[[:space:]]*"{name}"']
       result = subprocess.run(
-          ['git', 'grep', '-o', '-F', *args, self.theirs, '--', '*.grd',
+          ['git', 'grep', '-o', '-E', *args, self.theirs, '--', '*.grd',
            '*.grdp', ':!*google_chrome*'],
           cwd=TOP,
           capture_output=True,
           text=True)
       for line in result.stdout.splitlines():
         _, path, match = line.split(':', 2)
-        found[match[len('name="'):-1]].add(path)
+        found[match.split('"')[1]].add(path)
     return {name: sorted(found.get(name, [])) for name in names}
 
   def merge(self, path):
@@ -774,7 +776,7 @@ def message_ids(blocks):
   from grit.node import message as message_node
 
   renamed = [
-      re.sub(r'\bname="[^"]+"', f'name="M{i}"', block, count=1)
+      re.sub(r'\bname\s*=\s*"[^"]+"', f'name="M{i}"', block, count=1)
       for i, block in enumerate(blocks)
   ]
   res = grd_reader.Parse(io.StringIO(ID_GRD % '\n'.join(renamed)),

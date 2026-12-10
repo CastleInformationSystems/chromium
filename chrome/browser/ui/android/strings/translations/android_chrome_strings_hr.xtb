@@ -2221,6 +2221,7 @@ Kako biste promijenili tu postavku, <ph name="BEGIN_LINK" />izbrišite podatke J
 <translation id="2660809867193945003"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" /> <ph name="SEPARATOR" /> Jatter je uklonio ta dopuštenja jer niste posjetili u posljednje vrijeme</translation>
 <translation id="2780482531605396567">Ako dopustite kolačiće, Jatter ih može koristiti za predučitavanje.</translation>
 <translation id="2796506099892975522">Vaša organizacija zahtijeva da se prijavite da biste koristili Jatter</translation>
+<translation id="2842759131810772089">Anonimne kartice zaključat će se kada napustite Jatter</translation>
 <translation id="2898774774833858114">{NUM_PASSWORDS,plural, =1{Jatter je pronašao slabu zaporku koju biste mogli poboljšati}one{Jatter je pronašao # slabu zaporku koju biste mogli poboljšati}few{Jatter je pronašao # slabe zaporke koje biste mogli poboljšati}other{Jatter je pronašao # slabih zaporki koje biste mogli poboljšati}}</translation>
 <translation id="3039128823469842275">{NUM_REVOKED_PERMISSIONS,plural, =1{Jatter je zaustavio slanje obavijesti s te web-lokacije zbog neželjenog ili obmanjujućeg sadržaja}one{Jatter je zaustavio slanje obavijesti s tih web-lokacija zbog neželjenog ili obmanjujućeg sadržaja}few{Jatter je zaustavio slanje obavijesti s tih web-lokacija zbog neželjenog ili obmanjujućeg sadržaja}other{Jatter je zaustavio slanje obavijesti s tih web-lokacija zbog neželjenog ili obmanjujućeg sadržaja}}</translation>
 <translation id="3095819525885849792">Dobro došli u Jatter</translation>

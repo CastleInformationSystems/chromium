@@ -2208,6 +2208,7 @@ Pentru a modifica această setare, <ph name="BEGIN_LINK" />șterge datele Jatter
 <translation id="1148709012899896782">Jatter este gestionat</translation>
 <translation id="1321181708569960838">Conectează-te pe toate dispozitivele ca să vezi toate filele tale deschise în Jatter</translation>
 <translation id="1343750680407679254">Dispozitivul nu a putut deschide Jatter. Pentru a remedia problema, descarcă cea mai recentă actualizare Jatter din magazinul de aplicații.</translation>
+<translation id="1498760057883865529">Blochează ferestrele incognito când părăsești Jatter</translation>
 <translation id="1533436218228904269">Jatter a detectat posibil spam de la <ph name="DOMAIN" />.</translation>
 <translation id="154804355537635235">Jatter are un nou aspect, creat pentru confort. Poți reveni oricând în <ph name="BEGIN_LINK" />setări<ph name="END_LINK" />.</translation>
 <translation id="1591182634653159351">Începe rapid o căutare în Jatter</translation>
@@ -2221,6 +2222,7 @@ Pentru a modifica această setare, <ph name="BEGIN_LINK" />șterge datele Jatter
 <translation id="1954187761790599417">Repornește Jatter pentru a finaliza modificarea. Filele se redeschid automat când repornești.</translation>
 <translation id="1957267813349153811">Offline. Jatter nu poate căuta actualizări.</translation>
 <translation id="201906884086015847">Atinge pentru a șterge datele de navigare din Jatter</translation>
+<translation id="2121586045816119217">Blochează filele incognito când părăsești Jatter</translation>
 <translation id="2191248211111976555">Ia-ți browserul Jatter cu tine</translation>
 <translation id="2312352669259247893">Jatter îți va oferi salvarea parolei</translation>
 <translation id="2467131345287453270">Google primește informații despre modul în care folosești Jatter, dar acestea nu pot fi asociate cu tine\n\nDacă Jatter se blochează, detaliile despre blocare pot include unele informații cu caracter personal.\n\nDacă sincronizezi istoricul cu Contul Google, valorile pot include informații despre adresele URL pe care le accesezi</translation>
@@ -2234,6 +2236,7 @@ Pentru a modifica această setare, <ph name="BEGIN_LINK" />șterge datele Jatter
 <translation id="2753623800240240037">Salvează parolele în Jatter</translation>
 <translation id="2780482531605396567">Dacă permiți cookie-uri, Jatter le va folosi probabil pentru preîncărcare.</translation>
 <translation id="2796506099892975522">Organizația îți solicită să te conectezi pentru a folosi Jatter</translation>
+<translation id="2842759131810772089">Filele incognito vor fi blocate când ieși din Jatter</translation>
 <translation id="2898774774833858114">{NUM_PASSWORDS,plural, =1{Jatter a găsit o parolă slabă pe care o poți face mai sigură}few{Jatter a găsit # parole slabe pe care le poți face mai sigure}other{Jatter a găsit # de parole slabe pe care le poți face mai sigure}}</translation>
 <translation id="2930945490180926150">Beneficiază de cel mai înalt nivel de securitate de la Jatter</translation>
 <translation id="2947976290257683181">Paginile pe care le-ai deschis în Jatter în timp ce ai folosit <ph name="APP_LABEL" /> vor apărea aici.</translation>

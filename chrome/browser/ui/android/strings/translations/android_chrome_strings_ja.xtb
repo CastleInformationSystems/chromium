@@ -2208,6 +2208,7 @@ Jatter を使いやすくするためにデータを使用するその他の設�
 <translation id="1148709012899896782">Jatter は管理されています</translation>
 <translation id="1321181708569960838">どのデバイスからでも Jatter で自分のタブにアクセスするには、すべてのデバイスでログインしてください</translation>
 <translation id="1343750680407679254">デバイスで Jatter を開けませんでした。この問題を解決するには、アプリストアから最新の Jatter アップデートをダウンロードしてください。</translation>
+<translation id="1498760057883865529">Jatter を終了するときにシークレット ウィンドウをロックする</translation>
 <translation id="154804355537635235">Jatter のデザインが新しくなり、さらに便利になりました。[<ph name="BEGIN_LINK" />設定<ph name="END_LINK" />] でいつでも元に戻せます。</translation>
 <translation id="1591182634653159351">Jatter ですばやく検索を開始</translation>
 <translation id="1691538704813314482">パスフレーズを忘れた場合や、この設定を変更する場合は、<ph name="BEGIN_LINK" />アカウントの Jatter データを削除<ph name="END_LINK" />してください。</translation>
@@ -2220,6 +2221,7 @@ Jatter を使いやすくするためにデータを使用するその他の設�
 <translation id="1954187761790599417">この変更を完了するには、Jatter を再起動してください。再起動するとタブが自動的に再度開きます。</translation>
 <translation id="1957267813349153811">オフラインです。Jatter でアップデートを確認できません。</translation>
 <translation id="201906884086015847">タップすると、Jatter の閲覧データを削除できます</translation>
+<translation id="2121586045816119217">Jatter を終了するときにシークレット タブをロックする</translation>
 <translation id="2191248211111976555">どこでも Jatter と一緒に</translation>
 <translation id="2312352669259247893">Jatter でパスワードの保存を確認するメッセージが表示されます</translation>
 <translation id="2467131345287453270">Jatter の使用状況に関する情報が Google に送信されますが、ユーザーとは関連付けられません\n\nChrome がクラッシュした場合、クラッシュに関する情報として一部の個人情報が送信されることがあります\n\n履歴を Google アカウントと同期した場合、アクセスした URL に関する情報も送信されることがあります</translation>
@@ -2232,6 +2234,7 @@ Jatter を使いやすくするためにデータを使用するその他の設�
 <translation id="2753623800240240037">Jatter でパスワードを保存</translation>
 <translation id="2780482531605396567">Cookie を許可すると、Jatter がプリロードの際に Cookie を使用します。</translation>
 <translation id="2796506099892975522">Jatter を使用するにあたって、組織がログインを求めています</translation>
+<translation id="2842759131810772089">シークレット タブは Jatter を終了するときにロックされます</translation>
 <translation id="2930945490180926150">Jatter の最高水準のセキュリティで保護する</translation>
 <translation id="2947976290257683181"><ph name="APP_LABEL" /> の使用中に Jatter で開いたページがここに表示されます。</translation>
 <translation id="2949869651754706929">Google アカウントの Jatter データを常に使用できるようにしてください</translation>

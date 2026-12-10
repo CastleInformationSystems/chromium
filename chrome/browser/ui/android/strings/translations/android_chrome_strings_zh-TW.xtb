@@ -2208,6 +2208,7 @@
 <translation id="1148709012899896782">Jatter 是受管理的應用程式</translation>
 <translation id="1321181708569960838">在你所有的裝置上登入帳戶後，不論從何處使用 Jatter 都能查看你的分頁</translation>
 <translation id="1343750680407679254">你的裝置無法開啟 Jatter。如要修正問題，請前往應用程式商店下載 Jatter 更新。</translation>
+<translation id="1498760057883865529">退出 Jatter 時鎖定無痕視窗</translation>
 <translation id="1533436218228904269">Jatter 偵測到來自 <ph name="DOMAIN" /> 的疑似垃圾內容。</translation>
 <translation id="154804355537635235">Jatter 推出全新外觀，專為提升便利性而設計。你隨時可以前往<ph name="BEGIN_LINK" />設定<ph name="END_LINK" />切換回原來的樣式。</translation>
 <translation id="1591182634653159351">快速啟動 Jatter 搜尋</translation>
@@ -2221,6 +2222,7 @@
 <translation id="1954187761790599417">重新啟動 Jatter 即可完成這項變更。重新啟動後，分頁會自動重新開啟。</translation>
 <translation id="1957267813349153811">你目前處於離線狀態，因此 Jatter 無法檢查更新。</translation>
 <translation id="201906884086015847">輕觸即可刪除 Jatter 中的瀏覽資料</translation>
+<translation id="2121586045816119217">退出 Jatter 時鎖定無痕分頁</translation>
 <translation id="2191248211111976555">隨時隨地使用 Jatter</translation>
 <translation id="2312352669259247893">Jatter 會詢問你是否要儲存密碼</translation>
 <translation id="2467131345287453270">系統會將 Jatter 使用情形資訊傳送給 Google，但不會用於辨識你的身分\n\nChrome 當機時，有關當機的詳細資料可能會包含一些個人資訊\n\n如果你將歷史記錄同步至 Google 帳戶，指標可能也會包含先前造訪網址的資訊</translation>
@@ -2234,6 +2236,7 @@
 <translation id="2753623800240240037">在 Jatter 儲存密碼</translation>
 <translation id="2780482531605396567">如果你允許 Cookie，Jatter 可能會使用 Cookie 預先載入網頁。</translation>
 <translation id="2796506099892975522">貴機構要求你必須登入才能使用 Jatter</translation>
+<translation id="2842759131810772089">系統會在你離開 Jatter 後鎖定無痕分頁</translation>
 <translation id="2898774774833858114">{NUM_PASSWORDS,plural, =1{Jatter 發現低強度密碼，建議提高密碼強度}other{Jatter 發現 # 個低強度密碼，建議提高密碼強度}}</translation>
 <translation id="2930945490180926150">獲得 Jatter 最強大的安全防護</translation>
 <translation id="2947976290257683181">使用 <ph name="APP_LABEL" /> 時，在 Jatter 中開啟的網頁會顯示在這裡。</translation>

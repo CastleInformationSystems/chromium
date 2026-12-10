@@ -2208,6 +2208,7 @@ Per canviar aquesta opció de configuració, <ph name="BEGIN_LINK" />suprimeix l
 <translation id="1148709012899896782">Jatter està gestionat</translation>
 <translation id="1321181708569960838">Per veure les pestanyes des de tots els llocs on facis servir Jatter, inicia la sessió en tots els dispositius</translation>
 <translation id="1343750680407679254">El dispositiu no ha pogut obrir Jatter. Per resoldre el problema, baixa l'actualització més recent de Jatter de la botiga d'aplicacions.</translation>
+<translation id="1498760057883865529">Bloqueja les finestres d'incògnit després de sortir de Jatter</translation>
 <translation id="1533436218228904269">Jatter ha detectat possible contingut brossa de <ph name="DOMAIN" />.</translation>
 <translation id="154804355537635235">Jatter té un nou disseny, creat per a la teva comoditat. Pots tornar a canviar-ho en qualsevol moment a la <ph name="BEGIN_LINK" />configuració<ph name="END_LINK" />.</translation>
 <translation id="1591182634653159351">Inicia una cerca ràpidament a Jatter</translation>
@@ -2221,6 +2222,7 @@ Per canviar aquesta opció de configuració, <ph name="BEGIN_LINK" />suprimeix l
 <translation id="1954187761790599417">Reinicia Jatter per finalitzar aquest canvi. Després de reiniciar-lo, les pestanyes es tornen a obrir automàticament.</translation>
 <translation id="1957267813349153811">No tens connexió. Jatter no pot cercar actualitzacions.</translation>
 <translation id="201906884086015847">Toca per suprimir les dades de navegació a Jatter</translation>
+<translation id="2121586045816119217">Bloqueja les pestanyes d'incògnit després de sortir de Jatter</translation>
 <translation id="2191248211111976555">Emporta't Jatter amb tu</translation>
 <translation id="2312352669259247893">Jatter t'oferirà desar la contrasenya</translation>
 <translation id="2467131345287453270">S'envia informació a Google sobre l'ús que fas de Jatter, però no es relaciona amb tu.\n\nSi Jatter falla, els detalls sobre el bloqueig poden incloure informació personal.\n\nSi sincronitzes l'historial amb el teu Compte de Google, les mètriques també poden incloure informació sobre els URL que visites.</translation>
@@ -2234,6 +2236,7 @@ Per canviar aquesta opció de configuració, <ph name="BEGIN_LINK" />suprimeix l
 <translation id="2753623800240240037">Desa les contrasenyes a Jatter</translation>
 <translation id="2780482531605396567">Si permets les galetes, Jatter pot utilitzar-les per a la precàrrega.</translation>
 <translation id="2796506099892975522">La teva organització requereix que iniciïs la sessió per utilitzar Jatter</translation>
+<translation id="2842759131810772089">Les pestanyes d'incògnit es bloquejaran quan surtis de Jatter</translation>
 <translation id="2898774774833858114">{NUM_PASSWORDS,plural, =1{Jatter ha trobat una contrasenya poc segura que podries millorar}other{Jatter ha trobat # contrasenyes poc segures que podries millorar}}</translation>
 <translation id="2930945490180926150">Obtén la seguretat més efectiva de Jatter</translation>
 <translation id="2947976290257683181">Les pàgines que hagis obert a Jatter mentre utilitzaves <ph name="APP_LABEL" /> es mostraran aquí.</translation>

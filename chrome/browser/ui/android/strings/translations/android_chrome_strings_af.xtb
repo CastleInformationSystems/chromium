@@ -2208,6 +2208,7 @@ Byvoorbeeld, sommige webwerwe kan op hierdie versoek reageer deur vir jou advert
 <translation id="1148709012899896782">Jatter is bestuur</translation>
 <translation id="1321181708569960838">Meld op al jou toestelle aan om jou oortjies te sien van waar ook al jy Jatter gebruik</translation>
 <translation id="1343750680407679254">Jou toestel kon nie Jatter oopmaak nie. Laai die jongste Jatter-opdatering uit jou appwinkel af om die kwessie reg te stel.</translation>
+<translation id="1498760057883865529">Sluit Incognito-vensters wanneer jy Jatter verlaat</translation>
 <translation id="1533436218228904269">Jatter het moontlike strooipos van <ph name="DOMAIN" /> af bespeur.</translation>
 <translation id="154804355537635235">Jatter het ’n nuwe voorkoms wat vir gerief gebou is. Jy kan enige tyd in <ph name="BEGIN_LINK" />instellings<ph name="END_LINK" /> terugskakel.</translation>
 <translation id="1591182634653159351">Begin vinnig ’n soektog in Jatter</translation>
@@ -2221,6 +2222,7 @@ Byvoorbeeld, sommige webwerwe kan op hierdie versoek reageer deur vir jou advert
 <translation id="1954187761790599417">Herbegin Jatter om hierdie verandering te voltooi. Oortjies maak outomaties weer oop wanneer jy herbegin.</translation>
 <translation id="1957267813349153811">Vanlyn. Jatter kan nie nagaan of daar opdaterings is nie.</translation>
 <translation id="201906884086015847">Tik om blaaierdata in Jatter uit te vee</translation>
+<translation id="2121586045816119217">Sluit Incognito-oortjies wanneer jy Jatter verlaat</translation>
 <translation id="2191248211111976555">Neem Jatter saam met jou</translation>
 <translation id="2312352669259247893">Jatter sal aanbied om jou wagwoord te stoor</translation>
 <translation id="2467131345287453270">Inligting oor jou Jatter-gebruik word na Google toe gestuur, maar dit word nie met jou verbind nie\n\nAs Jatter omval, kan besonderhede oor die omval sekere persoonlike inligting insluit\n\nAs jy jou geskiedenis met jou Google-rekening sinkroniseer, kan maatstawwe ook inligting insluit oor URL'e wat jy besoek</translation>
@@ -2234,6 +2236,7 @@ Byvoorbeeld, sommige webwerwe kan op hierdie versoek reageer deur vir jou advert
 <translation id="2753623800240240037">Stoor wagwoorde in Jatter</translation>
 <translation id="2780482531605396567">As jy webkoekies toelaat, kan Jatter hulle vir vooraflaai gebruik.</translation>
 <translation id="2796506099892975522">Jou organisasie vereis dat jy aanmeld om Jatter te gebruik</translation>
+<translation id="2842759131810772089">Incognito-oortjies sal gesluit word wanneer jy Jatter verlaat</translation>
 <translation id="2898774774833858114">{NUM_PASSWORDS,plural, =1{Jatter het ’n swak wagwoord gevind wat jy kan verbeter}other{Jatter het # swak wagwoorde gevind wat jy kan verbeter}}</translation>
 <translation id="2930945490180926150">Kry Jatter se sterkste beskerming</translation>
 <translation id="2947976290257683181">Die bladsye wat jy in Jatter oopgemaak het terwyl jy <ph name="APP_LABEL" /> gebruik het, sal hier verskyn.</translation>

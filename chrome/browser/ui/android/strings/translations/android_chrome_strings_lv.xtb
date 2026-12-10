@@ -2208,6 +2208,7 @@ Lai mainītu šo iestatījumu, <ph name="BEGIN_LINK" />izdzēsiet Jatter datus s
 <translation id="1148709012899896782">Pārlūks Jatter tiek pārvaldīts</translation>
 <translation id="1321181708569960838">Lai skatītu cilnes no ierīcēm, kurās lietojat pārlūku Jatter, pierakstieties visās savās ierīcēs.</translation>
 <translation id="1343750680407679254">Jūsu ierīcē nevarēja atvērt pārlūku Jatter. Lai novērstu problēmu, no lietotņu veikala lejupielādējiet jaunāko Jatter atjauninājumu.</translation>
+<translation id="1498760057883865529">Inkognito logu bloķēšana, aizverot pārlūku Jatter</translation>
 <translation id="1533436218228904269">Jatter noteica iespējami nevēlamu saturu no domēna <ph name="DOMAIN" /></translation>
 <translation id="154804355537635235">Pārlūkam Jatter ir jauns izskats, kas izstrādāts ērtākai lietošanai. Jebkurā laikā <ph name="BEGIN_LINK" />iestatījumos<ph name="END_LINK" /> varat pārslēgties atpakaļ.</translation>
 <translation id="1591182634653159351">Ātri sāciet meklēšanu pārlūkā Jatter.</translation>
@@ -2221,6 +2222,7 @@ Lai mainītu šo iestatījumu, <ph name="BEGIN_LINK" />izdzēsiet Jatter datus s
 <translation id="1954187761790599417">Lai lietotu šīs izmaiņas, restartējiet pārlūku Jatter. Pēc restartēšanas cilnes tiek automātiski atkal atvērtas.</translation>
 <translation id="1957267813349153811">Bezsaistē. Pārlūkprogrammā Jatter nevar pārbaudīt atjauninājumu pieejamību.</translation>
 <translation id="201906884086015847">Pieskarieties, lai dzēstu pārlūkošanas datus pārlūkā Jatter.</translation>
+<translation id="2121586045816119217">Bloķēt inkognito cilnes, aizverot pārlūku Jatter</translation>
 <translation id="2191248211111976555">Izmantojiet pārlūku Jatter jebkur</translation>
 <translation id="2312352669259247893">Pārlūkā Jatter tiks piedāvāts saglabāt jūsu paroli.</translation>
 <translation id="2467131345287453270">Uzņēmumam Google tiek nosūtīta informācija par to, kā lietojat Jatter, taču šī informācija netiek saistīta ar jums.\n\nJa notiek Jatter avārija, informācijā par avāriju var būt iekļauta noteikta personas informācija.\n\nJa sinhronizējat vēsturi Google kontā, rādītājos var tikt iekļauta arī informācija par jūsu apmeklētajiem URL.</translation>
@@ -2234,6 +2236,7 @@ Lai mainītu šo iestatījumu, <ph name="BEGIN_LINK" />izdzēsiet Jatter datus s
 <translation id="2753623800240240037">Paroļu saglabāšana pārlūkā Jatter</translation>
 <translation id="2780482531605396567">Ja atļaujat sīkfailus, Jatter var tos izmantot iepriekšējai ielādei.</translation>
 <translation id="2796506099892975522">Saskaņā ar jūsu organizācijas prasībām, lai izmantotu pārlūku Jatter, jums ir jāpierakstās.</translation>
+<translation id="2842759131810772089">Aizverot pārlūku Jatter, inkognito režīma cilnes tiks bloķētas.</translation>
 <translation id="2898774774833858114">{NUM_PASSWORDS,plural, =1{Pārlūkā Jatter tika konstatēta nedroša parole, ko jūs varētu uzlabot.}zero{Pārlūkā Jatter tika konstatētas # nedrošas paroles, ko jūs varētu uzlabot.}one{Pārlūkā Jatter tika konstatēta # nedroša parole, ko jūs varētu uzlabot.}other{Pārlūkā Jatter tika konstatētas # nedrošas paroles, ko jūs varētu uzlabot.}}</translation>
 <translation id="2930945490180926150">Visaugstākais Jatter drošības līmenis</translation>
 <translation id="2947976290257683181">Šeit tiks parādītas lapas, kuras atvērāt pārlūkā Jatter, izmantojot pakalpojumu <ph name="APP_LABEL" />.</translation>

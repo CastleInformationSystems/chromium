@@ -2206,6 +2206,7 @@ Bu ayarı dəyişmək üçün <ph name="BEGIN_LINK" />hesabda Jatter datasını 
 <translation id="1148709012899896782">Jatter idarə edilir</translation>
 <translation id="1321181708569960838">Jatter istifadə etdiyiniz hər yerdən tabları görmək üçün bütün cihazlarda daxil olun</translation>
 <translation id="1343750680407679254">Cihaz Jatter-u aça bilmədi. Tətbiq mağazasından son Jatter güncəllənməsini endirin.</translation>
+<translation id="1498760057883865529">Jatter-dan çıxdıqda Anonim pəncərələri kilidləyin</translation>
 <translation id="1533436218228904269">Jatter <ph name="DOMAIN" /> domenindən mümkün spam aşkarladı.</translation>
 <translation id="154804355537635235">Rahatlıq üçün Jatter-un görünüşü yeniləndi. İstənilən vaxt <ph name="BEGIN_LINK" />ayarlarda<ph name="END_LINK" /> əvvəlki versiyaya dəyişə bilərsiniz.</translation>
 <translation id="1591182634653159351">Jatter-da axtarışa tez başlayın</translation>
@@ -2219,6 +2220,7 @@ Bu ayarı dəyişmək üçün <ph name="BEGIN_LINK" />hesabda Jatter datasını 
 <translation id="1954187761790599417">Bu dəyişikliyi başa çatdırmaq üçün Jatter-u yenidən başladın. Yenidən başlatdığınız zaman tablar avtomatik olaraq yenidən açılır.</translation>
 <translation id="1957267813349153811">Oflayn. Jatter güncəlləmələri yoxlaya bilmir.</translation>
 <translation id="201906884086015847">Jatter-da baxış datasını silmək üçün toxunun</translation>
+<translation id="2121586045816119217">Jatter-dan çıxdıqda Incognito tablarını kilidləyin</translation>
 <translation id="2191248211111976555">Jatter-u özünüzlə aparın</translation>
 <translation id="2312352669259247893">Jatter parolu yadda saxlamağı təklif edəcək</translation>
 <translation id="2467131345287453270">Jatter istifadəsi haqqında məlumat Google-a göndərilir, lakin sizinlə əlaqələndirilmir\n\nChrome-da xəta olsa, xəta ilə bağlı detallara bəzi şəxsi məlumatlar daxil ola bilər\n\nTarixçəni Google Hesabına sinxronlaşdırsanız, göstəricilərə daxil olduğunuz URL-lər haqqında məlumat da daxil ola bilər</translation>
@@ -2232,6 +2234,7 @@ Bu ayarı dəyişmək üçün <ph name="BEGIN_LINK" />hesabda Jatter datasını 
 <translation id="2753623800240240037">Parolları Jatter-da yadda saxlayın</translation>
 <translation id="2780482531605396567">Kukilərə icazə versəniz, Jatter onları əvvəlcədən yükləmək üçün istifadə edə bilər.</translation>
 <translation id="2796506099892975522">Təşkilatınız Jatter-dan istifadə etmək üçün daxil olmağınızı tələb edir</translation>
+<translation id="2842759131810772089">Jatter'dan çıxdığınız zaman anonim tablar kilidlənəcək</translation>
 <translation id="2898774774833858114">{NUM_PASSWORDS,plural, =1{Jatter təkmilləşdirə biləcəyiniz zəif parol aşkarladı}other{Jatter təkmilləşdirə biləcəyiniz # zəif parol aşkarladı}}</translation>
 <translation id="2930945490180926150">Jatter’un ən güclü təhlükəsizlik səviyyəsini əldə edin</translation>
 <translation id="2947976290257683181"><ph name="APP_LABEL" /> istifadə edərkən Jatter-da açılan səhifələr burada göstəriləcək.</translation>

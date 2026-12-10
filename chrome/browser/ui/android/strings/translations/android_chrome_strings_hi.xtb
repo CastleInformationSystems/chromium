@@ -2208,6 +2208,7 @@ Jatter के अनुभव को बेहतर बनाने के ल�
 <translation id="1148709012899896782">Jatter को मैनेज किया जा रहा है</translation>
 <translation id="1321181708569960838">जिन डिवाइसों पर Jatter का इस्तेमाल किया जाता है उन सभी पर खोले गए टैब देखने के लिए, अपने सभी डिवाइस पर साइन इन करें</translation>
 <translation id="1343750680407679254">आपके डिवाइस पर Jatter नहीं खुल सका. इस समस्या को ठीक करने के लिए, अपने ऐप्लिकेशन स्टोर से Jatter का नया अपडेट डाउनलोड करें.</translation>
+<translation id="1498760057883865529">Jatter को बंद करते समय, गुप्त विंडो लॉक करें</translation>
 <translation id="1533436218228904269">Jatter को यह पता चला है कि <ph name="DOMAIN" /> से स्पैम हो सकता है.</translation>
 <translation id="154804355537635235">आपकी सुविधा के लिए, Jatter को एक नया लुक दिया गया है. <ph name="BEGIN_LINK" />सेटिंग<ph name="END_LINK" /> में जाकर, पिछले लेआउट पर कभी भी वापस स्विच किया जा सकता है.</translation>
 <translation id="1591182634653159351">Jatter में तेज़ी से खोजें</translation>
@@ -2221,6 +2222,7 @@ Jatter के अनुभव को बेहतर बनाने के ल�
 <translation id="1954187761790599417">इस बदलाव को लागू करने के लिए, Jatter को रीस्टार्ट करें. रीस्टार्ट करने पर, टैब अपने-आप खुल जाते हैं.</translation>
 <translation id="1957267813349153811">ऑफ़लाइन. Jatter, अपडेट की जांच नहीं कर सकता.</translation>
 <translation id="201906884086015847">Jatter में ब्राउज़िंग डेटा मिटाने के लिए टैप करें</translation>
+<translation id="2121586045816119217">Jatter को बंद करते समय, अपने गुप्त टैब लॉक करें</translation>
 <translation id="2191248211111976555">Jatter को कभी भी, कहीं भी इस्तेमाल करें</translation>
 <translation id="2312352669259247893">Jatter आपको पासवर्ड सेव करने का विकल्प देगा</translation>
 <translation id="2346085317985931979">Password Manager में पासवर्ड सेव करने और उन्हें इस्तेमाल करने के लिए, Google Play services को अपडेट करें</translation>
@@ -2235,6 +2237,7 @@ Jatter के अनुभव को बेहतर बनाने के ल�
 <translation id="2753623800240240037">Jatter में पासवर्ड सेव करें</translation>
 <translation id="2780482531605396567">कुकी को अनुमति देने पर, Jatter उनका इस्तेमाल पेजों को पहले से लोड करने के लिए कर सकता है.</translation>
 <translation id="2796506099892975522">आपके संगठन के मुताबिक, Jatter का इस्तेमाल करने के लिए आपको साइन इन करना होगा</translation>
+<translation id="2842759131810772089">Jatter बंद करने पर, गुप्त टैब लॉक हो जाएंगे</translation>
 <translation id="2898774774833858114">{NUM_PASSWORDS,plural, =1{Jatter के मुताबिक, आपके पास एक ऐसा कमज़ोर पासवर्ड है जिसे मज़बूत बनाया जा सकता है}one{Jatter के मुताबिक, आपके पास # ऐसा कमज़ोर पासवर्ड है जिसे मज़बूत बनाया जा सकता है}other{Jatter के मुताबिक, आपके पास # ऐसे कमज़ोर पासवर्ड हैं जिन्हें मज़बूत बनाया जा सकता है}}</translation>
 <translation id="2930945490180926150">Jatter की सबसे मज़बूत सुरक्षा पाएं</translation>
 <translation id="2947976290257683181"><ph name="APP_LABEL" /> का इस्तेमाल करते समय, Jatter में खोले गए पेज यहां दिखेंगे.</translation>

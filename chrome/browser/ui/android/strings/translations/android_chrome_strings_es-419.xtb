@@ -2208,6 +2208,7 @@ Para cambiar este parámetro de configuración, <ph name="BEGIN_LINK" />borra lo
 <translation id="1148709012899896782">Jatter está administrado</translation>
 <translation id="1321181708569960838">Para ver tus pestañas donde sea que uses Jatter, accede a tu cuenta en todos los dispositivos</translation>
 <translation id="1343750680407679254">No se pudo abrir Jatter en tu dispositivo. Para solucionar este problema, descarga la actualización más reciente de Jatter desde tu tienda de aplicaciones.</translation>
+<translation id="1498760057883865529">Bloquear las ventanas de incógnito cuando abandonas Jatter</translation>
 <translation id="1533436218228904269">Jatter detectó posible spam de <ph name="DOMAIN" />.</translation>
 <translation id="154804355537635235">Jatter tiene un nuevo diseño, creado para tu comodidad. Puedes volver al diseño anterior en cualquier momento en la <ph name="BEGIN_LINK" />configuración<ph name="END_LINK" />.</translation>
 <translation id="1591182634653159351">Inicia rápidamente una búsqueda en Jatter</translation>
@@ -2221,6 +2222,7 @@ Para cambiar este parámetro de configuración, <ph name="BEGIN_LINK" />borra lo
 <translation id="1954187761790599417">Reinicia Jatter para completar este cambio. Las pestañas se vuelven a abrir automáticamente cuando reinicias el navegador.</translation>
 <translation id="1957267813349153811">Sin conexión. Jatter no puede buscar actualizaciones.</translation>
 <translation id="201906884086015847">Presiona para borrar los datos de navegación en Jatter</translation>
+<translation id="2121586045816119217">Bloquear las pestañas de incógnito cuando abandonas Jatter</translation>
 <translation id="2191248211111976555">Lleva Jatter adondequiera que vayas</translation>
 <translation id="2312352669259247893">Jatter te ofrecerá guardar la contraseña.</translation>
 <translation id="2467131345287453270">Se envía información de tu uso de Jatter a Google, pero no está vinculada a ti.\n\nSi Jatter falla, es posible que los detalles de la falla incluyan información personal.\n\nSi sincronizas el historial con tu Cuenta de Google, es posible que las métricas incluyan información de las URL que visitas.</translation>
@@ -2234,6 +2236,7 @@ Para cambiar este parámetro de configuración, <ph name="BEGIN_LINK" />borra lo
 <translation id="2753623800240240037">Guarda tus contraseñas en Jatter</translation>
 <translation id="2780482531605396567">Si permites las cookies, Jatter puede usarlas para la precarga.</translation>
 <translation id="2796506099892975522">Tu organización requiere que accedas para usar Jatter</translation>
+<translation id="2842759131810772089">Las pestañas de incógnito se bloquearán cuando salgas de Jatter</translation>
 <translation id="2898774774833858114">{NUM_PASSWORDS,plural, =1{Jatter encontró una contraseña poco segura que podrías mejorar}other{Jatter encontró # contraseñas poco seguras que podrías mejorar}}</translation>
 <translation id="2930945490180926150">Obtén la seguridad más sólida de Jatter</translation>
 <translation id="2947976290257683181">Las páginas que abriste en Jatter mientras usabas <ph name="APP_LABEL" /> aparecerán aquí.</translation>
