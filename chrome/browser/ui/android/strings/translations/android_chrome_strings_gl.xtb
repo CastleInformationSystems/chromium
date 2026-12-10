@@ -1412,7 +1412,7 @@ Por exemplo, algúns sitios web poden responder a esta solicitude mostrándoche 
 <translation id="6473086018775716761">A lista de cartafoles de opcións para compartir está aberta a media pantalla.</translation>
 <translation id="6475951671322991020">Descargar vídeo</translation>
 <translation id="6477928892249167417">Estes sitios parecen importantes para ti:</translation>
-<translation id="6479881432656947268">Visitar Jatter Web Store</translation>
+<translation id="6479881432656947268">Visitar Chrome Web Store</translation>
 <translation id="6481963882741794338">Vincula Jatter e outros servizos de Google para beneficiarte da personalización, entre outras cousas</translation>
 <translation id="6482749332252372425">Produciuse un erro ao descargar <ph name="FILE_NAME" /> por falta de espazo de almacenamento.</translation>
 <translation id="6486420406192123355">Este ficheiro PDF procede dun sitio que usa unha conexión pouco segura</translation>
@@ -2271,7 +2271,6 @@ Para cambiar esta opción de configuración, <ph name="BEGIN_LINK" />elimina os 
 <translation id="3933338728326367998"><ph name="APP_NAME" /> abrirase en Jatter. Ao continuar, aceptas as <ph name="BEGIN_LINK1" />Condicións de servizo de Google<ph name="END_LINK1" />, así como as <ph name="BEGIN_LINK2" />Condicións de servizo adicionais de Jatter e Jatter OS<ph name="END_LINK2" />. Tamén é aplicable a <ph name="BEGIN_LINK3" />Política de privacidade<ph name="END_LINK3" />.</translation>
 <translation id="4023507350248216819">Abrir nunha ventá de Jatter</translation>
 <translation id="4024222779968167057">Abrir en incógnito en Jatter</translation>
-<translation id="4040998952382332972">Visitar Jatter Web Store</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />, <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> Jatter quitou estes permisos porque levas tempo sen acceder</translation>
 <translation id="4054947999161386580">Inicia sesión neste sitio e en Jatter para acceder aos teus contrasinais e a máis contido de <ph name="DEVICE_TYPE" /></translation>
 <translation id="4076434079991030966">Jatter pode protexerte contra violacións da seguranza dos datos, sitios web que non son seguros e moito máis</translation>

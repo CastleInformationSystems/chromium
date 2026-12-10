@@ -1412,7 +1412,7 @@ Kwa mfano, baadhi ya tovuti zinaweza kujibu ombi hili kwa kukuonyesha matangazo 
 <translation id="6473086018775716761">Orodha ya chaguo za kushiriki imefunguliwa kwenye nusu ya skrini.</translation>
 <translation id="6475951671322991020">Pakua video</translation>
 <translation id="6477928892249167417">Tovuti hizi zinaonekana kuwa muhimu kwako:</translation>
-<translation id="6479881432656947268">Tembelea Duka la Jatter kwenye Wavuti</translation>
+<translation id="6479881432656947268">Tembelea Duka la Chrome kwenye Wavuti</translation>
 <translation id="6481963882741794338">Unganisha Jatter na huduma nyingine za Google ili upate mapendeleo na madhumuni mengine</translation>
 <translation id="6482749332252372425">Kipakuliwa cha <ph name="FILE_NAME" /> hakijafaulu kwa sababu hakuna nafasi ya hifadhi ya kutosha.</translation>
 <translation id="6486420406192123355">Faili hii ya PDF imetoka kwenye tovuti inayotumia muunganisho usio salama</translation>
@@ -2271,7 +2271,6 @@ Ili ubadilishe mipangilio hii, <ph name="BEGIN_LINK" />futa data ya Jatter kweny
 <translation id="3933338728326367998"><ph name="APP_NAME" /> itafunguka kwenye Jatter. Kwa kuendelea, unakubali <ph name="BEGIN_LINK1" />Sheria na Masharti ya Google<ph name="END_LINK1" /> na <ph name="BEGIN_LINK2" />Sheria na Masharti ya Ziada ya Jatter na Mfumo wa Uendeshaji wa Jatter<ph name="END_LINK2" />. <ph name="BEGIN_LINK3" />Sera ya Faragha<ph name="END_LINK3" /> pia inatumika.</translation>
 <translation id="4023507350248216819">Fungua katika dirisha la Jatter</translation>
 <translation id="4024222779968167057">Fungua katika kichupo cha Faraghani cha Jatter</translation>
-<translation id="4040998952382332972">Tembelea Duka la Jatter kwenye Wavuti</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />, <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> Jatter imeondoa ruhusa hizi kwa sababu hujaitembelea hivi majuzi</translation>
 <translation id="4054947999161386580">Ingia katika akaunti kwenye tovuti hii na kwenye Jatter ili upate manenosiri yako na zaidi kutoka <ph name="DEVICE_TYPE" /></translation>
 <translation id="4076434079991030966">Jatter inaweza kukusaidia ulinde akaunti yako dhidi ya ufichuzi haramu wa data, tovuti ambazo si salama na zaidi</translation>

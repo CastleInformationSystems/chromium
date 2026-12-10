@@ -5069,6 +5069,7 @@ Additional details:
 <translation id="3105081739466535061">Jatter logs how you use the feature, such as your requests and behaviour when you accept or ignore suggestions</translation>
 <translation id="3127536536218818871">Jatter recommends resetting your password if you reused it on other sites.</translation>
 <translation id="3155505299131480085"><ph name="BEGIN_ENHANCED_PROTECTION_LINK" />Turn on enhanced protection<ph name="END_ENHANCED_PROTECTION_LINK" /> to get Jatter's highest level of security</translation>
+<translation id="3184066683742521616">When extensions are added to Jatter, relevant data about these extensions is sent to third parties for analysis and may be visible to your administrator. The data includes information about the extensions such as its name, install time, source of install as well as activity associated with these extensions (like changing tabs, contacting websites or accessing cookies). This data is collected for extensions installed from the Chrome Web Store as well as off-store extensions.</translation>
 <translation id="3241260179503137918">Set Jatter as the default browser</translation>
 <translation id="3297817104519640762">Manage downloads in Jatter button, activate to manage files that you have downloaded in Jatter</translation>
 <translation id="3353523650271374382">Your administrator can make changes to your profile and browser remotely, analyse information about the browser through reporting and perform other necessary tasks. Activity on this device may also be managed outside of Jatter. <ph name="BEGIN_LINK" />Learn more<ph name="END_LINK" /></translation>
@@ -5100,7 +5101,6 @@ Additional details:
 <translation id="3950016013980371602">This IBAN couldn't be saved in Google Wallet. It's been saved to Jatter on this device instead.</translation>
 <translation id="4024539229697363579">Jatter will now verify it's you before filling in payment methods. You can update this at any time in <ph name="IDS_AUTOFILL_MANDATORY_REAUTH_CONFIRMATION_SETTINGS_LINK" />.</translation>
 <translation id="4091544193092060590">Jatter is trying to edit payment methods.</translation>
-<translation id="4127019977473977051">When extensions are added to Jatter, relevant data about these extensions is sent to third parties for analysis and may be visible to your administrator. The data includes information about the extensions such as its name, install time, source of install as well as activity associated with these extensions (like changing tabs, contacting websites or accessing cookies). This data is collected for extensions installed from the Jatter Web Store as well as off-store extensions.</translation>
 <translation id="4147811784638426737">Jatter logs how you use the feature, such as your requests and your behaviour when you accept or ignore suggestions</translation>
 <translation id="4259126849919526600">Content couldn't be pasted outside of the managed Jatter context due to your organisation's policies</translation>
 <translation id="4313968926721262748">Remove home address from Jatter autofill?</translation>

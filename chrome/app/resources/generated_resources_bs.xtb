@@ -9624,7 +9624,6 @@ One mogu uključivati informacije o instaliranom softveru, fajlovima, preglednik
 <translation id="1356155640398483424">Ovo nije Google račun. Stavke koje sačuvate u Jatter neće biti dostupne na drugim uređajima.</translation>
 <translation id="1373920417972778491">Da koristite Upravitelj lozinki s macOS Keychainom, ponovo pokrenite Jatter i dozvolite pristup Keychainu. Kartice će se ponovo otvoriti nakon ponovnog pokretanja.</translation>
 <translation id="1398819543065060183">Korištenje ove prečice izvan Chromea</translation>
-<translation id="1408424856066664354">Nije iz Jatter Web trgovine.</translation>
 <translation id="1761418886209624091">Vratiti postavke na zadano?</translation>
 <translation id="1771175125230136310">Ako Jatter pronađe jednu od vaših lozinki u javnom narušavanju podataka, može vam ponuditi da promijeni lozinku za vas ako ste prijavljeni</translation>
 <translation id="1866533250536539252">Jatter smatra da ne želite primati obavještenja s ove web lokacije. Zato su zahtjevi sakriveni da se smanje ometanja.</translation>
@@ -9645,7 +9644,6 @@ One mogu uključivati informacije o instaliranom softveru, fajlovima, preglednik
     prihvatate da Google može koristiti povratne informacije koje pošaljete za poboljšanje
     bilo kojeg Googleovog proizvoda ili usluge.</translation>
 <translation id="2746994204179541298">Alati za pretraživanje</translation>
-<translation id="2751325613740026489">Ova ekstenzija krši pravila Jatter Web trgovine.</translation>
 <translation id="2847084288701455806">Kliknite na "Prilagodite Jatter"</translation>
 <translation id="2883965078654310685">Ako Jatter pronađe jednu od vaših lozinki u javnom narušavanju podataka, Google upravitelj lozinki vam može ponuditi da je promijeni kada se prijavite.</translation>
 <translation id="2941522079064297393">Prikazan vam je kalendar da lakše pređete na sljedeći događaj na Google Kalendaru.
@@ -9656,7 +9654,6 @@ One mogu uključivati informacije o instaliranom softveru, fajlovima, preglednik
 <translation id="3199654330086972381">Ako Jatter pronađe jednu od vaših lozinki u javnom narušavanju podataka, Google upravitelj lozinki vam može ponuditi da promijeni lozinku za vas ako ste prijavljeni. <ph name="BEGIN_LINK" />Više o automatiziranoj promjeni lozinke<ph name="END_LINK" /></translation>
 <translation id="3316937828778470596">(Jatter stranice grešaka)</translation>
 <translation id="3378444662135202059">Jatteru je potrebna pomoć da promijeni lozinku</translation>
-<translation id="3447544291381081918">Dodatno prilagodite preglednik uz ekstenzije iz <ph name="BEGIN_LINK1" />Jatter Web trgovine<ph name="END_LINK1" /></translation>
 <translation id="3457911311644238510">Iskoristite sve prednosti Google AI-ja. Zakačite Gemini na alatnu traku za lak pristup ili ga otvorite bilo kada iz Jatter menija.</translation>
 <translation id="3511642839464563239">Savjet za Jatter</translation>
 <translation id="3536500409065196854">Da emitirate, odobrite pristup Chromeu odlaskom u <ph name="IDS_MEDIA_ROUTER_LOCAL_DISCOVERY_PERMISSION_REJECTED_LINK" /> &gt; Lokalna mreža &gt; Jatter</translation>
@@ -9667,11 +9664,9 @@ One mogu uključivati informacije o instaliranom softveru, fajlovima, preglednik
         Možete upravljati postavkama iz menija kartice ili vidjeti više opcija u meniju Prilagodite Jatter.</translation>
 <translation id="3729745199295657360"><ph name="TASK_TITLE" />: rad na zadatku u aplikaciji Gemini u Chromeu. Provjerite Chrome za više obavještenja</translation>
 <translation id="3741702540113762399">Svijetlo</translation>
-<translation id="3755652399692327650">Otvorite Jatter Web trgovinu</translation>
 <translation id="3868565427637623307">Kada se prijavite u Jatter putem istog računa, možete brzo slati linkove između bilo kojih uređaja</translation>
 <translation id="3891596690443291021">Kalendar u Outlooku</translation>
 <translation id="4021618178550838247">Saznajte više o tome kako AI oblikuje vaše iskustvo i kontrole koje omogućava Jatter</translation>
-<translation id="4040998952382332972">Posjetite Jatter Web trgovinu</translation>
 <translation id="4095208326187409826">Funkcija vještina je trenutno onemogućena. Da započnete, ažurirajte Postavke Chromea.</translation>
 <translation id="4178660878880284473">Jatter alati za fajlove</translation>
 <translation id="4217592678652523517">Uslovi korištenja usluge Jatter će se promijeniti 31. marta</translation>
@@ -9699,7 +9694,6 @@ One mogu uključivati informacije o instaliranom softveru, fajlovima, preglednik
 <translation id="5112700719595521300">Potvrdite identitet</translation>
 <translation id="5139252708149565179">Jatter poboljšava PDF-ove</translation>
 <translation id="5148006457714230585">Jatter više nema memorije ili je proces web lokacije prekinut iz nekog drugog razloga.  Ponovo učitajte ili idite na drugu stranicu da nastavite.</translation>
-<translation id="5152081214682197718">Starije boje možete pronaći u Jatter Web trgovini</translation>
 <translation id="5253509677031817962">Jatter nije uspio potvrditi instalacijski paket</translation>
 <translation id="5402993443979084046">Da emitirate pomoću kôda, uključite postavke sinhronizacije u pregledniku Jatter</translation>
 <translation id="5498346142132575243"><ph name="APP_NAME" /> dijeli Jatter karticu i zvuk.</translation>

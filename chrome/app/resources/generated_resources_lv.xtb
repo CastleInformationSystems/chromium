@@ -9610,7 +9610,6 @@ Tā var ietvert informāciju par ierīcē instalēto programmatūru, failiem, p�
 <translation id="1356155640398483424">Šis nav Google konts. Pārlūkā Jatter saglabātie vienumi nebūs pieejami citās ierīcēs.</translation>
 <translation id="1373920417972778491">Lai izmantotu paroļu pārvaldnieku ar macOS sistēmu Keychain, atkārtoti palaidiet pārlūku Jatter un atļaujiet piekļuvi sistēmai Keychain. Jūsu cilnes tiks atkal atvērtas pēc atkārtotas palaišanas.</translation>
 <translation id="1398819543065060183">Izmantot šo saīsni ārpus pārlūka Jatter</translation>
-<translation id="1408424856066664354">Nav iegūts no Jatter interneta veikala.</translation>
 <translation id="1434576597265838244">Atlasītie dati ir noņemti no pārlūka Jatter un sinhronizētajām ierīcēm. Jūsu Google kontam vietnē <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" /> var būt cita veida pārlūkošanas vēstures dati, piemēram, meklēšanas vaicājumi un darbības citos Google pakalpojumos.</translation>
 <translation id="1761418886209624091">Vai atiestatīt iestatījumus?</translation>
 <translation id="1771175125230136310">Ja pārlūkā Jatter tiek konstatēts, ka kāda no jūsu parolēm ir iekļauta publiskā datu aizsardzības pārkāpumā, pierakstoties var tikt piedāvāts nomainīt attiecīgo paroli.</translation>
@@ -9635,7 +9634,6 @@ Tā var ietvert informāciju par ierīcē instalēto programmatūru, failiem, p�
 <translation id="263128635831875590">Paplašinājumi ir Jatter papildinājumi, kas var palīdzēt jums organizēt darbu, vienkāršot uzdevumus un pielāgot pārlūkošanas iespējas.</translation>
 <translation id="2667657135677442068">Papildus informācijai, ko esat jau norādījis, tiks iesniegti arī dati par izmantoto pārlūka Jatter versiju, operētājsistēmas versiju, Cast iestatījumiem, spoguļošanas veiktspējas statistika, kā arī saziņas kanālu diagnostikas žurnāli. Iesniegtās atsauksmes tiek izmantotas, lai diagnosticētu problēmas un uzlabotu funkcijas darbību. Jebkāda personas informācija, kas iesniegta tieši vai papildus, tiks aizsargāta saskaņā ar mūsu konfidencialitātes politikām. Iesniedzot atsauksmes, jūs piekrītat, ka Google drīkst tās izmantot, lai uzlabotu jebkuru Google produktu vai pakalpojumu.</translation>
 <translation id="2746994204179541298">Meklēšanas rīki</translation>
-<translation id="2751325613740026489">Šis paplašinājums pārkāpj Jatter interneta veikala politiku.</translation>
 <translation id="2829829804732446810">Saglabāti no Jatter</translation>
 <translation id="2847084288701455806">Noklikšķiniet uz “Pielāgot pārlūkprogrammu Jatter”.</translation>
 <translation id="2883965078654310685">Ja pārlūkā Jatter tiek konstatēts, ka kāda no jūsu parolēm ir atklāta publiska datu aizsardzības pārkāpuma dēļ, un ja ir veikta pierakstīšanās, Google paroļu pārvaldnieks var piedāvāt nomainīt attiecīgo paroli.</translation>
@@ -9654,7 +9652,6 @@ Tā var ietvert informāciju par ierīcē instalēto programmatūru, failiem, p�
 <translation id="3357027883684822673">Pēc 2022. gada decembra Jatter lietotņu iepriekšējās versijas netiks atvērtas Windows ierīcēs. Sazinieties ar administratoru, lai atjauninātu šo lietotni uz jaunu versiju vai noņemtu to.</translation>
 <translation id="3369448265379599209">Izmantojiet uzlabotu aizsardzību, kas nodrošina augstākā līmeņa drošību lejupielādēm pārlūkā Jatter</translation>
 <translation id="3378444662135202059">Pārlūkam Jatter nepieciešama palīdzība saistībā ar paroles nomaiņu</translation>
-<translation id="3447544291381081918">Pielāgojiet pārlūkprogrammu vēl vairāk, izmantojot veikalā <ph name="BEGIN_LINK1" />Jatter Web Store<ph name="END_LINK1" /> pieejamos paplašinājumus.</translation>
 <translation id="3457911311644238510">Iegūstiet labākās Google MI iespējas. Piespraudiet Gemini rīkjoslai, lai varētu tam ērti piekļūt, vai jebkurā laikā atveriet to no Jatter izvēlnes.</translation>
 <translation id="3483171970783747369">Pārlūks Jatter tiek kontrolēts, izmantojot automatizētas pārbaudes programmatūru.</translation>
 <translation id="3511642839464563239">Jatter padoms</translation>
@@ -9666,12 +9663,10 @@ Tā var ietvert informāciju par ierīcē instalēto programmatūru, failiem, p�
         Varat pārvaldīt iestatījumus, izmantojot kartītes izvēlni, vai skatīt citas opcijas sadaļā “Jatter pielāgošana”.</translation>
 <translation id="3729745199295657360"><ph name="TASK_TITLE" />: notiek Gemini lietotnes uzdevuma apstrāde pārlūkā Jatter. Pārbaudiet, vai pārlūkā Jatter nav pieejami citi atjauninājumi.</translation>
 <translation id="3741702540113762399">Gaišais</translation>
-<translation id="3755652399692327650">Atveriet Jatter interneta veikalu</translation>
 <translation id="3868565427637623307">Pēc pierakstīšanās pārlūkā Jatter ar to pašu kontu varat ātri sūtīt saites starp jebkurām ierīcēm.</translation>
 <translation id="3891596690443291021">Outlook kalendārs</translation>
 <translation id="3922046371061074738">Pēc 2022. gada decembra Jatter lietotņu iepriekšējās versijas netiks atvērtas Windows ierīcēs. Varat pārbaudīt, vai ir pieejama jauna versija.</translation>
 <translation id="4021618178550838247">Uzziniet vairāk par MI ietekmi uz lietošanas iespējām un pārlūkā Jatter nodrošinātajām vadīklām.</translation>
-<translation id="4040998952382332972">Apmeklēt Jatter interneta veikalu</translation>
 <translation id="4095208326187409826">Funkcija “Prasmes” pašlaik ir atspējota. Lai sāktu darbu, atjauniniet Jatter iestatījumus.</translation>
 <translation id="4178660878880284473">Jatter failu utilītprogrammas</translation>
 <translation id="4217592678652523517">31. martā tiks mainīti Jatter pakalpojumu sniegšanas noteikumi</translation>
@@ -9703,7 +9698,6 @@ Tā var ietvert informāciju par ierīcē instalēto programmatūru, failiem, p�
 <translation id="5112700719595521300">Apstiprināt identitāti</translation>
 <translation id="5139252708149565179">Jatter uzlabo PDF failus</translation>
 <translation id="5148006457714230585">Vai nu Jatter trūkst atmiņas resursu, vai arī tīmekļa lapas darbība tika pārtraukta kāda cita iemesla dēļ. Lai turpinātu, atkārtoti ielādējiet šo lapu vai atveriet citu.</translation>
-<translation id="5152081214682197718">Jatter interneta veikalā varat atrast vecāku versiju krāsas</translation>
 <translation id="5253509677031817962">Pārlūkā Jatter neizdevās verificēt šo instalēšanas komplektu</translation>
 <translation id="5402993443979084046">Lai varētu apraidīt saturu, izmantojot kodu, ieslēdziet pārlūka Jatter sinhronizācijas iestatījumus</translation>
 <translation id="5498346142132575243">Lietotne <ph name="APP_NAME" /> koplieto Jatter cilni un audio.</translation>

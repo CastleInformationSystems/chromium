@@ -1412,7 +1412,7 @@
 <translation id="6473086018775716761">Списъкът с опции за споделяне е отворен върху половината екран.</translation>
 <translation id="6475951671322991020">Изтегляне на видеоклипа</translation>
 <translation id="6477928892249167417">Тези сайтове изглеждат важни за вас:</translation>
-<translation id="6479881432656947268">Посетете уеб магазина на Jatter</translation>
+<translation id="6479881432656947268">Посетете уеб магазина на Chrome</translation>
 <translation id="6481963882741794338">Свързване на Jatter и други услуги на Google с цел персонализиране и др.</translation>
 <translation id="6482749332252372425">Изтеглянето на „<ph name="FILE_NAME" />“ не бе успешно поради липса на място в хранилището.</translation>
 <translation id="6486420406192123355">Този PDF файл е от сайт, който използва незащитена връзка</translation>
@@ -2269,7 +2269,6 @@
 <translation id="3910025696684415667">Модулът „<ph name="MODULE" />“ за Jatter се инсталира…</translation>
 <translation id="3927449161105893490">Възползвайте се максимално от Jatter</translation>
 <translation id="4023507350248216819">Отваряне в прозорец на Jatter</translation>
-<translation id="4040998952382332972">Посетете уеб магазина на Jatter</translation>
 <translation id="4045630868933263054">„<ph name="PERMISSION_1" />“, „<ph name="PERMISSION_2" />“ и „<ph name="PERMISSION_3" />“ <ph name="SEPARATOR" /> Jatter премахна тези разрешения, защото не сте посещавали този сайт наскоро</translation>
 <translation id="4054947999161386580">Влезте в профила си в този сайт и в Jatter, за да получите достъп до паролите си и др. от <ph name="DEVICE_TYPE" /></translation>
 <translation id="4076434079991030966">Jatter може да ви защити от нарушения на сигурността на данните, опасни уебсайтове и др.</translation>

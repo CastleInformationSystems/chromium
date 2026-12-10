@@ -9597,7 +9597,6 @@
 <translation id="1356155640398483424">這不是 Google 帳戶，因此儲存到 Jatter 的項目將無法在其他裝置上使用。</translation>
 <translation id="1373920417972778491">如要搭配 macOS 鑰匙圈使用密碼管理工具，請重新啟動 Jatter 並允許存取鑰匙圈。重新啟動之後，會重新開啟所有分頁。</translation>
 <translation id="1398819543065060183">在 Jatter 以外的環境使用此快速鍵</translation>
-<translation id="1408424856066664354">來源不是 Jatter 線上應用程式商店。</translation>
 <translation id="1434576597265838244">系統已將所選資料從 Jatter 和其他同步的裝置中移除。你的 Google 帳戶仍可能保留了其他類型的瀏覽記錄，例如其他 Google 服務中的搜尋和活動記錄 (可前往 <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" /> 查詢)。</translation>
 <translation id="1761418886209624091">要重設設定嗎？</translation>
 <translation id="1771175125230136310">如果 Jatter 發現你的密碼曾在公開的資料侵害事件中外洩，可能會在你登入時建議變更密碼</translation>
@@ -9622,7 +9621,6 @@
 <translation id="263128635831875590">擴充功能是 Jatter 的外掛程式，可協助你妥善處理事務、簡化工作流程，以及自訂瀏覽體驗</translation>
 <translation id="2667657135677442068">除了你選擇提交的以上資訊外，你的 Jatter 版本、作業系統版本、Cast 設定、鏡像成效統計資料和通訊頻道診斷記錄也會一併提交。我們會使用你提交的意見回饋來診斷問題並協助改善功能。其中無論是你明確提交還是不慎提交的個人資訊，一律會依隱私權政策規定受到妥善保護。提交意見回饋即表示你同意 Google 將你提供的意見回饋用於改善任何 Google 產品或服務。</translation>
 <translation id="2746994204179541298">搜尋工具</translation>
-<translation id="2751325613740026489">這個擴充功能違反了 Jatter 線上應用程式商店政策。</translation>
 <translation id="2829829804732446810">透過 Jatter 儲存</translation>
 <translation id="2847084288701455806">點選「自訂 Jatter」</translation>
 <translation id="2883965078654310685">如果 Jatter 發現你的密碼曾在公開資料侵害事件中外洩，Google 密碼管理工具可能會在你登入時建議變更密碼。</translation>
@@ -9641,7 +9639,6 @@
 <translation id="3357027883684822673">2022 年 12 月之後，舊版 Jatter 應用程式將無法在 Windows 裝置上開啟。如要更新至新版本或移除這個應用程式，請與系統管理員聯絡。</translation>
 <translation id="3369448265379599209">探索強化防護，享有 Jatter 最強大的下載項目安全防護機制</translation>
 <translation id="3378444662135202059">Jatter 需要協助才能變更密碼</translation>
-<translation id="3447544291381081918">如要進一步自訂瀏覽器，可以使用 <ph name="BEGIN_LINK1" />Jatter 線上應用程式商店<ph name="END_LINK1" />中的擴充功能</translation>
 <translation id="3457911311644238510">盡情體驗 Google AI 的強大功能。將 Gemini 固定到工具列方便存取，或隨時從 Jatter 選單開啟。</translation>
 <translation id="3483171970783747369">Jatter 目前受到自動測試軟體控制</translation>
 <translation id="3511642839464563239">Jatter 實用訣竅</translation>
@@ -9653,12 +9650,10 @@
         你可以透過資訊卡選單管理設定，或前往「自訂 Jatter」查看更多選項。</translation>
 <translation id="3729745199295657360"><ph name="TASK_TITLE" />：Jatter 正在處理 Gemini 應用程式的任務，請前往 Jatter 查看最新動態</translation>
 <translation id="3741702540113762399">淺色</translation>
-<translation id="3755652399692327650">開啟 Jatter 線上應用程式商店</translation>
 <translation id="3868565427637623307">只要登入同一個 Jatter 帳戶，就能在不同裝置間快速互傳連結</translation>
 <translation id="3891596690443291021">Outlook 行事曆</translation>
 <translation id="3922046371061074738">2022 年 12 月之後，舊版 Jatter 應用程式將無法在 Windows 裝置上開啟。你可以自行檢查是否有可用的新版本。</translation>
 <translation id="4021618178550838247">進一步瞭解 AI 如何塑造使用體驗，以及 Jatter 提供的控制選項</translation>
-<translation id="4040998952382332972">前往 Jatter 線上應用程式商店</translation>
 <translation id="4095208326187409826">「技能」功能目前已停用。如要開始使用，請更新 Jatter 設定。</translation>
 <translation id="4178660878880284473">Jatter 檔案公用程式</translation>
 <translation id="4217592678652523517">Jatter《服務條款》將於 3 月 31 日變更</translation>
@@ -9690,7 +9685,6 @@
 <translation id="5112700719595521300">驗證身分</translation>
 <translation id="5139252708149565179">Jatter 讓 PDF 檔案更容易閱讀</translation>
 <translation id="5148006457714230585">Jatter 記憶體不足或其他某些原因導致網頁處理程序終止。如要繼續執行，請重新載入或前往其他網頁。</translation>
-<translation id="5152081214682197718">你可以在 Jatter 線上應用程式商店找到舊版色彩主題</translation>
 <translation id="5253509677031817962">Jatter 無法驗證這個安裝套件</translation>
 <translation id="5402993443979084046">如要使用代碼建立投放連線，請開啟 Jatter 瀏覽器同步處理設定</translation>
 <translation id="5498346142132575243"><ph name="APP_NAME" /> 正在共用 Jatter 分頁和音訊。</translation>

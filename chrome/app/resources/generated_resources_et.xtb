@@ -9616,7 +9616,6 @@ See võib hõlmata teavet installitud tarkvara, failide, teie brauseri, seadme o
 <translation id="1356155640398483424">See ei ole Google'i konto. Teie Jatter'i salvestatavad üksused ei ole teistes seadmetes saadaval.</translation>
 <translation id="1373920417972778491">Paroolihalduri kasutamiseks koos macOS Keychainiga taaskäivitage Jatter ja lubage juurdepääs Keychainile. Teie vahelehed avanevad pärast taaskäivitamist uuesti.</translation>
 <translation id="1398819543065060183">Kasutage seda otseteed väljaspool Jatter'i.</translation>
-<translation id="1408424856066664354">See ei pärine Jatter'i veebipoest.</translation>
 <translation id="1434576597265838244">Valitud andmed eemaldati Jatter'ist ja sünkroonitud seadmetest. Aadressil <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" /> võib teie Google'i kontol olla muus vormis sirvimisajalugu, nt otsingud ja muudes Google'i teenustes toimunud tegevused.</translation>
 <translation id="1761418886209624091">Kas lähtestada seaded?</translation>
 <translation id="1771175125230136310">Kui Jatter leiab avalikust andmetega seotud rikkumisest mõne teie parooli, võib Jatter pakkuda teile võimalust parool ära muuta, kui sisse logite.</translation>
@@ -9641,7 +9640,6 @@ See võib hõlmata teavet installitud tarkvara, failide, teie brauseri, seadme o
 <translation id="263128635831875590">Laiendused on Jatter'i pistikprogrammid, mis aitavad teil sisu korrastada, toiminguid lihtsustada ja oma sirvimiskogemust kohandada</translation>
 <translation id="2667657135677442068">Lisaks ülal märgitud teabele, mille soovisite esitada, esitatakse ka teie Jatter'i versioon, operatsioonisüsteemi versioon, Casti seaded, peegeldamise toimivusstatistika ja sidekanali diagnostikalogid. Seda tagasisidet kasutatakse probleemide diagnoosimiseks ja funktsiooni täiustamiseks. Kõiki (juhuslikult või teadlikult) esitatud isikuandmeid kaitstakse meie privaatsuseeskirjade järgi. Tagasiside esitamisel nõustute, et Google võib teie esitatud tagasisidet kasutada kõigi Google'i toodete ja teenuste täiustamiseks.</translation>
 <translation id="2746994204179541298">Otsingutööriistad</translation>
-<translation id="2751325613740026489">See laiendus rikub Jatter'i veebipoe eeskirju.</translation>
 <translation id="2829829804732446810">Salvestatud Jatter'ist</translation>
 <translation id="2847084288701455806">Klõpsake valikul „Jatter'i kohandamine“</translation>
 <translation id="2883965078654310685">Kui Jatter leiab avalikust andmetega seotud rikkumisest mõne teie parooli, võib Google’i paroolihaldur pakkuda teile võimalust see ära muuta, kui sisse logite.</translation>
@@ -9660,7 +9658,6 @@ See võib hõlmata teavet installitud tarkvara, failide, teie brauseri, seadme o
 <translation id="3357027883684822673">Jatter'i rakenduste vanad versioonid ei avane Windowsi seadmetes enam pärast 2022. aasta detsembrit. Uuele versioonile värskendamiseks võtke ühendust administraatoriga või eemaldage see rakendus.</translation>
 <translation id="3369448265379599209">Avastage täiustatud kaitse Jatter'i kõrgeima taseme turvalisuse saavutamiseks allalaadimiste puhul</translation>
 <translation id="3378444662135202059">Jatter vajab teie parooli muutmiseks abi</translation>
-<translation id="3447544291381081918">Kohandage oma brauserit veelgi <ph name="BEGIN_LINK1" />Jatter'i veebipoest<ph name="END_LINK1" /> saadud laiendustega.</translation>
 <translation id="3457911311644238510">Kasutage Google'i AI parimaid funktsioone. Võite Gemini lihtsaks juurdepääsuks tööriistaribale kinnitada või selle igal ajal Jatter'i menüüst avada.</translation>
 <translation id="3483171970783747369">Jatter'i juhib automatiseeritud testtarkvara.</translation>
 <translation id="3511642839464563239">Jatter'i nõuanne</translation>
@@ -9672,12 +9669,10 @@ See võib hõlmata teavet installitud tarkvara, failide, teie brauseri, seadme o
         Saate seadeid kohandada kaardimenüüs või näha rohkem valikuid jaotises Jatter'i kohandamine.</translation>
 <translation id="3729745199295657360"><ph name="TASK_TITLE" />: teie Gemini rakenduse ülesannet täidetakse Jatter'is. Värskendusi vaadake Jatter'ist.</translation>
 <translation id="3741702540113762399">Hele</translation>
-<translation id="3755652399692327650">Ava Jatter'i veebipood</translation>
 <translation id="3868565427637623307">Kui olete Jatter'i sisse logitud sama kontoga, saate kiiresti linke saata ükskõik milliste seadmete vahel.</translation>
 <translation id="3891596690443291021">Outlook Calendar</translation>
 <translation id="3922046371061074738">Jatter'i rakenduste vanad versioonid ei avane Windowsi seadmetes enam pärast 2022. aasta detsembrit. Võite kontrollida, kas saadaval on uus versioon.</translation>
 <translation id="4021618178550838247">Lisateave selle kohta, kuidas AI teie kogemust ja Jatter'i pakutavaid juhtelemente kujundab</translation>
-<translation id="4040998952382332972">Külastage Jatter'i veebipoodi</translation>
 <translation id="4095208326187409826">Oskuste funktsioon on praegu keelatud. Alustamiseks värskendage oma Jatter'i seadeid.</translation>
 <translation id="4178660878880284473">Jatter'i failide utiliidid</translation>
 <translation id="4217592678652523517">Jatter'i teenusetingimused muutuvad 31. märtsil</translation>
@@ -9709,7 +9704,6 @@ See võib hõlmata teavet installitud tarkvara, failide, teie brauseri, seadme o
 <translation id="5112700719595521300">Kinnitage oma isik</translation>
 <translation id="5139252708149565179">Jatter muudab PDF-id paremaks</translation>
 <translation id="5148006457714230585">Jatter'i mälu sai otsa või veebilehe protsess lõpetati muul põhjusel. Jätkamiseks laadige uuesti või minge muule lehele.</translation>
-<translation id="5152081214682197718">Vanemad värvid leiate Jatter’i veebipoest</translation>
 <translation id="5253509677031817962">Jatter'il ei õnnestunud seda installipaketti kinnitada</translation>
 <translation id="5402993443979084046">Ülekandmiseks koodi abil lülitage sisse Jatter'i brauseri sünkroonimisseaded</translation>
 <translation id="5498346142132575243">Rakendus <ph name="APP_NAME" /> jagab Jatter'i vahelehte ja heli.</translation>

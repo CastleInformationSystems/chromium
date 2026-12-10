@@ -9624,7 +9624,6 @@ Informasi ini dapat mencakup informasi tentang software yang diinstal, file, bro
 <translation id="1356155640398483424">Akun ini bukan Akun Google. Item yang Anda simpan ke Jatter tidak akan tersedia di perangkat lain.</translation>
 <translation id="1373920417972778491">Untuk menggunakan Pengelola Sandi dengan Rantai Kunci macOS, luncurkan kembali Jatter dan izinkan akses Rantai Kunci. Tab Anda akan dibuka lagi setelah peluncuran kembali.</translation>
 <translation id="1398819543065060183">Gunakan pintasan ini di luar Jatter</translation>
-<translation id="1408424856066664354">Bukan dari Jatter Webstore.</translation>
 <translation id="1434576597265838244">Data yang dipilih telah dihapus dari Jatter dan perangkat yang disinkronkan. Akun Google Anda mungkin memiliki bentuk histori penjelajahan lain seperti penelusuran dan aktivitas dari layanan Google lainnya di <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" />.</translation>
 <translation id="1761418886209624091">Reset setelan?</translation>
 <translation id="1771175125230136310">Jika Jatter menemukan salah satu sandi Anda dalam pelanggaran data publik, Jatter dapat menawarkan untuk mengubah sandi Anda jika Anda sedang login</translation>
@@ -9657,7 +9656,6 @@ Informasi ini dapat mencakup informasi tentang software yang diinstal, file, bro
     Anda menyetujui bahwa Google dapat menggunakan masukan yang Anda berikan untuk meningkatkan
     layanan atau produk Google apa pun.</translation>
 <translation id="2746994204179541298">Alat penelusuran</translation>
-<translation id="2751325613740026489">Ekstensi ini melanggar kebijakan Jatter Webstore.</translation>
 <translation id="2829829804732446810">Disimpan dari Jatter</translation>
 <translation id="2847084288701455806">Klik "Sesuaikan Jatter"</translation>
 <translation id="2883965078654310685">Jika Jatter menemukan salah satu sandi Anda dalam pelanggaran data publik, Pengelola Sandi Google dapat menawarkan untuk mengubahnya jika Anda sedang login.</translation>
@@ -9676,7 +9674,6 @@ Informasi ini dapat mencakup informasi tentang software yang diinstal, file, bro
 <translation id="3357027883684822673">Aplikasi Jatter versi lama tidak dapat dibuka di perangkat Windows setelah Desember 2022. Hubungi administrator untuk mengupdate ke versi baru atau hapus aplikasi ini.</translation>
 <translation id="3369448265379599209">Temukan perlindungan yang ditingkatkan untuk mendapatkan tingkat keamanan tertinggi Jatter untuk hasil download</translation>
 <translation id="3378444662135202059">Jatter perlu bantuan untuk mengubah sandi Anda</translation>
-<translation id="3447544291381081918">Sesuaikan browser Anda lebih lanjut dengan ekstensi dari <ph name="BEGIN_LINK1" />Jatter Web Store<ph name="END_LINK1" /></translation>
 <translation id="3457911311644238510">Optimalkan penggunaan AI Google. Sematkan Gemini ke toolbar untuk memudahkan akses, atau buka Gemini kapan saja dari menu Jatter.</translation>
 <translation id="3483171970783747369">Jatter sedang dikontrol oleh software uji otomatis</translation>
 <translation id="3511642839464563239">Tips Jatter</translation>
@@ -9688,17 +9685,12 @@ Informasi ini dapat mencakup informasi tentang software yang diinstal, file, bro
         Anda dapat mengelola setelan dari menu kartu atau melihat opsi lainnya di Sesuaikan Jatter.</translation>
 <translation id="3729745199295657360"><ph name="TASK_TITLE" />: Sedang mengerjakan tugas Aplikasi Gemini Anda di Jatter. Periksa Jatter untuk melihat update lainnya</translation>
 <translation id="3741702540113762399">Terang</translation>
-<translation id="3755652399692327650">Buka Jatter Webstore</translation>
-<translation id="3760153688434998813">Hapus atau ganti dengan ekstensi serupa dari <ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" /></translation>
-<translation id="38046578254905003">Temukan ekstensi dan tema di <ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" /></translation>
 <translation id="3868565427637623307">Saat Anda login ke Jatter dengan akun yang sama, Anda dapat dengan cepat mengirim link antar-perangkat</translation>
 <translation id="3891596690443291021">Kalender Outlook</translation>
 <translation id="3922046371061074738">Aplikasi Jatter versi lama tidak dapat dibuka di perangkat Windows setelah Desember 2022. Anda dapat memeriksa apakah versi baru telah tersedia.</translation>
 <translation id="4021618178550838247">Pelajari lebih lanjut cara AI membentuk pengalaman Anda serta kontrol yang disediakan oleh Jatter</translation>
-<translation id="4040998952382332972">Buka Jatter Web Store</translation>
 <translation id="4095208326187409826">Fitur Keahlian saat ini dinonaktifkan. Perbarui Setelan Jatter Anda untuk memulai.</translation>
 <translation id="4178660878880284473">Utilitas File Jatter</translation>
-<translation id="4206852577678288113">Aktifkan mode developer untuk menggunakan ekstensi ini, tetapi hanya jika Anda memercayai ekstensi tersebut. Ekstensi ini mungkin berisi fitur eksperimental dan belum ditinjau oleh Web Store.</translation>
 <translation id="4217592678652523517">Persyaratan Layanan Jatter akan berubah pada 31 Maret</translation>
 <translation id="4240070449741833164">Sedang mengerjakan tugas Aplikasi Gemini Anda di Jatter. Periksa Jatter untuk melihat update lainnya</translation>
 <translation id="4300915758549632296">Anda kini dapat memberikan tampilan baru ke browser kapan saja dari menu Sesuaikan Jatter</translation>
@@ -9724,19 +9716,16 @@ Informasi ini dapat mencakup informasi tentang software yang diinstal, file, bro
 <translation id="4909848106210035004">Jatter telah diupdate</translation>
 <translation id="4923847194953252459">Situs yang Anda buka dapat menyimpan info dalam jumlah kecil dengan Jatter, terutama untuk memvalidasi bahwa Anda bukan bot</translation>
 <translation id="4934314312404832925">Organisasi Anda telah memperbarui kebijakan dan mengharuskan Anda meluncurkan kembali Chrome untuk terus menggunakan Gemini Enterprise di Chrome</translation>
-<translation id="4949006391524401372">Ekstensi ini telah dinonaktifkan oleh kebijakan perusahaan karena tidak lagi tersedia di Web Store.</translation>
 <translation id="5075565708843739608">Informasi Sistem Jatter</translation>
 <translation id="5112700719595521300">Verifikasi diri Anda</translation>
 <translation id="5139252708149565179">Jatter menjadikan PDF lebih baik</translation>
 <translation id="5148006457714230585">Jatter kehabisan memori atau proses untuk halaman web dihentikan karena beberapa alasan lain. Untuk melanjutkan, muat ulang atau buka halaman lain.</translation>
-<translation id="5152081214682197718">Anda dapat menemukan warna lama di Jatter Web Store</translation>
 <translation id="5253509677031817962">Jatter gagal memverifikasi paket penginstalan ini</translation>
 <translation id="5402993443979084046">Untuk melakukan transmisidengan kode, aktifkan setelan sinkronisasi browser Jatter</translation>
 <translation id="5498346142132575243"><ph name="APP_NAME" /> membagikan audio dan tab Jatter.</translation>
 <translation id="5534200309905253568">Anda memiliki keamanan terkuat Jatter terhadap situs berbahaya</translation>
 <translation id="5571741386793677480">Untuk mengizinkan <ph name="CHILD_NAME" /> menginstal ekstensi mendatang tanpa persetujuan Anda, buka aplikasi Family Link di perangkat Anda dan perbarui setelan Jatter <ph name="CHILD_NAME" />.</translation>
 <translation id="5669056302972686810">Beberapa ekstensi dapat menambahkan mesin telusur ke Jatter</translation>
-<translation id="5716623990809228300">Temukan lebih banyak ekstensi dan tema di <ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" /></translation>
 <translation id="5732379618718759977">Jatter yang lebih canggih, dengan teknologi AI</translation>
 <translation id="5893254690672561553">Program lain di komputer Anda menambahkan aplikasi yang dapat mengubah cara kerja Jatter.</translation>
 <translation id="5945407181829564936">Anda melihat halaman yang telah dikunjungi dan penelusuran yang disarankan untuk membantu Anda kembali ke aktivitas terbaru Anda dengan mudah.
@@ -9772,18 +9761,15 @@ Informasi ini dapat mencakup informasi tentang software yang diinstal, file, bro
 <translation id="7202360212901080946">Jatter dikembangkan berkat proyek open source Chromium dan software <ph name="BEGIN_HIGHLIGHT" />open source<ph name="END_HIGHLIGHT" /> lainnya.</translation>
 <translation id="7254806808222796864"><ph name="FILENAME" /> mungkin berbahaya. Tambahkan sandi jika Anda ingin Jatter memverifikasinya atau Anda dapat mendownloadnya langsung.</translation>
 <translation id="7266534560956188919">Mengirim bagian URL yang di-obfuscate ke Google melalui server privasi yang menyembunyikan alamat IP Anda. Jika situs berusaha mencuri sandi Anda, atau jika Anda mendownload file berbahaya, Jatter mungkin juga mengirimkan URL, termasuk bit konten halaman, ke Google.</translation>
-<translation id="7301533237762923855">Nonaktif • Ekstensi ini melanggar kebijakan Web Store</translation>
 <translation id="7310422217257945801">Aplikasi Jatter versi lama tidak dapat dibuka setelah Desember 2022. Anda dapat memeriksa apakah versi baru telah tersedia.</translation>
 <translation id="7322380466054643822">Buka Jatter</translation>
 <translation id="7470583050503067969">Pelajari lebih lanjut cara memastikan Jatter agar selalu diupdate</translation>
 <translation id="7528018549059689388">Jika gambar tidak memiliki deskripsi yang berguna, Jatter akan mencoba memberikan deskripsi untuk Anda. Untuk membuat deskripsi, gambar akan dikirim ke Google.</translation>
-<translation id="7759126329265642843">Aktifkan mode developer untuk menggunakan ekstensi ini, yang tidak dapat ditinjau oleh Web Store.</translation>
 <translation id="7772022194752379308">Data Jatter berhasil dihapus</translation>
 <translation id="7807391472119003224">Anda memiliki keamanan terkuat Jatter</translation>
 <translation id="7870508151999878913">Panel Jatter</translation>
 <translation id="7928527766548593184">Gemini hanya dapat menggunakan penjelajahan otomatis di perangkat ini jika perangkat aktif dan Jatter berjalan.</translation>
 <translation id="7969585368843629592">Luncurkan Ulang Jatter</translation>
-<translation id="7970407206985139925">{NUM_EXTENSIONS,plural, =1{Hapus atau ganti dengan ekstensi serupa dari <ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" />.}other{Hapus atau ganti dengan ekstensi serupa dari <ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" />}}</translation>
 <translation id="7978464354593862733">Jatter sedang memverifikasi paket penginstalan</translation>
 <translation id="8067641145951735763">Enkripsikan data yang disinkronkan dengan <ph name="BEGIN_LINK" />frasa sandi sinkronisasi<ph name="END_LINK" /> Anda sendiri. Metode pembayaran dan alamat dari Google Pay tidak akan dienkripsi. Histori penjelajahan dari Jatter tidak akan disinkronkan.</translation>
 <translation id="8219950517453934779">Aplikasi Jatter versi lama tidak dapat dibuka di perangkat Linux setelah Desember 2022. Anda dapat memeriksa apakah versi baru telah tersedia.</translation>
@@ -9814,7 +9800,6 @@ Informasi ini dapat mencakup informasi tentang software yang diinstal, file, bro
 <translation id="9027784171971134150">Untuk berbagi tab dan berkolaborasi dengan orang lain, login ke Jatter dan sinkronkan histori serta tab Anda. Anda juga akan mendapatkan sandi dan info Anda yang lain di semua perangkat Anda.</translation>
 <translation id="9064208989549796474">Aplikasi eksternal ingin mengontrol sepenuhnya sesi Jatter ini untuk melakukan debug. Hal ini mencakup akses ke data tersimpan, cookie dan data situs, serta kemampuan untuk membuka URL apa pun.</translation>
 <translation id="9133711416320230922">Aplikasi Jatter versi lama tidak dapat dibuka di perangkat Mac setelah Desember 2022. Hubungi administrator untuk mengupdate ke versi baru atau hapus aplikasi ini.</translation>
-<translation id="9133877508558459162">Aktif • Ekstensi ini melanggar kebijakan Web Store</translation>
 <translation id="945453240230631788">Tema diperbarui menjadi Jatter Default</translation>
 <translation id="968313571859608998">Untuk menelusuri situs tertentu atau bagian dari Jatter, ketik pintasannya di kolom URL, lalu tekan pintasan keyboard yang diinginkan.</translation>
 <translation id="992880321364257636">Beralih memerlukan peluncuran kembali Jatter.</translation>

@@ -9609,7 +9609,6 @@ Kjo mund të përfshijë informacione për softuerët e instaluar, skedarët, sh
 <translation id="1356155640398483424">Kjo nuk është një "Llogari e Google". Artikujt që ruan te Jatter nuk do të ofrohen në pajisjet e tjera.</translation>
 <translation id="1373920417972778491">Për të përdorur "Menaxherin e fjalëkalimeve" me macOS Keychain, rihap Jatter dhe lejo qasjen për Keychain. Skedat e tua do të hapen përsëri pas rihapjes.</translation>
 <translation id="1398819543065060183">Përdore këtë shkurtore jashtë Jatter</translation>
-<translation id="1408424856066664354">Nuk është nga "Dyqani i uebit i Jatter"</translation>
 <translation id="1434576597265838244">Të dhënat e zgjedhura janë hequr nga Jatter dhe nga pajisjet e sinkronizuara. Llogaria jote e Google mund të ketë forma të tjera të historikut të shfletimit, si kërkimet dhe aktivitetet nga shërbimet e tjera të Google, në <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" />.</translation>
 <translation id="1761418886209624091">Të rivendosen cilësimet?</translation>
 <translation id="1771175125230136310">Nëse Jatter gjen një nga fjalëkalimet e tua në një nxjerrje të paautorizuar të të dhënave publike, ai mund të ofrojë ta ndryshojë fjalëkalimin tënd për ty nëse identifikohesh.</translation>
@@ -9633,7 +9632,6 @@ Kjo mund të përfshijë informacione për softuerët e instaluar, skedarët, sh
 <translation id="263128635831875590">Shtesat janë veçori shtesë për Jatter që mund të të ndihmojnë të qëndrosh i organizuar, të thjeshtosh detyrat dhe të personalizosh shfletimin</translation>
 <translation id="2667657135677442068">Versioni yt i Jatter, versioni i sistemit operativ, cilësimet e Cast, statistikat e rendimentit të pasqyrimit dhe regjistrat e diagnostikimit të kanalit të komunikimit do të dërgohen bashkë me çdo informacion që zgjedh të përfshish më sipër. Ky koment përdoret për diagnostikimin e problemeve dhe për të ndihmuar në përmirësimin e veçorisë. Çdo informacion personal që dorëzon, me pajtimin tënd apo jo, do të mbrohet në përputhje me politikat tona të privatësisë. Duke e dorëzuar këtë koment, ti pranon që Google të mund ta përdorë komentin e dhënë për të përmirësuar çdo produkt ose shërbim të Google.</translation>
 <translation id="2746994204179541298">Kërko veglat</translation>
-<translation id="2751325613740026489">Kjo shtesë shkel politikën e Dyqanit të uebit të Jatter.</translation>
 <translation id="2829829804732446810">Ruajtur nga Jatter</translation>
 <translation id="2847084288701455806">Kliko te "Personalizo Jatter"</translation>
 <translation id="2883965078654310685">Nëse Jatter gjen një nga fjalëkalimet e tua në një nxjerrje të paautorizuar të të dhënave publike, "Menaxheri i fjalëkalimeve i Google" mund të ofrojë ta ndryshojë atë për ty kur të jesh i identifikuar.</translation>
@@ -9652,7 +9650,6 @@ Kjo mund të përfshijë informacione për softuerët e instaluar, skedarët, sh
 <translation id="3357027883684822673">Versionet e vjetra të aplikacioneve të Jatter nuk do të hapen në pajisjet me Windows pas dhjetorit 2022. Kontakto me administratorin për ta përditësuar me një version të ri ose hiqe këtë aplikacion.</translation>
 <translation id="3369448265379599209">Zbulo mbrojtjen e përmirësuar për të marrë nivelin më të lartë të sigurisë të Jatter për shkarkimet</translation>
 <translation id="3378444662135202059">Jatter ka nevojë për ndihmë për të ndryshuar fjalëkalimin tënd</translation>
-<translation id="3447544291381081918">Personalizoje edhe më shumë shfletuesin tënd me shtesat nga <ph name="BEGIN_LINK1" />Dyqani i uebit i Jatter<ph name="END_LINK1" /></translation>
 <translation id="3457911311644238510">Merr më të mirën nga IA-ja e Google. Gozhdo Gemini në shiritin e veglave për qasje të lehtë ose hape atë në çdo kohë nga menyja e Jatter.</translation>
 <translation id="3483171970783747369">Jatter po kontrollohet nga një softuer testues i automatizuar</translation>
 <translation id="3511642839464563239">Këshillë për Jatter</translation>
@@ -9664,12 +9661,10 @@ Kjo mund të përfshijë informacione për softuerët e instaluar, skedarët, sh
         Mund t'i menaxhosh cilësimet nga menyja e kartave ose të shikosh opsione të tjera te "Personalizimi i Jatter".</translation>
 <translation id="3729745199295657360"><ph name="TASK_TITLE" />: Po punon për detyrën tënde të aplikacionit Gemini në Jatter. Kontrollo Jatter për më shumë përditësime</translation>
 <translation id="3741702540113762399">I ndriçuar</translation>
-<translation id="3755652399692327650">Hap "Dyqanin e uebit të Jatter"</translation>
 <translation id="3868565427637623307">Kur je i identifikuar në Jatter me të njëjtën llogari, mund të dërgosh me shpejtësi lidhje mes çdo pajisjeje</translation>
 <translation id="3891596690443291021">Kalendari i Outlook</translation>
 <translation id="3922046371061074738">Versionet e vjetra të aplikacioneve të Jatter nuk do të hapen në pajisjet me Windows pas dhjetorit 2022. Mund të kontrollosh nëse ofrohet një version i ri.</translation>
 <translation id="4021618178550838247">Mëso më shumë se si IA-ja i jep formë përvojës sate, si dhe për kontrollet e mundësuara nga Jatter</translation>
-<translation id="4040998952382332972">Vizito "Dyqanin e uebit të Jatter"</translation>
 <translation id="4095208326187409826">Veçoria "Aftësitë" është çaktivizuar aktualisht. Përditëso "Cilësimet" e Jatter për të filluar.</translation>
 <translation id="4178660878880284473">Programet ndihmëse të skedarëve të Jatter</translation>
 <translation id="4217592678652523517">Kushtet e shërbimit të Jatter ndryshojnë më 31 mars</translation>
@@ -9701,7 +9696,6 @@ Kjo mund të përfshijë informacione për softuerët e instaluar, skedarët, sh
 <translation id="5112700719595521300">Verifiko që je ti</translation>
 <translation id="5139252708149565179">Jatter i përmirëson skedarët PDF</translation>
 <translation id="5148006457714230585">Jatter nuk ka më memorie ose procesi për faqen e uebit u ndërpre për disa arsye. Për të vazhduar, ngarkoje përsëri ose shko te një faqe tjetër.</translation>
-<translation id="5152081214682197718">Mund t'i gjesh ngjyrat më të vjetra te "Dyqani i uebit i Jatter"</translation>
 <translation id="5253509677031817962">Jatter nuk arriti ta verifikonte këtë paketë instalimi</translation>
 <translation id="5402993443979084046">Për të transmetuar me një kod, aktivizo cilësimet e sinkronizimit të shfletuesit Jatter</translation>
 <translation id="5498346142132575243"><ph name="APP_NAME" /> po ndan një skedë të Jatter dhe audion.</translation>

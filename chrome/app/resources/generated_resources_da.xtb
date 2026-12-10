@@ -9628,7 +9628,6 @@ Dette kan omfatte oplysninger om installeret software, filer, din browser, enhed
 <translation id="1356155640398483424">Dette er ikke en Google-konto. De elementer, du gemmer i Jatter, er ikke tilgængelige på andre enheder.</translation>
 <translation id="1373920417972778491">Hvis du vil bruge Adgangs­kode­admin­istrator sammen med macOS-nøgleringen, skal du genstarte Jatter og give adgang til nøgleringen. Dine faner åbnes igen, når du har genstartet.</translation>
 <translation id="1398819543065060183">Brug denne genvej uden for Jatter</translation>
-<translation id="1408424856066664354">Den er ikke fra Jatter Webshop.</translation>
 <translation id="1434576597265838244">De valgte data er blevet fjernet fra Jatter og synkroniserede enheder. Din Google-konto kan indeholde andre former for browserhistorik, f.eks. søgninger og aktivitet i andre Google-tjenester, på <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" /></translation>
 <translation id="1761418886209624091">Vil du nulstille indstillingerne?</translation>
 <translation id="1771175125230136310">Hvis Jatter registrerer, at én af dine adgangskoder er blevet offentligt tilgængelig i forbindelse med et brud på datasikkerheden, kan den tilbyde at ændre din adgangskode for dig, hvis du er logget ind</translation>
@@ -9659,7 +9658,6 @@ Dette kan omfatte oplysninger om installeret software, filer, din browser, enhed
     accepterer du, at Google kan bruge den feedback, som du indsender, til at
     forbedre Google-produkter og -tjenester.</translation>
 <translation id="2746994204179541298">Søgeværktøjer</translation>
-<translation id="2751325613740026489">Denne udvidelse krænker politikken for Jatter Webshop.</translation>
 <translation id="2829829804732446810">Gemt fra Jatter</translation>
 <translation id="2847084288701455806">Klik på "Tilpas Jatter"</translation>
 <translation id="2883965078654310685">Hvis Jatter registrerer, at en af dine adgangskoder er blevet lækket i forbindelse med et offentligt brud på datasikkerheden, kan Google Adgangskodeadministrator tilbyde at ændre den for dig, når du er logget ind.</translation>
@@ -9677,7 +9675,6 @@ Dette kan omfatte oplysninger om installeret software, filer, din browser, enhed
 <translation id="3316937828778470596">(Jatter-fejlsider)</translation>
 <translation id="3357027883684822673">Gamle versioner af Jatter-apps kan ikke åbnes på Windows-enheder efter december 2022. Kontakt din administrator, hvis du vil opdatere til en ny version af denne app eller fjerne den.</translation>
 <translation id="3378444662135202059">Jatter har brug for hjælp til at ændre din adgangskode</translation>
-<translation id="3447544291381081918">Tilpas din browser endnu mere med udvidelser fra <ph name="BEGIN_LINK1" />Jatter Webshop<ph name="END_LINK1" /></translation>
 <translation id="3457911311644238510">Få det bedste fra Google AI. Fastgør Gemini på din værktøjslinje for at få nem adgang, eller åbn den når som helst via Jatter-menuen.</translation>
 <translation id="3483171970783747369">Jatter styres af automatiseret testsoftware.</translation>
 <translation id="3511642839464563239">Tip til Jatter</translation>
@@ -9689,12 +9686,10 @@ Dette kan omfatte oplysninger om installeret software, filer, din browser, enhed
         Du kan administrere indstillingerne i kortmenuen eller se flere valgmuligheder under Tilpas Jatter.</translation>
 <translation id="3729745199295657360"><ph name="TASK_TITLE" />: Arbejder på din Gemini-appopgave i Jatter. Tjek Jatter for at se flere opdateringer</translation>
 <translation id="3741702540113762399">Lys</translation>
-<translation id="3755652399692327650">Åbn Jatter Webshop</translation>
 <translation id="3868565427637623307">Når du er logget ind i Jatter med den samme konto, kan du hurtigt sende links mellem alle enheder</translation>
 <translation id="3891596690443291021">Outlook-kalender</translation>
 <translation id="3922046371061074738">Gamle versioner af Jatter-apps kan ikke åbnes på Windows-enheder efter december 2022. Du kan tjekke, om en ny version er tilgængelig.</translation>
 <translation id="4021618178550838247">Få flere oplysninger om, hvordan AI former din brugeroplevelse, og om de indstillinger, der leveres af Jatter</translation>
-<translation id="4040998952382332972">Gå til Jatter Webshop</translation>
 <translation id="4095208326187409826">Færdigheder er i øjeblikket deaktiveret. Opdater dine Jatter-indstillinger for at komme i gang.</translation>
 <translation id="4178660878880284473">Filværktøjer til Jatter</translation>
 <translation id="4217592678652523517">Servicevilkårene for Jatter ændres den 31. marts</translation>
@@ -9726,7 +9721,6 @@ Dette kan omfatte oplysninger om installeret software, filer, din browser, enhed
 <translation id="5112700719595521300">Verificer din identitet</translation>
 <translation id="5139252708149565179">Jatter gør PDF-filer bedre</translation>
 <translation id="5148006457714230585">Jatter løb tør for hukommelse, eller processen for websiden blev afbrudt af en anden grund. Genindlæs eller gå til en anden side for at fortsætte.</translation>
-<translation id="5152081214682197718">Du kan finde ældre farver i Jatter Webshop</translation>
 <translation id="5253509677031817962">Jatter kunne ikke verificere denne installationspakke</translation>
 <translation id="5402993443979084046">Aktivér indstillingerne for synkronisering af Jatter-browseren for at caste med en kode</translation>
 <translation id="5498346142132575243"><ph name="APP_NAME" /> deler en Jatter-fane og lyd.</translation>

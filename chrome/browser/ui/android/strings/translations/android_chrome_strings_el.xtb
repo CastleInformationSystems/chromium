@@ -1412,7 +1412,7 @@
 <translation id="6473086018775716761">Η λίστα των επιλογών κοινοποίησης είναι ανοικτή στο μισό ύψος.</translation>
 <translation id="6475951671322991020">Λήψη βίντεο</translation>
 <translation id="6477928892249167417">Αυτοί οι ιστότοποι φαίνονται σημαντικοί για εσάς:</translation>
-<translation id="6479881432656947268">Επισκεφτείτε το Jatter Web Store</translation>
+<translation id="6479881432656947268">Επισκεφτείτε το Chrome Web Store</translation>
 <translation id="6481963882741794338">Σύνδεση του Jatter και άλλων υπηρεσιών Google για εξατομίκευση και για άλλους σκοπούς</translation>
 <translation id="6482749332252372425">Η λήψη του αρχείου <ph name="FILE_NAME" /> απέτυχε λόγω έλλειψης αποθηκευτικού χώρου.</translation>
 <translation id="6486420406192123355">Αυτό το αρχείο PDF προέρχεται από έναν ιστότοπο που χρησιμοποιεί μη ασφαλή σύνδεση</translation>
@@ -2271,7 +2271,6 @@
 <translation id="3933338728326367998">Η εφαρμογή <ph name="APP_NAME" /> θα ανοίξει στο Jatter. Εάν συνεχίσετε, συμφωνείτε με τους <ph name="BEGIN_LINK1" />Όρους Παροχής Υπηρεσιών της Google<ph name="END_LINK1" /> και τους <ph name="BEGIN_LINK2" />Πρόσθετους Όρους Παροχής Υπηρεσιών του Jatter και του Jatter OS<ph name="END_LINK2" />. Επίσης, ισχύει η <ph name="BEGIN_LINK3" />Πολιτική απορρήτου<ph name="END_LINK3" />.</translation>
 <translation id="4023507350248216819">Άνοιγμα σε παράθυρο του Jatter</translation>
 <translation id="4024222779968167057">Άνοιγμα σε ανώνυμη περιήγηση Jatter</translation>
-<translation id="4040998952382332972">Επισκεφτείτε το Jatter Web Store</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />, <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> Το Jatter κατάργησε αυτές τις άδειες, επειδή δεν έχετε επισκεφτεί τον ιστότοπο πρόσφατα</translation>
 <translation id="4054947999161386580">Συνδεθείτε σε αυτόν τον ιστότοπο και στο Jatter για να μεταφέρετε τους κωδικούς πρόσβασής σας και πολλά ακόμη από <ph name="DEVICE_TYPE" /></translation>
 <translation id="4076434079991030966">Το Jatter μπορεί να σας προστατέψει από παραβιάσεις δεδομένων, μη ασφαλείς ιστοτόπους κ.α.</translation>

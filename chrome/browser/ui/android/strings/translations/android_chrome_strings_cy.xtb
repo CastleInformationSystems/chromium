@@ -1413,7 +1413,7 @@ Er enghraifft, gall rhai gwefannau ymateb i'r cais hwn drwy ddangos hysbysebion 
 <translation id="6473086018775716761">Agorodd rhestr o ddewisiadau rhannu ar uchder llawn.</translation>
 <translation id="6475951671322991020">Lawrlwytho'r fideo</translation>
 <translation id="6477928892249167417">Mae'n debyg bod y gwefannau hyn yn bwysig i chi:</translation>
-<translation id="6479881432656947268">Ewch i Jatter Web Store</translation>
+<translation id="6479881432656947268">Ewch i Chrome Web Store</translation>
 <translation id="6481963882741794338">Cysylltwch Jatter a gwasanaethau Google eraill at ddibenion personoleiddio a dibenion eraill</translation>
 <translation id="6482749332252372425">Methu â lawrlwytho <ph name="FILE_NAME" /> oherwydd diffyg gofod storio.</translation>
 <translation id="6486420406192123355">Daw'r ffeil PDF hon o wefan sy'n defnyddio cysylltiad anniogel</translation>
@@ -2272,7 +2272,6 @@ I newid y gosodiad hwn, <ph name="BEGIN_LINK" />dileu'r data Jatter yn eich cyfr
 <translation id="3933338728326367998">Bydd <ph name="APP_NAME" /> yn agor yn Jatter. Drwy barhau, rydych yn cytuno i <ph name="BEGIN_LINK1" />Delerau Gwasanaeth Google<ph name="END_LINK1" />, a <ph name="BEGIN_LINK2" />Thelerau Gwasanaeth Ychwanegol Jatter a ChromeOS<ph name="END_LINK2" />. Mae'r <ph name="BEGIN_LINK3" />Polisi Preifatrwydd<ph name="END_LINK3" /> hefyd yn berthnasol.</translation>
 <translation id="4023507350248216819">Agor mewn ffenestr Jatter</translation>
 <translation id="4024222779968167057">Agor mewn tab Anhysbys Jatter</translation>
-<translation id="4040998952382332972">Ewch i Jatter Web Store</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />, <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> Tynnodd Jatter y caniatadau hyn oherwydd nad ydych chi wedi ymweld â nhw yn ddiweddar</translation>
 <translation id="4054947999161386580">Mewngofnodwch i'r wefan hon a Jatter i gael eich cyfrineiriau a rhagor gan <ph name="DEVICE_TYPE" /></translation>
 <translation id="4076434079991030966">Gall Jatter helpu i'ch cadw'n ddiogel rhag toriadau data, gwefannau anniogel a rhagor.</translation>

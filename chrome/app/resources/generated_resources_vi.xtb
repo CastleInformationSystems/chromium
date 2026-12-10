@@ -9625,7 +9625,6 @@ Thông tin này có thể bao gồm thông tin về phần mềm đã cài đặ
 <translation id="1356155640398483424">Đây không phải là Tài khoản Google. Các mục bạn lưu vào Jatter sẽ không có trên các thiết bị khác.</translation>
 <translation id="1373920417972778491">Để sử dụng Trình quản lý mật khẩu cùng với macOS Keychain, hãy chạy lại Jatter và cho phép truy cập Keychain. Các thẻ sẽ mở lại sau khi bạn chạy lại Chrome.</translation>
 <translation id="1398819543065060183">Sử dụng phím tắt này bên ngoài Jatter</translation>
-<translation id="1408424856066664354">Không phải từ Cửa hàng Jatter trực tuyến.</translation>
 <translation id="1434576597265838244">Dữ liệu được chọn đã bị xóa khỏi Jatter và các thiết bị được đồng bộ hóa. Tài khoản Google của bạn có thể có các dạng nhật ký duyệt web khác, chẳng hạn như tìm kiếm và hoạt động từ các dịch vụ khác của Google tại <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" />.</translation>
 <translation id="1761418886209624091">Đặt lại chế độ cài đặt</translation>
 <translation id="1771175125230136310">Nếu phát hiện một trong những mật khẩu của bạn bị lộ trong sự cố rò rỉ dữ liệu công khai, Jatter có thể đề xuất thay đổi mật khẩu nếu bạn đăng nhập</translation>
@@ -9658,7 +9657,6 @@ Thông tin này có thể bao gồm thông tin về phần mềm đã cài đặ
     bạn đồng ý rằng Google có thể sử dụng ý kiến đó để cải tiến
     bất kỳ sản phẩm hay dịch vụ nào của Google.</translation>
 <translation id="2746994204179541298">Các công cụ tìm kiếm</translation>
-<translation id="2751325613740026489">Tiện ích này vi phạm chính sách của Cửa hàng Jatter trực tuyến.</translation>
 <translation id="2829829804732446810">Được lưu từ Jatter</translation>
 <translation id="2847084288701455806">Nhấp vào "Tuỳ chỉnh Jatter"</translation>
 <translation id="2883965078654310685">Nếu Jatter phát hiện một trong những mật khẩu của bạn bị lộ trong sự cố rò rỉ dữ liệu công khai, Trình quản lý mật khẩu của Google có thể đề xuất đổi mật khẩu đó khi bạn đăng nhập.</translation>
@@ -9677,7 +9675,6 @@ Thông tin này có thể bao gồm thông tin về phần mềm đã cài đặ
 <translation id="3357027883684822673">Sau tháng 12 năm 2022, các phiên bản cũ của Ứng dụng Jatter sẽ không mở trên các thiết bị Windows. Hãy liên hệ với quản trị viên để cập nhật lên phiên bản mới hoặc xoá ứng dụng này.</translation>
 <translation id="3369448265379599209">Khám phá chế độ bảo vệ nâng cao để có được cấp độ bảo mật cao nhất của Jatter đối với nội dung tải xuống</translation>
 <translation id="3378444662135202059">Jatter cần trợ giúp để đổi mật khẩu của bạn</translation>
-<translation id="3447544291381081918">Tuỳ chỉnh trình duyệt cho phù hợp với bạn hơn nữa bằng các tiện ích trên <ph name="BEGIN_LINK1" />Cửa hàng Jatter trực tuyến<ph name="END_LINK1" /></translation>
 <translation id="3457911311644238510">Khai thác tối đa AI của Google. Ghim Gemini vào thanh công cụ để dễ dàng truy cập hoặc mở Gemini bất cứ lúc nào từ trình đơn Jatter.</translation>
 <translation id="3483171970783747369">Jatter đang được phần mềm kiểm tra tự động kiểm soát</translation>
 <translation id="3511642839464563239">Mẹo dùng Jatter</translation>
@@ -9689,12 +9686,10 @@ Thông tin này có thể bao gồm thông tin về phần mềm đã cài đặ
         Bạn có thể quản lý chế độ cài đặt qua trình đơn thẻ hoặc xem tuỳ chọn khác trong phần Tuỳ chỉnh Jatter.</translation>
 <translation id="3729745199295657360"><ph name="TASK_TITLE" />: Tác vụ bạn tạo trên Ứng dụng Gemini đang được thực hiện trong Jatter. Hãy kiểm tra Jatter để biết các thông tin cập nhật khác</translation>
 <translation id="3741702540113762399">Sáng</translation>
-<translation id="3755652399692327650">Mở cửa hàng Jatter trực tuyến</translation>
 <translation id="3868565427637623307">Khi đăng nhập vào Jatter bằng cùng một tài khoản, bạn có thể nhanh chóng gửi đường liên kết giữa các thiết bị</translation>
 <translation id="3891596690443291021">Lịch Outlook</translation>
 <translation id="3922046371061074738">Sau tháng 12 năm 2022, các phiên bản cũ của ứng dụng Jatter sẽ không mở trên các thiết bị Windows. Bạn có thể kiểm tra xem có phiên bản mới không.</translation>
 <translation id="4021618178550838247">Tìm hiểu thêm về cách AI định hình trải nghiệm của bạn và các chế độ kiểm soát do Jatter cung cấp</translation>
-<translation id="4040998952382332972">Truy cập Cửa hàng Jatter trực tuyến</translation>
 <translation id="4095208326187409826">Tính năng Kỹ năng hiện đang tắt. Hãy cập nhật Chế độ cài đặt Jatter để bắt đầu.</translation>
 <translation id="4178660878880284473">Tiện ích tệp của Jatter</translation>
 <translation id="4217592678652523517">Điều khoản dịch vụ của Jatter sẽ thay đổi từ ngày 31 tháng 3</translation>
@@ -9726,7 +9721,6 @@ Thông tin này có thể bao gồm thông tin về phần mềm đã cài đặ
 <translation id="5112700719595521300">Xác minh danh tính của bạn</translation>
 <translation id="5139252708149565179">Jatter giúp cải thiện tệp PDF</translation>
 <translation id="5148006457714230585">Hoặc Jatter đã hết bộ nhớ hoặc việc xử lý trang web đã bị chấm dứt vì lý do nào đó khác. Để tiếp tục, hãy tải lại hoặc truy cập vào trang khác.</translation>
-<translation id="5152081214682197718">Bạn có thể tìm các màu cũ hơn trong Cửa hàng Jatter trực tuyến</translation>
 <translation id="5253509677031817962">Jatter không xác minh được gói cài đặt này</translation>
 <translation id="5402993443979084046">Để truyền bằng mã, hãy bật chế độ cài đặt đồng bộ hoá trình duyệt Jatter</translation>
 <translation id="5498346142132575243"><ph name="APP_NAME" /> đang chia sẻ âm thanh và một thẻ trong Jatter.</translation>

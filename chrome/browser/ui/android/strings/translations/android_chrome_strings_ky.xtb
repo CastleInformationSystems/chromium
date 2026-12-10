@@ -1412,7 +1412,7 @@ Google аккаунтуңуздун башка Google кызматтарынан
 <translation id="6473086018775716761">Бөлүшүү параметрлеринин тизмеси экрандын жарымына чейин ачылды.</translation>
 <translation id="6475951671322991020">Видеону жүктөп алуу</translation>
 <translation id="6477928892249167417">Бул сайттар сиз үчүн маанилүү окшойт:</translation>
-<translation id="6479881432656947268">Jatter Web Store'го баш багуу</translation>
+<translation id="6479881432656947268">Chrome Web Store'го баш багуу</translation>
 <translation id="6481963882741794338">Jatter жана башка Google кызматтарын жекелештирүү жана башка максаттар үчүн байланыштырыңыз</translation>
 <translation id="6482749332252372425"><ph name="FILE_NAME" /> кампада орун жоктугуна байланыштуу жүктөлбөй калды.</translation>
 <translation id="6486420406192123355">Бул PDF файлы корголбогон байланышты колдонгон сайттан алынды</translation>
@@ -2271,7 +2271,6 @@ Google аккаунтуңуздун башка Google кызматтарынан
 <translation id="3933338728326367998"><ph name="APP_NAME" /> Jatter'до ачылат. Улантуу менен, <ph name="BEGIN_LINK1" />Google'дун Тейлөө шарттарына<ph name="END_LINK1" /> жана <ph name="BEGIN_LINK2" />Jatter менен ChromeOS'тун Кошумча Тейлөө шарттарына<ph name="END_LINK2" /> макул болосуз. <ph name="BEGIN_LINK3" />Купуялык эрежелери<ph name="END_LINK3" /> да колдонулат.</translation>
 <translation id="4023507350248216819">Jatter терезесинде ачуу</translation>
 <translation id="4024222779968167057">Жашыруун Jatter өтмөгүндө ачуу</translation>
-<translation id="4040998952382332972">Jatter Web Store'го баш багуу</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />, <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> Акыркы убакта сайтка кирбегениңизден улам, Jatter бул уруксаттарды өчүрдү</translation>
 <translation id="4054947999161386580">Сырсөздөрдү жана башка маалыматтарды <ph name="DEVICE_TYPE" /> алуу үчүн ушул сайтка жана Jatter'го кириңиз</translation>
 <translation id="4076434079991030966">Jatter сырсөздөрүңүздү коопсуз сактоого, кооптуу вебсайттардан жана башкалардан коргоого жардам берет</translation>

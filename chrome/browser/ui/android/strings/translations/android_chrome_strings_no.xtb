@@ -1412,7 +1412,7 @@ Noen nettsteder kan for eksempel svare på denne forespørselen ved å vise deg 
 <translation id="6473086018775716761">Listen over delingsalternativer er åpnet i halv høyde.</translation>
 <translation id="6475951671322991020">Last ned videoen</translation>
 <translation id="6477928892249167417">Disse nettstedene ser ut til å være viktige for deg:</translation>
-<translation id="6479881432656947268">Gå til Jatter Nettmarked</translation>
+<translation id="6479881432656947268">Gå til Chrome Nettmarked</translation>
 <translation id="6481963882741794338">Knytt sammen Jatter og andre Google-tjenester for personlig tilpasning og andre formål</translation>
 <translation id="6482749332252372425">Nedlastingen av <ph name="FILE_NAME" /> ble avbrutt på grunn av mangel på lagringsplass.</translation>
 <translation id="6486420406192123355">Denne PDF-filen er fra et nettsted som bruker en usikker tilkobling</translation>
@@ -2271,7 +2271,6 @@ For å endre denne innstillingen, <ph name="BEGIN_LINK" />slett Jatter-dataene i
 <translation id="3933338728326367998"><ph name="APP_NAME" /> åpnes i Jatter. Ved å fortsette samtykker du i <ph name="BEGIN_LINK1" />Googles vilkår for bruk<ph name="END_LINK1" /> og <ph name="BEGIN_LINK2" />tilleggsvilkårene for bruk av Jatter og ChromeOS<ph name="END_LINK2" />. <ph name="BEGIN_LINK3" />Personvernreglene<ph name="END_LINK3" /> gjelder også.</translation>
 <translation id="4023507350248216819">Åpne i et Jatter-vindu</translation>
 <translation id="4024222779968167057">Åpne på Jatter-inkognitofane</translation>
-<translation id="4040998952382332972">Gå til Jatter Nettmarked</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" /> og <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> Jatter har fjernet disse tillatelsene fordi du ikke har besøkt nettstedet i det siste</translation>
 <translation id="4054947999161386580">Logg på dette nettstedet og Jatter for å få passordene dine med mer fra <ph name="DEVICE_TYPE" /></translation>
 <translation id="4076434079991030966">Jatter kan beskytte deg mot databrudd, utrygge nettsteder med mer</translation>

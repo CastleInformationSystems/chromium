@@ -1412,7 +1412,7 @@ Diğer Google hizmetlerinden yapılan aramalar ve etkinlikler gibi Google hesab�
 <translation id="6473086018775716761">Paylaşım seçenekleri listesi, ekranın yarısına kadar açıldı.</translation>
 <translation id="6475951671322991020">Videoyu indir</translation>
 <translation id="6477928892249167417">Bu sitelerin sizin için önemli olduğu anlaşılıyor:</translation>
-<translation id="6479881432656947268">Jatter Web Mağazası'nı ziyaret edin</translation>
+<translation id="6479881432656947268">Chrome Web Mağazası'nı ziyaret edin</translation>
 <translation id="6481963882741794338">Kişiselleştirme ve diğer amaçlar için Jatter ile diğer Google hizmetlerini bağlayın</translation>
 <translation id="6482749332252372425">Depolama alanı yetersiz olduğu için <ph name="FILE_NAME" /> dosyası indirilemedi.</translation>
 <translation id="6486420406192123355">Bu PDF dosyası, güvensiz bağlantı kullanan bir sitede yer alıyor</translation>
@@ -2271,7 +2271,6 @@ Bu ayarı değiştirmek için <ph name="BEGIN_LINK" />hesabınızdaki Jatter ver
 <translation id="3933338728326367998"><ph name="APP_NAME" />, Jatter'da açılacak. Devam ederek <ph name="BEGIN_LINK1" />Google Hizmet Şartları<ph name="END_LINK1" /> ile <ph name="BEGIN_LINK2" />Jatter ve ChromeOS Ek Hizmet Şartları<ph name="END_LINK2" />'nı kabul etmiş olursunuz. Ayrıca <ph name="BEGIN_LINK3" />Gizlilik Politikası<ph name="END_LINK3" /> da geçerli olur.</translation>
 <translation id="4023507350248216819">Jatter penceresinde aç</translation>
 <translation id="4024222779968167057">Gizli Jatter sekmesinde aç</translation>
-<translation id="4040998952382332972">Jatter Web Mağazası'nı ziyaret edin</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />, <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> Jatter, yakın zamanda ziyaret etmediğiniz için bu izinleri kaldırdı</translation>
 <translation id="4054947999161386580"><ph name="DEVICE_TYPE" /> cihazındaki şifrelerinize ve daha fazlasına ulaşmak için bu sitede ve Jatter'da oturum açın</translation>
 <translation id="4076434079991030966">Jatter; veri ihlallerine, güvenli olmayan web sitelerine ve diğer tehditlere karşı güvende kalmanıza yardımcı olabilir</translation>

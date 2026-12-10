@@ -1413,7 +1413,7 @@ Vissa webbplatser kan till exempel svara på begäran genom att visa annonser so
 <translation id="6473086018775716761">Lista över delningsalternativ har öppnats över halva skärmen.</translation>
 <translation id="6475951671322991020">Ladda ned video</translation>
 <translation id="6477928892249167417">De här webbplatserna verkar vara viktiga för dig:</translation>
-<translation id="6479881432656947268">Besök Jatter Web Store</translation>
+<translation id="6479881432656947268">Besök Chrome Web Store</translation>
 <translation id="6481963882741794338">Länka Jatter och andra tjänster från Google för anpassning och andra syften</translation>
 <translation id="6482749332252372425">Det gick inte att ladda ned <ph name="FILE_NAME" /> eftersom det inte finns tillräckligt med lagringsutrymme.</translation>
 <translation id="6486420406192123355">Den här PDF-filen kommer från en webbplats som använder en osäker anslutning</translation>
@@ -2267,7 +2267,6 @@ Om du vill ändra den här inställningen <ph name="BEGIN_LINK" />raderar du Jat
 <translation id="3933338728326367998"><ph name="APP_NAME" /> öppnas i Jatter. Genom att fortsätta godkänner du <ph name="BEGIN_LINK1" />Googles användarvillkor<ph name="END_LINK1" /> och <ph name="BEGIN_LINK2" />de ytterligare användarvillkoren för Jatter och ChromeOS<ph name="END_LINK2" />. <ph name="BEGIN_LINK3" />Integritetspolicyn<ph name="END_LINK3" /> gäller också.</translation>
 <translation id="4023507350248216819">Öppna i Jatter-fönster</translation>
 <translation id="4024222779968167057">Öppna i Jatter-inkognitoflik</translation>
-<translation id="4040998952382332972">Besök Jatter Web Store</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />, <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> Jatter har tagit bort dessa behörigheter eftersom du inte har besökt webbplatsen nyligen</translation>
 <translation id="4054947999161386580">Logga in på den här webbplatsen och i Jatter om du vill få dina lösenord med mera från <ph name="DEVICE_TYPE" /></translation>
 <translation id="4076434079991030966">Jatter kan skydda dig från dataintrång, osäkra webbplatser med mera</translation>

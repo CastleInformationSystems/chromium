@@ -9622,7 +9622,6 @@
 <translation id="1356155640398483424">Google 계정이 아닙니다. Chrome에 저장한 항목은 다른 기기에서 사용할 수 없습니다.</translation>
 <translation id="1373920417972778491">비밀번호 관리자를 MacOS 키체인과 함께 사용하려면 Jatter을 다시 실행한 다음 키체인 액세스를 허용하세요. 탭을 다시 실행하면 탭이 다시 열립니다.</translation>
 <translation id="1398819543065060183">Jatter 외부에서 이 단축키 사용</translation>
-<translation id="1408424856066664354">Jatter 웹 스토어에서 설치되지 않았습니다.</translation>
 <translation id="1434576597265838244">선택한 데이터가 Jatter 및 동기화된 기기에서 삭제되었습니다. <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" />에서 검색이나 기타 Google 서비스에서의 활동 등 내 Google 계정에 있는 다른 형식의 탐색 기록을 확인할 수 있습니다.</translation>
 <translation id="1761418886209624091">설정을 재설정하시겠습니까?</translation>
 <translation id="1771175125230136310">Jatter에서는 공개 정보 유출로 인해 노출된 비밀번호를 발견하는 경우, 사용자가 로그인 시 비밀번호를 변경할 수 있도록 제안합니다.</translation>
@@ -9647,7 +9646,6 @@
     의견을 제출하면 Google에서 제공된 의견을
     제품 또는 서비스 개선을 위해 사용하는 데
     동의하는 것으로 간주됩니다.</translation>
-<translation id="2751325613740026489">이 확장 프로그램은 Jatter 웹 스토어 정책을 위반합니다.</translation>
 <translation id="2847084288701455806">'Jatter 맞춤설정'을 클릭합니다</translation>
 <translation id="2883965078654310685">공개 정보 유출로 인해 노출된 비밀번호를 Jatter에서 발견하는 경우, Google 비밀번호 관리자는 사용자가 로그인 시 비밀번호를 변경하도록 제안할 수 있습니다.</translation>
 <translation id="2941522079064297393">Google Calendar에서 다음 일정으로 쉽게 이동할 수 있도록 캘린더가 표시됩니다.
@@ -9664,7 +9662,6 @@
 <translation id="3316937828778470596">(Jatter 오류 페이지)</translation>
 <translation id="3357027883684822673">2022년 12월 이후에는 이전 버전의 Jatter 앱이 Windows 기기에서 열리지 않습니다. 관리자에게 문의하여 새 버전으로 업데이트하거나 앱을 삭제하세요.</translation>
 <translation id="3378444662135202059">Jatter에서 비밀번호를 변경하는 데 도움이 필요함</translation>
-<translation id="3447544291381081918"><ph name="BEGIN_LINK1" />Jatter 웹 스토어<ph name="END_LINK1" />의 확장 프로그램을 사용해 브라우저를 더욱 맞춤설정하세요.</translation>
 <translation id="3457911311644238510">최고의 Google AI를 이용해 보세요. 쉽게 액세스할 수 있도록 툴바에 Gemini를 고정해 두거나 Jatter 메뉴에서 언제든지 열 수 있습니다.</translation>
 <translation id="3511642839464563239">Jatter 도움말</translation>
 <translation id="3536500409065196854">전송하려면 <ph name="IDS_MEDIA_ROUTER_LOCAL_DISCOVERY_PERMISSION_REJECTED_LINK" /> &gt; 로컬 네트워크 &gt; Chrome에서 Chrome에 액세스 권한을 부여하세요.</translation>
@@ -9674,10 +9671,8 @@
         카드 메뉴에서 설정을 관리하거나 Jatter 맞춤설정에서 추가 옵션을 확인할 수 있습니다.</translation>
 <translation id="3729745199295657360"><ph name="TASK_TITLE" />: Chrome에서 Gemini 앱 작업을 진행 중입니다. Chrome에서 추가 업데이트를 확인하세요.</translation>
 <translation id="3741702540113762399">밝게</translation>
-<translation id="3755652399692327650">Jatter 웹 스토어 열기</translation>
 <translation id="3891596690443291021">Outlook 캘린더</translation>
 <translation id="3922046371061074738">2022년 12월 이후에는 이전 버전의 Jatter 앱이 Windows 기기에서 열리지 않습니다. 이용 가능한 새 버전이 있는지 확인해 보세요.</translation>
-<translation id="4040998952382332972">Jatter 웹 스토어 방문하기</translation>
 <translation id="4095208326187409826">현재 스킬 기능이 사용 중지되어 있습니다. 시작하려면 Jatter 설정을 업데이트하세요.</translation>
 <translation id="4178660878880284473">Jatter 파일 유틸리티</translation>
 <translation id="4240070449741833164">Chrome에서 Gemini 앱 작업을 진행 중입니다. Chrome에서 추가 업데이트를 확인하세요.</translation>
@@ -9700,7 +9695,6 @@
 <translation id="4934314312404832925">조직에서 정책을 업데이트했으며 Chrome에서 Gemini Enterprise를 계속 사용하려면 Chrome을 다시 실행해야 합니다.</translation>
 <translation id="5075565708843739608">Jatter 시스템 정보</translation>
 <translation id="5112700719595521300">본인 인증</translation>
-<translation id="5152081214682197718">Jatter 웹 스토어에서 이전 색상을 찾을 수 있습니다.</translation>
 <translation id="5402993443979084046">코드로 전송하려면 Jatter 브라우저 동기화 설정을 사용 설정하세요.</translation>
 <translation id="5498346142132575243"><ph name="APP_NAME" />에서 Jatter 탭과 오디오를 공유 중입니다.</translation>
 <translation id="5893254690672561553">컴퓨터의 다른 프로그램에서 Jatter 작동에 영향을 줄 수 있는 앱을 추가했습니다.</translation>

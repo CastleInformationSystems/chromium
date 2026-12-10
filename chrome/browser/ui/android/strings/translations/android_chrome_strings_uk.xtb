@@ -1412,7 +1412,7 @@
 <translation id="6473086018775716761">Список параметрів спільного доступу відкрито на половину висоти.</translation>
 <translation id="6475951671322991020">Завантажити відео</translation>
 <translation id="6477928892249167417">Схоже, ці сайти є важливими для вас:</translation>
-<translation id="6479881432656947268">Відвідати Веб-магазин Jatter</translation>
+<translation id="6479881432656947268">Відвідати Веб-магазин Chrome</translation>
 <translation id="6481963882741794338">Зв’яжіть Jatter з іншими сервісами Google для персоналізації і інших цілей</translation>
 <translation id="6482749332252372425">Не вдалося завантажити файл <ph name="FILE_NAME" />. Замало місця.</translation>
 <translation id="6486420406192123355">Цей файл PDF розміщено на сайті, який використовує незахищене з’єднання</translation>
@@ -2271,7 +2271,6 @@
 <translation id="3933338728326367998">Додаток <ph name="APP_NAME" /> відкриється в Jatter. Продовжуючи, ви приймаєте <ph name="BEGIN_LINK1" />Загальні положення та умови Google<ph name="END_LINK1" /> і <ph name="BEGIN_LINK2" />Додаткові умови використання Jatter та ОС Jatter<ph name="END_LINK2" />. Також застосовується <ph name="BEGIN_LINK3" />Політика конфіденційності<ph name="END_LINK3" />.</translation>
 <translation id="4023507350248216819">Відкрити у вікні Jatter</translation>
 <translation id="4024222779968167057">Відкрити анонімно в Jatter</translation>
-<translation id="4040998952382332972">Відвідати Веб-магазин Jatter</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />, <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> Jatter скасував ці дозволи, оскільки останнім часом ви не відвідували сайт</translation>
 <translation id="4054947999161386580">Увійдіть в облікові записи цього сайту й Jatter, щоб мати доступ до паролів і інших даних із такого пристрою: <ph name="DEVICE_TYPE" /></translation>
 <translation id="4076434079991030966">Jatter може захищати вас від порушень безпеки даних, ненадійних веб-сайтів тощо</translation>

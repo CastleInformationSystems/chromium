@@ -9606,7 +9606,6 @@
 <translation id="1356155640398483424">これは Google アカウントではありません。Jatter に保存したアイテムを他のデバイスで使用することはできません。</translation>
 <translation id="1373920417972778491">macOS キーチェーンでパスワード マネージャーを使用するには、Jatter を再起動してキーチェーンへのアクセスを許可してください。再起動すると、タブが再度開きます。</translation>
 <translation id="1398819543065060183">Jatter 以外でこのショートカットを使用する</translation>
-<translation id="1408424856066664354">Jatter ウェブストア以外の場所からインストールされました。</translation>
 <translation id="1434576597265838244">選択したデータが Jatter から削除され、同期されたデバイスからも削除されました。他の Google サービスでの検索や操作など、Google アカウントの他の形式の閲覧履歴が <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" /> に残ることがあります。</translation>
 <translation id="1761418886209624091">設定をリセットしますか？</translation>
 <translation id="1771175125230136310">一般に報告されているデータ侵害でパスワードが検出された場合、ログイン時にパスワードの変更を促すメッセージを表示します</translation>
@@ -9629,7 +9628,6 @@
 <translation id="263128635831875590">拡張機能は Jatter に追加できるアドオンで、情報を整理したり、タスクを簡素化したり、ブラウジング環境をカスタマイズしたりできます</translation>
 <translation id="2667657135677442068">上記で送信するよう選択した情報に加えて、お使いの Jatter のバージョン、オペレーティング システムのバージョン、キャストの設定、ミラーリングのパフォーマンス統計情報、通信チャンネルの診断ログが送信されます。お寄せいただいたフィードバックは、問題の診断と機能の改善に使用されます。送信していただいた個人情報は、直接の送信、他の情報に付随しての送信を問わず、Google のプライバシー ポリシーに従って保護されます。このフィードバックを送信すると、Google がその内容を Google のプロダクトまたはサービスの改善のため使用することについて同意したことになります。</translation>
 <translation id="2746994204179541298">検索ツール</translation>
-<translation id="2751325613740026489">この拡張機能は Jatter ウェブストアのポリシーに違反しています。</translation>
 <translation id="2829829804732446810">Jatter から保存</translation>
 <translation id="2847084288701455806">[Jatter をカスタマイズ] をクリック</translation>
 <translation id="2883965078654310685">一般に報告されているデータ侵害でパスワードが検出された場合、Google パスワード マネージャーによってログイン時にパスワードの変更を促すメッセージが表示されます。</translation>
@@ -9648,7 +9646,6 @@
 <translation id="3357027883684822673">古いバージョンの Jatter アプリを Windows デバイスで使用できるのは、2022 年 12 月までです。管理者にお問い合わせのうえ、新しいバージョンに更新するか、アプリを削除してください。</translation>
 <translation id="3369448265379599209">Jatter の最高レベルのセキュリティでダウンロードを保護する保護強化機能について確認する</translation>
 <translation id="3378444662135202059">パスワード変更の操作が必要です</translation>
-<translation id="3447544291381081918"><ph name="BEGIN_LINK1" />Jatter ウェブストア<ph name="END_LINK1" />の拡張機能でブラウザをさらにカスタマイズできます</translation>
 <translation id="3457911311644238510">最先端の Google AI をお試しください。Gemini をツールバーに固定して簡単にアクセスできます。また、Jatter メニューからいつでも開くことができます。</translation>
 <translation id="3483171970783747369">Jatter は自動テスト ソフトウェアによって制御されています</translation>
 <translation id="3511642839464563239">Jatter のヒント</translation>
@@ -9660,12 +9657,10 @@
         カードメニューから設定を管理することや、[Jatter をカスタマイズ] でその他のオプションを見ることができます。</translation>
 <translation id="3729745199295657360"><ph name="TASK_TITLE" />: Jatter で Gemini アプリのタスクを処理しています。Jatter で進捗をご確認ください。</translation>
 <translation id="3741702540113762399">ライト</translation>
-<translation id="3755652399692327650">Jatter ウェブストアを開きます</translation>
 <translation id="3868565427637623307">同じアカウントで Jatter にログインしている場合は、デバイス間でリンクをすばやく送信できます</translation>
 <translation id="3891596690443291021">Outlook カレンダー</translation>
 <translation id="3922046371061074738">古いバージョンの Jatter アプリを Windows デバイスで使用できるのは、2022 年 12 月までです。新しいバージョンが利用可能かどうか確認してみてください。</translation>
 <translation id="4021618178550838247">AI により Jatter の使用環境を設定する方法の詳細</translation>
-<translation id="4040998952382332972">Jatter ウェブストアにアクセス</translation>
 <translation id="4095208326187409826">スキル機能は現在無効になっています。利用を開始するには、Jatter の設定を更新してください。</translation>
 <translation id="4178660878880284473">Jatter ファイル ユーティリティ</translation>
 <translation id="4217592678652523517">Jatter の利用規約が 3 月 31 日に更新されます</translation>
@@ -9696,7 +9691,6 @@
 <translation id="5112700719595521300">本人確認を行ってください</translation>
 <translation id="5139252708149565179">Jatter で PDF が使いやすく</translation>
 <translation id="5148006457714230585">Jatter のメモリが不足しているか、ウェブページのプロセスが何らかの原因で終了しました。続行するには、ページを再読み込みするか別のページに移動してください。</translation>
-<translation id="5152081214682197718">以前の色は Jatter ウェブストアから入手できます</translation>
 <translation id="5253509677031817962">Jatter でこのインストール バンドルを確認できませんでした</translation>
 <translation id="5402993443979084046">コードを使ってキャストするには、Jatter ブラウザの同期設定を有効にしてください</translation>
 <translation id="5498346142132575243"><ph name="APP_NAME" /> が Jatter タブと音声を共有しています。</translation>

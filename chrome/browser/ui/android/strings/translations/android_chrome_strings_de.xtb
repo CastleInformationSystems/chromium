@@ -1412,7 +1412,7 @@ Einige Websites schalten möglicherweise Werbeanzeigen, deren Auswahl nicht dara
 <translation id="6473086018775716761">Die Liste der Freigabeoptionen ist halb geöffnet.</translation>
 <translation id="6475951671322991020">Video herunterladen</translation>
 <translation id="6477928892249167417">Diese Websites scheinen dir wichtig zu sein:</translation>
-<translation id="6479881432656947268">Jatter Web Store besuchen</translation>
+<translation id="6479881432656947268">Chrome Web Store besuchen</translation>
 <translation id="6481963882741794338">Jatter und andere Google-Dienste zur Personalisierung und für andere Zwecke verknüpfen</translation>
 <translation id="6482749332252372425"><ph name="FILE_NAME" /> konnte nicht heruntergeladen werden, weil nicht genügend Speicherplatz vorhanden ist.</translation>
 <translation id="6486420406192123355">Diese PDF-Datei stammt von einer Website, die über eine unsichere Verbindung geladen wurde</translation>
@@ -2271,7 +2271,6 @@ Wenn du diese Einstellung ändern möchtest, <ph name="BEGIN_LINK" />lösche die
 <translation id="3933338728326367998"><ph name="APP_NAME" /> wird in Jatter geöffnet. Wenn du fortfährst, stimmst du den <ph name="BEGIN_LINK1" />Google-Nutzungsbedingungen<ph name="END_LINK1" /> und den <ph name="BEGIN_LINK2" />Zusatzbedingungen für Jatter und Jatter OS<ph name="END_LINK2" /> zu. Außerdem gilt die <ph name="BEGIN_LINK3" />Datenschutzerklärung<ph name="END_LINK3" />.</translation>
 <translation id="4023507350248216819">In Jatter-Fenster öffnen</translation>
 <translation id="4024222779968167057">In Jatter-Inkognitotab öffnen</translation>
-<translation id="4040998952382332972">Jatter Web Store besuchen</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />, <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> Jatter hat diese Berechtigungen entfernt, weil du die Website in letzter Zeit nicht besucht hast</translation>
 <translation id="4054947999161386580">Melde dich in dieser Website und Jatter an, um auf deine Passwörter und mehr auf <ph name="DEVICE_TYPE" /> zuzugreifen</translation>
 <translation id="4076434079991030966">Jatter kann helfen, dich vor Bedrohungen wie Datenpannen und unsicheren Websites zu schützen</translation>

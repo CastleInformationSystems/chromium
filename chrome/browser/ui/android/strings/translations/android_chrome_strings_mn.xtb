@@ -1412,7 +1412,7 @@ Tаны Google бүртгэл <ph name="BEGIN_LINK" />history.google.com<ph name
 <translation id="6473086018775716761">Тал хэмжээтэйгээр нээсэн хуваалцах сонголтын жагсаалт.</translation>
 <translation id="6475951671322991020">Видео татах</translation>
 <translation id="6477928892249167417">Эдгээр сайт танд чухал бололтой:</translation>
-<translation id="6479881432656947268">Jatter Веб Дэлгүүрт зочлох</translation>
+<translation id="6479881432656947268">Chrome Веб Дэлгүүрт зочлох</translation>
 <translation id="6481963882741794338">Хувийн болгох болон бусад зорилгоор Jatter болон Google-н бусад үйлчилгээг холбоно уу</translation>
 <translation id="6482749332252372425">Санах ойн багтаамж хүрэлцээгүйн улмаас <ph name="FILE_NAME" />-г татаж чадсангүй.</translation>
 <translation id="6486420406192123355">Энэ PDF файл аюултай холболт ашиглаж байгаа сайтынх байна</translation>
@@ -2272,7 +2272,6 @@ Tаны Google бүртгэл <ph name="BEGIN_LINK" />history.google.com<ph name
 <translation id="3933338728326367998"><ph name="APP_NAME" />-г Jatter-д нээнэ. Үргэлжлүүлснээр та <ph name="BEGIN_LINK1" />Google-н үйлчилгээний нөхцөл<ph name="END_LINK1" /> болон <ph name="BEGIN_LINK2" />Jatter, ChromeOS-н үйлчилгээний нэмэлт нөхцөлийг<ph name="END_LINK2" /> зөвшөөрч байна. <ph name="BEGIN_LINK3" />Нууцлалын бодлого<ph name="END_LINK3" /> мөн хэрэгжинэ.</translation>
 <translation id="4023507350248216819">Jatter-н цонхонд нээх</translation>
 <translation id="4024222779968167057">Jatter-н нууцлалтай табд нээх</translation>
-<translation id="4040998952382332972">Jatter Веб Дэлгүүрт зочлох</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />, <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> Та сүүлийн үед зочлоогүй тул Jatter эдгээр зөвшөөрлийг хассан</translation>
 <translation id="4054947999161386580"><ph name="DEVICE_TYPE" />-с нууц үг болон бусад зүйлээ авахын тулд энэ сайт, Jatter-д нэвтэрнэ үү</translation>
 <translation id="4076434079991030966">Jatter таныг өгөгдлийн зөрчил, аюултай вебсайт болон бусад зүйлээс хамгаалахад туслах боломжтой</translation>

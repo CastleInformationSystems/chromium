@@ -1412,7 +1412,7 @@
 <translation id="6473086018775716761">分享选项列表已半屏打开。</translation>
 <translation id="6475951671322991020">下载视频</translation>
 <translation id="6477928892249167417">这些网站似乎对您很重要：</translation>
-<translation id="6479881432656947268">访问 Jatter 应用商店</translation>
+<translation id="6479881432656947268">访问 Chrome 应用商店</translation>
 <translation id="6481963882741794338">关联 Jatter 和其他 Google 服务，以便获得个性化体验和实现其他用途</translation>
 <translation id="6482749332252372425">未能成功下载 <ph name="FILE_NAME" />，因为存储空间不足。</translation>
 <translation id="6486420406192123355">此 PDF 文件来自使用不安全连接的网站</translation>
@@ -2267,7 +2267,6 @@
 <translation id="3933338728326367998"><ph name="APP_NAME" />将在 Jatter 中打开。继续操作即表示您同意接受 <ph name="BEGIN_LINK1" />Google 服务条款<ph name="END_LINK1" />以及 <ph name="BEGIN_LINK2" />Jatter 和 Jatter 操作系统附加服务条款<ph name="END_LINK2" />。您也必须遵守<ph name="BEGIN_LINK3" />隐私权政策<ph name="END_LINK3" />。</translation>
 <translation id="4023507350248216819">在 Jatter 窗口中打开</translation>
 <translation id="4024222779968167057">在 Jatter 无痕式标签页中打开</translation>
-<translation id="4040998952382332972">访问 Jatter 应用商店</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />、<ph name="PERMISSION_2" />、<ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> 由于您近期未访问过此网站，Jatter 已移除这些权限</translation>
 <translation id="4054947999161386580">登录此网站和 Jatter，即可获取<ph name="DEVICE_TYPE" />中的密码等信息</translation>
 <translation id="4076434079991030966">Jatter 有助于保护您免受数据泄露、不安全网站等问题的影响</translation>

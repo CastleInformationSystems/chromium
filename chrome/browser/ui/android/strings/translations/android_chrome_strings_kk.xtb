@@ -1412,7 +1412,7 @@ Google аккаунтының шолу тарихы басқа Google қызме
 <translation id="6473086018775716761">Бөлісу опцияларының тізімі экранның жартысына жайылды.</translation>
 <translation id="6475951671322991020">Бейнені жүктеу</translation>
 <translation id="6477928892249167417">Бұл сайттар маңызды болуы мүмкін:</translation>
-<translation id="6479881432656947268">Jatter Web Store дүкеніне кіру</translation>
+<translation id="6479881432656947268">Chrome Web Store дүкеніне кіру</translation>
 <translation id="6481963882741794338">Жекелендіру және басқа мақсаттарды орындау үшін Jatter мен басқа Google қызметтерін байланыстырыңыз.</translation>
 <translation id="6482749332252372425">Жад орны жеткіліксіз болғандықтан, <ph name="FILE_NAME" /> жүктелмеді.</translation>
 <translation id="6486420406192123355">Бұл PDF файлы қауіпті байланысты қолданатын сайттан алынған.</translation>
@@ -2275,7 +2275,6 @@ Google аккаунтының шолу тарихы басқа Google қызме
 <translation id="3933338728326367998"><ph name="APP_NAME" /> қолданбасы Jatter браузерінде ашылады. Жалғастыру арқылы <ph name="BEGIN_LINK1" />Google Қызмет көрсету шарттарына<ph name="END_LINK1" />, <ph name="BEGIN_LINK2" />Jatter және ChromeOS Қосымша қызмет көрсету шарттарына<ph name="END_LINK2" /> келісесіз. <ph name="BEGIN_LINK3" />Құпиялық саясаты<ph name="END_LINK3" /> да қолданылады.</translation>
 <translation id="4023507350248216819">Jatter терезесінде ашу</translation>
 <translation id="4024222779968167057">Jatter "Инкогнитосынан" ашу</translation>
-<translation id="4040998952382332972">Jatter Web Store дүкеніне кіру</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />, <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> Jatter бұл рұқсаттарды өшірді, себебі сіз соңғы уақытта бұл сайтқа кірмегенсіз.</translation>
 <translation id="4054947999161386580">Құпия сөздер мен басқа деректерді <ph name="DEVICE_TYPE" /> алу үшін осы сайтқа және Jatter-ға кіріңіз.</translation>
 <translation id="4076434079991030966">Jatter деректердің қолды болуынан, қауіпті веб-сайттардан және басқа зиянды нәрселерден қорғайды.</translation>

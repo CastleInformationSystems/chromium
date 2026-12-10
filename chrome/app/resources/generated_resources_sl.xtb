@@ -9625,7 +9625,6 @@ To lahko vključuje podatke o nameščeni programski opremi, datotekah, brskalni
 <translation id="1356155640398483424">To ni račun Google. Elementi, ki jih shranite v Jatter, ne bodo na voljo v drugih napravah.</translation>
 <translation id="1373920417972778491">Če želite Googlovega upravitelja gesel uporabljati s shrambo poverilnic sistema macOS, Keychain, znova zaženite Jatter in omogočite dostop do shrambe poverilnic Keychain. Zavihki se bodo po vnovičnem zagonu znova odprli.</translation>
 <translation id="1398819543065060183">Uporaba te bližnjice zunaj Chroma</translation>
-<translation id="1408424856066664354">Ni iz Spletne trgovine Jatter.</translation>
 <translation id="1761418886209624091">Želite ponastaviti nastavitve?</translation>
 <translation id="1771175125230136310">Če Jatter v javni podatkovni kršitvi najde eno od vaših gesel, vam lahko ponudi, da ga spremeni, če ste prijavljeni</translation>
 <translation id="1866533250536539252">Jatter meni, da ne želite prejemati obvestil s tega spletnega mesta. Zato so zahteve skrite, da bi bilo manj prekinitev.</translation>
@@ -9650,7 +9649,6 @@ To lahko vključuje podatke o nameščeni programski opremi, datotekah, brskalni
     da lahko Google poslane informacije uporabi za izboljšanje katerega koli
     svojega izdelka ali storitve.</translation>
 <translation id="2746994204179541298">Orodja za iskanje</translation>
-<translation id="2751325613740026489">Ta razširitev krši pravilnik Spletne trgovine Jatter.</translation>
 <translation id="2883965078654310685">Če Jatter v javni podatkovni kršitvi najde eno od vaših gesel, vam lahko Googlov upravitelj gesel ponudi, da ga spremeni, ko ste prijavljeni.</translation>
 <translation id="2982782803681823378">Barve za Jatter</translation>
 <translation id="3039715849035491440">Stare različice aplikacij za Jatter se po decembru 2022 ne bodo odprle v napravah Mac. Preverite lahko, ali je na voljo nova različica.</translation>
@@ -9659,7 +9657,6 @@ To lahko vključuje podatke o nameščeni programski opremi, datotekah, brskalni
 <translation id="3199654330086972381">Če Jatter v javni podatkovni kršitvi najde eno od vaših gesel, vam lahko Googlov upravitelj gesel ponudi, da ga spremeni, če ste prijavljeni. <ph name="BEGIN_LINK" />Več o samodejni spremembi gesla<ph name="END_LINK" /></translation>
 <translation id="3357027883684822673">Stare različice aplikacij za Jatter se po decembru 2022 ne bodo odprle v napravah s sistemom Windows. Obrnite se na skrbnika, da to aplikacijo posodobi na novo različico ali jo odstrani.</translation>
 <translation id="3378444662135202059">Jatter potrebuje pomoč pri spreminjanju gesla</translation>
-<translation id="3447544291381081918">Prilagodite brskalnik s še več razširitvami iz <ph name="BEGIN_LINK1" />Spletne trgovine Jatter<ph name="END_LINK1" /></translation>
 <translation id="3457911311644238510">Izkoristite najboljše funkcije Googlove umetne inteligence. Za preprost dostop Geminija pripnite v orodno vrstico ali ga kadar koli odprite v Chromovem meniju.</translation>
 <translation id="3483171970783747369">Jatter upravlja programska oprema za samodejne preizkuse</translation>
 <translation id="3511642839464563239">Nasvet za Jatter</translation>
@@ -9667,11 +9664,9 @@ To lahko vključuje podatke o nameščeni programski opremi, datotekah, brskalni
 <translation id="3623874223136841757">Jatter je pravkar blokiral prenos nevarne datoteke. Poskrbite za še večjo varnost z izboljšano zaščito.</translation>
 <translation id="3729745199295657360"><ph name="TASK_TITLE" />: Obdelovanje opravila aplikacije Gemini v Chromu. Preverite, ali so v Chromu na voljo dodatne informacije.</translation>
 <translation id="3741702540113762399">Svetlo</translation>
-<translation id="3755652399692327650">Odpiranje Spletne trgovine Jatter</translation>
 <translation id="3891596690443291021">Koledar v Outlooku</translation>
 <translation id="3922046371061074738">Stare različice aplikacij za Jatter se po decembru 2022 ne bodo odprle v napravah s sistemom Windows. Preverite lahko, ali je na voljo nova različica.</translation>
 <translation id="4021618178550838247">Preberite več o tem, kako umetna inteligenca oblikuje vašo izkušnjo in kontrolnike, ki jih zagotavlja Jatter</translation>
-<translation id="4040998952382332972">Obiščite Spletno trgovino Jatter</translation>
 <translation id="4095208326187409826">Funkcija veščin je trenutno onemogočena. Če želite začeti, posodobite nastavitve Chroma.</translation>
 <translation id="4217592678652523517">Pogoji storitve za Jatter se bodo spremenili 31. marca</translation>
 <translation id="4240070449741833164">Obdelovanje opravila aplikacije Gemini v Chromu. Preverite, ali so v Chromu na voljo dodatne informacije.</translation>
@@ -9689,7 +9684,6 @@ To lahko vključuje podatke o nameščeni programski opremi, datotekah, brskalni
 <translation id="5112700719595521300">Potrditev identitete</translation>
 <translation id="5139252708149565179">Jatter izboljša PDF-je</translation>
 <translation id="5148006457714230585">Jatter je zmanjkalo pomnilnika ali pa se je proces spletne strani končal iz drugih razlogov. Če želite nadaljevati, znova naložite ali pojdite na drugo stran.</translation>
-<translation id="5152081214682197718">Starejše barve lahko najdete v Spletni trgovini Jatter</translation>
 <translation id="5253509677031817962">Jatter ni uspel preveriti tega namestitvenega svežnja</translation>
 <translation id="5402993443979084046">Če želite predvajati s kodo, vklopite nastavitve sinhronizacije v brskalniku Jatter.</translation>
 <translation id="5571741386793677480">Če želite otroku <ph name="CHILD_NAME" /> dovoliti nameščanje prihodnjih razširitev brez vaše odobritve, v napravi odprite aplikacijo Family Link in posodobite nastavitve za Jatter za otroka <ph name="CHILD_NAME" />.</translation>

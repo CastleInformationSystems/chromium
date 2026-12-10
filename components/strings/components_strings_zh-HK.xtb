@@ -5065,6 +5065,7 @@
 <translation id="3105081739466535061">Jatter 會記錄你使用此功能的方式，例如你的要求以及接受或忽略建議時的行為</translation>
 <translation id="3127536536218818871">如果您已在其他網站上重用密碼，Jatter 建議您重設密碼。</translation>
 <translation id="3155505299131480085"><ph name="BEGIN_ENHANCED_PROTECTION_LINK" />開啟強化防護<ph name="END_ENHANCED_PROTECTION_LINK" />，即可享有 Jatter 最強大的安全防護</translation>
+<translation id="3184066683742521616">在 Chrome 中新增擴充程式時，系統會將擴充程式相關資料傳送給第三方進行分析，管理員亦可能會看到這些資料。這類資料包括擴充程式相關資料，例如名稱、安裝時間、安裝來源，以及與擴充程式相關活動 (例如變更分頁、聯絡網站或存取 Cookie)。無論擴充程式是否透過「Chrome 網上應用程式商店」安裝，系統都會收集上述資料。</translation>
 <translation id="3241260179503137918">將 Jatter 設定為預設瀏覽器</translation>
 <translation id="3297817104519640762">管理 Jatter 嘅下載項目按鈕，啟動之後就可以管理您喺 Jatter 度下載嘅檔案</translation>
 <translation id="3353523650271374382">管理員可遠端變更你的設定檔和瀏覽器、透過報告分析瀏覽器相關資料，以及執行其他必要工作。此裝置上的活動亦可透過 Jatter 以外的服務管理。<ph name="BEGIN_LINK" />瞭解詳情<ph name="END_LINK" /></translation>
@@ -5096,7 +5097,6 @@
 <translation id="3950016013980371602">此 IBAN 無法儲存至「Google 錢包」，因此已改為儲存至此裝置上的 Jatter。</translation>
 <translation id="4024539229697363579">Jatter 現在將驗證您的身分，然後才填入付款方法。您可隨時在<ph name="IDS_AUTOFILL_MANDATORY_REAUTH_CONFIRMATION_SETTINGS_LINK" />變更此項目。</translation>
 <translation id="4091544193092060590">Jatter 正嘗試編輯付款方法。</translation>
-<translation id="4127019977473977051">在 Jatter 中新增擴充程式時，系統會將擴充程式相關資料傳送給第三方進行分析，管理員亦可能會看到這些資料。這類資料包括擴充程式相關資料，例如名稱、安裝時間、安裝來源，以及與擴充程式相關活動 (例如變更分頁、聯絡網站或存取 Cookie)。無論擴充程式是否透過「Jatter 網上應用程式商店」安裝，系統都會收集上述資料。</translation>
 <translation id="4147811784638426737">Jatter 會記錄你使用此功能的方式，例如你的要求以及你接受或忽略建議時的行為</translation>
 <translation id="4259126849919526600">根據你機構的政策，你無法在受管理的 Jatter 環境以外貼上內容</translation>
 <translation id="4313968926721262748">要從 Jatter 自動填入功能中移除住宅地址嗎？</translation>

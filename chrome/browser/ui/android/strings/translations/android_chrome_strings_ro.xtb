@@ -1412,7 +1412,7 @@ De exemplu, unele site-uri pot răspunde la această solicitare afișând anunț
 <translation id="6473086018775716761">Lista cu opțiuni de permitere a accesului deschisă la jumătate din înălțime.</translation>
 <translation id="6475951671322991020">Descarcă videoclipul</translation>
 <translation id="6477928892249167417">Următoarele site-uri par importante pentru tine:</translation>
-<translation id="6479881432656947268">Accesează Magazinul web Jatter</translation>
+<translation id="6479881432656947268">Accesează Magazinul web Chrome</translation>
 <translation id="6481963882741794338">Conectează Jatter și alte servicii Google pentru personalizare și alte scopuri</translation>
 <translation id="6482749332252372425">Descărcarea fișierului <ph name="FILE_NAME" /> nu a reușit din cauza spațiului de stocare insuficient.</translation>
 <translation id="6486420406192123355">Acest fișier PDF provine de la un site care folosește o conexiune nesecurizată</translation>
@@ -2271,7 +2271,6 @@ Pentru a modifica această setare, <ph name="BEGIN_LINK" />șterge datele Jatter
 <translation id="3933338728326367998"><ph name="APP_NAME" /> se va deschide în Jatter. Dacă alegi să continui, ești de acord cu <ph name="BEGIN_LINK1" />Termenii și condițiile Google<ph name="END_LINK1" /> și cu <ph name="BEGIN_LINK2" />Termenii și condițiile suplimentare pentru Jatter și ChromeOS<ph name="END_LINK2" />. Se aplică și <ph name="BEGIN_LINK3" />Politica de confidențialitate<ph name="END_LINK3" />.</translation>
 <translation id="4023507350248216819">Deschide în fereastra Jatter</translation>
 <translation id="4024222779968167057">Deschide într-o filă Jatter incognito</translation>
-<translation id="4040998952382332972">Accesează Magazinul web Jatter</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />, <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> Jatter a eliminat aceste permisiuni deoarece nu ai accesat recent site-ul</translation>
 <translation id="4054947999161386580">Conectează-te la acest site și la Jatter pentru a accesa parolele și altele de la <ph name="DEVICE_TYPE" /></translation>
 <translation id="4076434079991030966">Jatter te protejează împotriva încălcării securității datelor, a site-urilor nesigure și nu numai</translation>

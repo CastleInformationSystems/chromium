@@ -5069,6 +5069,7 @@ Ek ayrıntılar:
 <translation id="3105081739466535061">Jatter, özelliği nasıl kullandığınızı (ör. istekleriniz ve davranışı kabul ettiğiniz veya yoksaydığınızdaki davranışınız) günlüğe kaydeder.</translation>
 <translation id="3127536536218818871">Jatter, şifrenizi başka sitelerde kullandıysanız sıfırlamanızı önerir.</translation>
 <translation id="3155505299131480085">Jatter'un en yüksek güvenlik düzeyinden yararlanmak için <ph name="BEGIN_ENHANCED_PROTECTION_LINK" />gelişmiş korumayı açın<ph name="END_ENHANCED_PROTECTION_LINK" /></translation>
+<translation id="3184066683742521616">Chrome'a eklenen uzantılarla ilgili veriler analiz edilmek üzere üçüncü taraflara gönderilir ve yöneticiniz tarafından görülebilir. Ad, yükleme zamanı, yükleme kaynağı gibi uzantılarla ilgili bilgilerin yanı sıra uzantılarla ilişkili etkinlikler (ör. sekme değiştirme, web siteleriyle iletişime geçme veya çerezlere erişme) bu veriler arasında yer alır. Bu veriler hem Chrome Web Mağazası'ndan hem de mağaza dışından yüklenen uzantılar için toplanır.</translation>
 <translation id="3241260179503137918">Jatter'u varsayılan tarayıcı olarak ayarla</translation>
 <translation id="3297817104519640762">Jatter'da indirilenleri yönet düğmesi, Jatter'da indirdiğiniz dosyaları yönetmek için etkinleştirin</translation>
 <translation id="3353523650271374382">Yöneticiniz profilinizde ve tarayıcınızda uzaktan değişiklik yapabilir, raporlama aracılığıyla tarayıcı hakkındaki bilgileri analiz edebilir ve diğer gerekli görevleri yerine getirebilir. Bu cihazdaki etkinlikler Jatter dışında da yönetilebilir. <ph name="BEGIN_LINK" />Daha fazla bilgi<ph name="END_LINK" /></translation>
@@ -5100,7 +5101,6 @@ Ek ayrıntılar:
 <translation id="3950016013980371602">Bu IBAN, Google Cüzdan'a kaydedilemedi. Bunun yerine bu cihazdaki Jatter'a kaydedildi.</translation>
 <translation id="4024539229697363579">Jatter artık ödeme yöntemlerini doldurmadan önce kimliğinizi doğrulayacak. Bu ayarı istediğiniz zaman <ph name="IDS_AUTOFILL_MANDATORY_REAUTH_CONFIRMATION_SETTINGS_LINK" /> bölümünden güncelleyebilirsiniz.</translation>
 <translation id="4091544193092060590">Jatter ödeme yöntemlerini düzenlemeye çalışıyor.</translation>
-<translation id="4127019977473977051">Jatter'a eklenen uzantılarla ilgili veriler analiz edilmek üzere üçüncü taraflara gönderilir ve yöneticiniz tarafından görülebilir. Ad, yükleme zamanı, yükleme kaynağı gibi uzantılarla ilgili bilgilerin yanı sıra uzantılarla ilişkili etkinlikler (ör. sekme değiştirme, web siteleriyle iletişime geçme veya çerezlere erişme) bu veriler arasında yer alır. Bu veriler hem Jatter Web Mağazası'ndan hem de mağaza dışından yüklenen uzantılar için toplanır.</translation>
 <translation id="4147811784638426737">Jatter, bu özelliği nasıl kullandığınızı (ör. istekleriniz ve önerileri kabul ettiğiniz veya yoksaydığınızdaki davranışınız) günlüğe kaydeder.</translation>
 <translation id="4259126849919526600">İçerik, kuruluşunuzun politikaları nedeniyle yönetilen Jatter bağlamının dışına yapıştırılamadı</translation>
 <translation id="4313968926721262748">Ev adresi, Jatter otomatik doldurma özelliğinden kaldırılsın mı?</translation>

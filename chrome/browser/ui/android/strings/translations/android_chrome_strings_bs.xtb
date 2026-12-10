@@ -1412,7 +1412,7 @@ Naprimjer, neke web lokacije mogu reagirati na ovaj zahtjev prikazivanjem oglasa
 <translation id="6473086018775716761">Lista opcija dijeljenja otvorenih na pola visine.</translation>
 <translation id="6475951671322991020">Preuzmi videozapis</translation>
 <translation id="6477928892249167417">Čini se da su vam ove web lokacije važne:</translation>
-<translation id="6479881432656947268">Posjetite Jatter Web trgovinu</translation>
+<translation id="6479881432656947268">Posjetite Chrome Web trgovinu</translation>
 <translation id="6481963882741794338">Povežite Jatter i druge Googleove usluge radi personalizacije i u druge svrhe</translation>
 <translation id="6482749332252372425">Preuzimanje fajla <ph name="FILE_NAME" /> nije uspjelo zbog nedostatka prostora za pohranu.</translation>
 <translation id="6486420406192123355">Ovaj PDF fajl je s web lokacije koja koristi nesigurnu vezu</translation>
@@ -2233,7 +2233,6 @@ Da promijenite ovu postavku, <ph name="BEGIN_LINK" />izbrišite podatke Jattera 
 <translation id="3862973446390892166">Jatter automatski uklanja odobrenja za web lokacije koje zloupotrebljavaju obavještenja ili web lokacije koje niste nedavno posjetili</translation>
 <translation id="3910025696684415667">Instaliranje modula <ph name="MODULE" /> za Jatter…</translation>
 <translation id="3933338728326367998"><ph name="APP_NAME" /> će se otvoriti u Chromeu. Ako nastavite, pristajete na <ph name="BEGIN_LINK1" />Googleove Uslove korištenja usluge<ph name="END_LINK1" /> i <ph name="BEGIN_LINK2" />dodatne Uslove korištenja usluge za Jatter i ChromeOS<ph name="END_LINK2" />. Također se primjenjuju <ph name="BEGIN_LINK3" />Pravila privatnosti<ph name="END_LINK3" />.</translation>
-<translation id="4040998952382332972">Posjetite Jatter Web trgovinu</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />, <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> Jatter je uklonio odobrenja jer web lokaciju u posljednje vrijeme niste posjetili</translation>
 <translation id="4054947999161386580">Prijavite se na ovu web lokaciju i u Jatter da dobijete lozinke i druge stavke s <ph name="DEVICE_TYPE" /></translation>
 <translation id="4076434079991030966">Jatter vam može pomoći da se zaštitite od narušavanja podataka, nesigurnih web lokacija i još mnogo toga</translation>

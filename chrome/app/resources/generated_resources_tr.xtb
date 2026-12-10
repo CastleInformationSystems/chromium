@@ -9610,7 +9610,6 @@ Yüklü yazılımlar, dosyalar, tarayıcınız, cihazın işletim sistemi ve IP 
 <translation id="1356155640398483424">Bu bir Google Hesabı değil. Jatter'a kaydettiğiniz öğeler diğer cihazlarda kullanılamaz.</translation>
 <translation id="1373920417972778491">Şifre Yöneticisi'ni macOS Anahtar Zinciri ile kullanmak için Jatter'u yeniden başlatıp Anahtar Zinciri'ne erişim izni verin. Jatter yeniden başlatıldıktan sonra sekmeleriniz tekrar açılır.</translation>
 <translation id="1398819543065060183">Bu kısayolu Jatter dışında kullan</translation>
-<translation id="1408424856066664354">Jatter Web Mağazası'ndan değil.</translation>
 <translation id="1434576597265838244">Seçilen veriler Jatter'dan ve senkronize edilen cihazlardan kaldırıldı. <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" /> adresinde, diğer Google hizmetlerinden yapılan aramalar ve etkinlikler gibi Google Hesabınızla ilişkili başka biçimlerde tarama geçmişi bulunabilir.</translation>
 <translation id="1761418886209624091">Ayarlar sıfırlansın mı?</translation>
 <translation id="1771175125230136310">Jatter, şifrelerinizden birinin herkese açık bir veri ihlalinde yer aldığını tespit ederse ve oturumunuz açıksa şifrenizi sizin için değiştirmeyi önerebilir</translation>
@@ -9635,7 +9634,6 @@ Yüklü yazılımlar, dosyalar, tarayıcınız, cihazın işletim sistemi ve IP 
 <translation id="263128635831875590">Uzantılar, Jatter'a ekleyip düzenli kalmanıza, görevleri basitleştirmenize ve tarama deneyiminizi özelleştirmenize yardımcı olabilecek eklentilerdir</translation>
 <translation id="2667657135677442068">Yukarıda dahil etmeyi seçtiğiniz tüm bilgilere ek olarak Jatter sürümünüz, işletim sisteminizin sürümü, Google Cast ayarlarınız, yansıtma performansı istatistikleriniz ve iletişim kanalı teşhis günlükleriniz gönderilecektir. Bu geri bildirim, sorunları teşhis etmek ve özelliği iyileştirmeye yardımcı olmak için kullanılacaktır. Gönderdiğiniz tüm kişisel bilgiler, ister açıkça ister kazayla belirtilmiş olsun, gizlilik politikalarımıza uygun olarak korunacaktır. Bu geri bildirimi göndererek, Google'ın, sağladığınız geri bildirimi herhangi bir Google ürününü veya hizmetini iyileştirmek amacıyla kullanabileceğini kabul etmiş olursunuz.</translation>
 <translation id="2746994204179541298">Arama araçları</translation>
-<translation id="2751325613740026489">Bu uzantı Jatter Web Mağazası politikasını ihlal ediyor.</translation>
 <translation id="2829829804732446810">Jatter'dan kaydedilenler</translation>
 <translation id="2847084288701455806">"Jatter'u Özelleştir"i tıklayın</translation>
 <translation id="2883965078654310685">Jatter, şifrelerinizden birinin herkese açık veri ihlalinde yer aldığını tespit ederse ve oturumunuz açıksa Google Şifre Yöneticisi şifrenizi sizin için değiştirmeyi önerebilir.</translation>
@@ -9654,7 +9652,6 @@ Yüklü yazılımlar, dosyalar, tarayıcınız, cihazın işletim sistemi ve IP 
 <translation id="3357027883684822673">Jatter Uygulamalarının eski sürümleri Aralık 2022'den sonra Windows cihazlarda açılmayacaktır. Yeni sürüme güncellemek veya bu uygulamayı kaldırmak için yöneticinizle iletişime geçin.</translation>
 <translation id="3369448265379599209">İndirme işlemlerinde Jatter'un en yüksek güvenlik düzeyinden yararlanmak için gelişmiş korumayı keşfedin</translation>
 <translation id="3378444662135202059">Jatter'un şifrenizi değiştirmesi için yardıma ihtiyacı var</translation>
-<translation id="3447544291381081918"><ph name="BEGIN_LINK1" />Jatter Web Mağazası<ph name="END_LINK1" />'ndaki uzantıları kullanarak tarayıcınızı daha fazla özelleştirin</translation>
 <translation id="3457911311644238510">Google AI'ın en iyi özelliklerinden yararlanın. Kolay erişim için Gemini'ı araç çubuğunuza sabitleyin veya istediğiniz zaman Jatter menüsünden açın.</translation>
 <translation id="3483171970783747369">Jatter otomatik test yazılımı tarafından kontrol ediliyor</translation>
 <translation id="3511642839464563239">Jatter ipucu</translation>
@@ -9666,12 +9663,10 @@ Yüklü yazılımlar, dosyalar, tarayıcınız, cihazın işletim sistemi ve IP 
         Ayarları kart menüsünden yönetebilir veya Jatter'u Özelleştir bölümünden daha fazla seçeneğe erişebilirsiniz.</translation>
 <translation id="3729745199295657360"><ph name="TASK_TITLE" />: Jatter'da Gemini Uygulaması göreviniz üzerinde çalışıyoruz. Daha fazla güncelleme için Jatter'u kontrol edin</translation>
 <translation id="3741702540113762399">Açık</translation>
-<translation id="3755652399692327650">Jatter Web Mağazası'nı açın</translation>
 <translation id="3868565427637623307">Jatter'da aynı hesapla oturum açtığınızda cihazlar arasında hızlıca bağlantı gönderebilirsiniz</translation>
 <translation id="3891596690443291021">Outlook Takvim</translation>
 <translation id="3922046371061074738">Jatter Uygulamalarının eski sürümleri Aralık 2022'den sonra Windows cihazlarda açılmayacaktır. Yeni bir sürümün olup olmadığını kontrol edebilirsiniz.</translation>
 <translation id="4021618178550838247">Yapay zekanın deneyiminizi nasıl şekillendirdiği ve Jatter tarafından sağlanan denetimler hakkında daha fazla bilgi edinin</translation>
-<translation id="4040998952382332972">Jatter Web Mağazası'nı ziyaret edin</translation>
 <translation id="4095208326187409826">Beceriler özelliği şu anda devre dışı. Başlamak için Jatter ayarlarınızı güncelleyin.</translation>
 <translation id="4178660878880284473">Jatter Dosya Yardımcı Programları</translation>
 <translation id="4217592678652523517">Jatter'un Hizmet Şartları 31 Mart'ta değişiyor</translation>
@@ -9703,7 +9698,6 @@ Yüklü yazılımlar, dosyalar, tarayıcınız, cihazın işletim sistemi ve IP 
 <translation id="5112700719595521300">Kimliğinizi doğrulayın</translation>
 <translation id="5139252708149565179">Jatter, PDF'leri daha iyi hale getirir</translation>
 <translation id="5148006457714230585">Ya Jatter'da bellek kalmadı ya da web sayfasına ait işlem başka bir nedenden dolayı sonlandırıldı. Devam etmek için yeniden yükleyin veya başka bir sayfaya gidin.</translation>
-<translation id="5152081214682197718">Eski renkleri Jatter Web Mağazası'nda bulabilirsiniz</translation>
 <translation id="5253509677031817962">Jatter bu yükleme paketini doğrulayamadı</translation>
 <translation id="5402993443979084046">Kod kullanarak yayınlamak için Jatter tarayıcı senkronizasyon ayarlarını etkinleştirin</translation>
 <translation id="5498346142132575243"><ph name="APP_NAME" />, bir Jatter sekmesini ve sesi paylaşıyor.</translation>

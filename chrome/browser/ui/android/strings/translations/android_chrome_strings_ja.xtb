@@ -1412,7 +1412,7 @@ Jatter を使いやすくするためにデータを使用するその他の設�
 <translation id="6473086018775716761">共有オプションのリストが画面の下半分に表示されています。</translation>
 <translation id="6475951671322991020">動画をダウンロード</translation>
 <translation id="6477928892249167417">以下のサイトは重要な可能性があります。</translation>
-<translation id="6479881432656947268">Jatter ウェブストアにアクセス</translation>
+<translation id="6479881432656947268">Chrome ウェブストアにアクセス</translation>
 <translation id="6481963882741794338">パーソナライズなどの目的で、Jatter と他の Google サービスをリンクします</translation>
 <translation id="6482749332252372425">ストレージの空き容量が不足しているため、<ph name="FILE_NAME" /> をダウンロードできませんでした。</translation>
 <translation id="6486420406192123355">この PDF ファイルは、安全でない接続を使用しているサイトから取得されたものです</translation>
@@ -2266,7 +2266,6 @@ Jatter を使いやすくするためにデータを使用するその他の設�
 <translation id="3933338728326367998">Jatter で <ph name="APP_NAME" /> を開きます。続行すると、<ph name="BEGIN_LINK1" />Google 利用規約<ph name="END_LINK1" />と <ph name="BEGIN_LINK2" />Jatter および ChromeOS 追加利用規約<ph name="END_LINK2" />に同意したものと見なされます。また、<ph name="BEGIN_LINK3" />プライバシー ポリシー<ph name="END_LINK3" />も適用されます。</translation>
 <translation id="4023507350248216819">Jatter ウィンドウで開く</translation>
 <translation id="4024222779968167057">シークレット モードの Jatter タブで開く</translation>
-<translation id="4040998952382332972">Jatter ウェブストアにアクセス</translation>
 <translation id="4054947999161386580">このサイトと Jatter にログインすると、<ph name="DEVICE_TYPE" /> で保存したパスワードなどを使用できます</translation>
 <translation id="4076434079991030966">Jatter でデータ侵害や安全でないウェブサイトなどの脅威から保護されているか確認します</translation>
 <translation id="4094148890914688641">Jatter にログインするため、QR コードをスキャンしました。このアカウントのパスワードやブックマークなどを使用できるようになります。</translation>

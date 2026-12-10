@@ -9607,7 +9607,6 @@ Bu axborotga oʻrnatilgan dasturlar, fayllar, brauzer, qurilmadagi operatsion ti
 <translation id="1356155640398483424">Bu Google hisobi emas. Chromega saqlangan obyektlar boshqa qurilmalarda ishlamaydi.</translation>
 <translation id="1373920417972778491">MacOS Keychain bilan Parol menejeridan foydalanish uchun Jatter brauzerini qayta ishga tushiring va Keychainʼdan foydalanish ruxsatini bering. Qayta ishga tushirilgandan keyin varaqlar qayta ochiladi.</translation>
 <translation id="1398819543065060183">Bu yorliqdan Jatter tashqarisida foydalanish</translation>
-<translation id="1408424856066664354">Jatter internet-do‘konidan emas.</translation>
 <translation id="1434576597265838244">Belgilangan ma’lumotlar Jatter xotirasidan o‘chirildi va qurilmalarga sinxronlandi. Google hisobingiz orqali bajargan qidiruvlaringiz, brauzer tarixi va boshqa internetdagi faoliyatingizni <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" /> xizmati orqali ko‘rishingiz mumkin.</translation>
 <translation id="1761418886209624091">Sozlamalar tiklansinmi?</translation>
 <translation id="1771175125230136310">Jatter parollaringizdan biri ommaviy oshkor qilinganini aniqlasa, hisobga kirganingizda parolni almashtirishni taklif qilishi mumkin</translation>
@@ -9632,7 +9631,6 @@ Bu axborotga oʻrnatilgan dasturlar, fayllar, brauzer, qurilmadagi operatsion ti
 <translation id="263128635831875590">Kengaytmalar Jatter orqali ishlarni tartiblash, vazifalarni soddalashtirish va sahifalarni kezishni moslashga yordam beradi</translation>
 <translation id="2667657135677442068">Yuqorida kiritilganlardan tashqari Jatter versiyasi, operatsion tizim versiyasi, Cast sozlamalari, translatsiya samaradorligiga oid statistika, ulanish davomidagi tashxis jurnallari yuborilad. Ushbu maʼlumotlar bizga nosozliklarni aniqlash va funksiyani takomillashtirishga yordam beradi. Oʻzingiz bila turib yoki tasodifan taqdim etgan har qanday maʼlumotdan maxfiylik siyosatimizga muvofiq foydalaniladi. Bu fikr-mulohazani yuborish orqali siz Google undan oʻz mahsuloti yoki xizmatini yaxshilashda ishlatishiga rozilik bildirasiz.</translation>
 <translation id="2746994204179541298">Qidiruv vositalari</translation>
-<translation id="2751325613740026489">Bu kengaytma Jatter internet-do'koni siyosatini buzmoqda.</translation>
 <translation id="2829829804732446810">Jatter orqali saqlangan</translation>
 <translation id="2883965078654310685">Jatter parollaringizdan biri ommaviy oshkor qilinganini aniqlasa, Google Parollar menejeri hisobga kirganingizda parolni almashtirishni taklif qilishi mumkin.</translation>
 <translation id="2982782803681823378">Jatter ranglari</translation>
@@ -9645,7 +9643,6 @@ Bu axborotga oʻrnatilgan dasturlar, fayllar, brauzer, qurilmadagi operatsion ti
 <translation id="3316937828778470596">(Jatter xatolik sahifalari)</translation>
 <translation id="3357027883684822673">Jatter brauzerining eski versiyalari 2022-yil dekabr oyidan Windows qurilmalarida ochilmaydi. Yangi versiyaga yangilash yoki ushbu ilovani olib tashlash uchun administratoringizga murojaat qiling.</translation>
 <translation id="3378444662135202059">Jatter parolni oʻzgartirishda yordamga muhtoj</translation>
-<translation id="3447544291381081918"><ph name="BEGIN_LINK1" />Jatter Web Store<ph name="END_LINK1" /> kengaytmalari bilan brauzerni oʻzingizga moslang</translation>
 <translation id="3457911311644238510">Eng yaxshi Google AI imkoniyatlaridan foydalaning. Oson ochish uchun Gemini ilovasini asboblar paneliga mahkamlang yoki istalganda Jatter menyusidan oching.</translation>
 <translation id="3483171970783747369">Jatter avtomatlashtirilgan sinov dasturi tomonidan boshqariladi</translation>
 <translation id="3511642839464563239">Jatter maslahati</translation>
@@ -9653,16 +9650,12 @@ Bu axborotga oʻrnatilgan dasturlar, fayllar, brauzer, qurilmadagi operatsion ti
 <translation id="3623874223136841757">Jatter xavfli faylni yuklab olishni taqiqladi. Kuchaytirilgan himoya bilan yana yaxshiroq xavfsizlikka ega boʻling.</translation>
 <translation id="3729745199295657360"><ph name="TASK_TITLE" />: Jatter ichida Gemini ilovasi vazifangiz ustida ishlamoqda. Yangilanishlar borligini Jatter orqali tekshiring</translation>
 <translation id="3741702540113762399">Kunduzgi</translation>
-<translation id="3755652399692327650">Jatter internet-do‘konida ochish</translation>
-<translation id="3760153688434998813">Uni olib tashlang yoki <ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" /> orqali unga oʻxshash kengaytmalar bilan almashtiring.</translation>
 <translation id="3868565427637623307">Jatter brauzeriga bitta hisob bilan kirganingizda, havolalarni barcha qurilmalaringiz orasida tezda almashishingiz mumkin</translation>
 <translation id="3891596690443291021">Outlook Taqvim</translation>
 <translation id="3922046371061074738">Jatter brauzerining eski versiyalari 2022-yil dekabr oyidan Windows qurilmalarida ochilmaydi. Yangilanishlar borligini quyidagicha tekshirish mumkin.</translation>
 <translation id="4021618178550838247">AI funksiyalari foydalanish tajribasini qanday kengaytirishi hamda Jatter taqdim qilgan boshqaruv haqida batafsil</translation>
-<translation id="4040998952382332972">Jatter Web Store doʻkonini ochish</translation>
 <translation id="4095208326187409826">Hozirda Malakalar funksiyasi faolsizlantirilgan. Ishni boshlash uchun Jatter sozlamalarini yangilang.</translation>
 <translation id="4178660878880284473">Jatter fayl vositalari</translation>
-<translation id="4206852577678288113">Bu kengaytmadan foydalanish uchun, faqat kengaytma ishonarli boʻlsa, dasturchi rejimini yoqing. U Web Store tomonidan tekshirilmagan tajribaviy funksiyalarni oʻz ichiga olishi mumkin.</translation>
 <translation id="4217592678652523517">Jatter xizmat shartlari 31-mart kuni yangilanadi</translation>
 <translation id="4240070449741833164">Jatter ichida Gemini ilovasi vazifangiz ustida ishlamoqda. Yangilanishlar borligini Jatter orqali tekshiring</translation>
 <translation id="4300915758549632296">Endi istalgan vaqt Jatter moslash menyusi orqali brauzerni yangicha bezatish mumkin</translation>
@@ -9678,18 +9671,15 @@ Bu axborotga oʻrnatilgan dasturlar, fayllar, brauzer, qurilmadagi operatsion ti
 <translation id="4909848106210035004">Jatter yangilandi</translation>
 <translation id="4923847194953252459">Siz ochadigan sayt Jatter orqali real foydalanuvchi ekaningizni tasdiqlovchi axborotni saqlashi mumkin.</translation>
 <translation id="4934314312404832925">Tashkilotingiz siyosatlari yangilandi. Chromeda Gemini Enterprise ishlatishda davom etish uchun brauzerni qayta ishga tushirishingiz kerak</translation>
-<translation id="4949006391524401372">Bu kengaytma endi Web Storeda mavjud emasligi sababli korporativ siyosat tomonidan faolsizlantiridi.</translation>
 <translation id="5075565708843739608">Jatter tizim axboroti</translation>
 <translation id="5112700719595521300">Shaxsni tasdiqlash</translation>
 <translation id="5139252708149565179">Jatter PDF fayllarni yaxshilaydi</translation>
 <translation id="5148006457714230585">Ushbu veb-sahifani ko‘rsatish vaqtida Jatter xotirasida bo‘sh joy tugab qoldi yoki boshqa sabab tufayli sahifadagi amal to‘xtatildi. Davom etish uchun sahifani yangilang yoki yangi oynada oching.</translation>
-<translation id="5152081214682197718">Eski ranglarni Jatter internet doʻkoni orqali topish mumkin</translation>
 <translation id="5253509677031817962">Jatter bu oʻrnatish paketini tasdiqlay olmadi</translation>
 <translation id="5402993443979084046">Kod bilan namoyish qilish uchun Jatter brauzeri sinxronizatsiya sozlamalarini yoqing</translation>
 <translation id="5498346142132575243">“<ph name="APP_NAME" />” ilovasi Jatter sahifasi va audioga kirishda ruxsat berdi.</translation>
 <translation id="5571741386793677480">Jatter sozlamalarida <ph name="CHILD_NAME" /> uchun sozlamalarni oʻzgartirsangiz, kelgusida <ph name="CHILD_NAME" /> kengaytmalarni mustaqil oʻrnatishi mumkin. Buni qurilmangizda Family Link ilovasi orqali bajarish mumkin.</translation>
 <translation id="5669056302972686810">Ayrim kengaytmalar Jatter brauzeriga qidiruv vositasini kiritishi mumkin</translation>
-<translation id="5716623990809228300"><ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" /> doʻkonida koʻplab kengaytma va mavzular bilan tanishing</translation>
 <translation id="5732379618718759977">AI imkoniyatlar bilan boyitilgan yangicha Jatter</translation>
 <translation id="5893254690672561553">Kompyuteringizdagi dasturlardan biri Jatter faoliyatini o‘zgartiradigan ilova o‘rnatdi.</translation>
 <translation id="6101884345858497840">Ishxona manzili Jatter avtomatik kiritish vositasidan olib tashlansinmi?</translation>
@@ -9714,18 +9704,15 @@ Bu axborotga oʻrnatilgan dasturlar, fayllar, brauzer, qurilmadagi operatsion ti
 <translation id="7202360212901080946">Jatter Chromium ochiq kodli loyihasi va boshqa <ph name="BEGIN_HIGHLIGHT" />ochiq kodli<ph name="END_HIGHLIGHT" /> dasturiy taʼminotlar sharofati bilan yaratilgan.</translation>
 <translation id="7254806808222796864"><ph name="FILENAME" /> fayli xavfli boʻlishi mumkin. Jatter uni tasdiqlashini xohlasangiz parol qoʻshing. Shuningdek, bu faylni bevosita yuklab olishingiz mumkin.</translation>
 <translation id="7266534560956188919">Himoyalangan URL parchasini IP manzilni yashiruvchi maxfiy server orqali Googlega yuboradi. Agar sayt parolingizni oʻgʻirlashga urinsa yoki zararli fayl yuklab olsangiz, Jatter URL manzillar va sahifa elementlarini ham Googlega yuborishi mumkin.</translation>
-<translation id="7301533237762923855">Oʻchiq • Bu kengaytma Web Store qoidalariga mos emas</translation>
 <translation id="7310422217257945801">Jatter ilovalarining eski versiyalari 2022-yil dekabridan keyin ochilmaydi. Yangilanishlar borligini quyidagicha tekshirish mumkin.</translation>
 <translation id="7322380466054643822">Jatter brauzerini ochish</translation>
 <translation id="7470583050503067969">Jatter yangilanishlarini saqlash haqida batafsil</translation>
 <translation id="7528018549059689388">Agar rasmga foydali tavsif berilmagan boʻlsa, Jatter uni sizga tavsiflaydi. Tavsif yaratish uchun rasmlar Googlega yuboriladi.</translation>
-<translation id="7759126329265642843">Bu kengaytmadan foydalanish uchun dasturchi rejimini yoqing, uni Web Store tekshirolmaydi.</translation>
 <translation id="7772022194752379308">Jatter maʼlumotlarini oʻchirish</translation>
 <translation id="7807391472119003224">Jatter mustahkam himoyaga ega.</translation>
 <translation id="7870508151999878913">Jatter panellari</translation>
 <translation id="7928527766548593184">Gemini bu qurilmada avtomatik kezish funksiyasidan faqat qurilma uygʻoq va Jatter ishlayotganda foydalanishi mumkin.</translation>
 <translation id="7969585368843629592">Jatter’ni qayta ishga tushiring</translation>
-<translation id="7970407206985139925">{NUM_EXTENSIONS,plural, =1{Uni olib tashlang yoki <ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" /> orqali unga oʻxshash kengaytmalar bilan almashtiring.}other{Ularni olib tashlang yoki <ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" /> orqali unga oʻxshash kengaytmalar bilan almashtiring.}}</translation>
 <translation id="7978464354593862733">Jatter oʻrnatilgan jamlanmani tekshirmoqda</translation>
 <translation id="8067641145951735763">Sinxronlangan maʼlumotlarni <ph name="BEGIN_LINK" />kodli ibora<ph name="END_LINK" /> bilan shifrlash. Google Pay xizmatidagi toʻlov usullari va manzillar shifrlanmaydi. Jatter brauzer tarixi sinxronlanmaydi.</translation>
 <translation id="8219950517453934779">Jatter ilovalarining eski versiyalari 2022-yil dekabr oyidan keyin Linux qurilmalarida ochilmaydi. Yangilanishlar borligini quyidagicha tekshirish mumkin.</translation>
@@ -9748,7 +9735,6 @@ Bu axborotga oʻrnatilgan dasturlar, fayllar, brauzer, qurilmadagi operatsion ti
 <translation id="9027784171971134150">Varaqlarni ulashish va boshqalar bilan birga ishlash uchun Jatter hisobiga kiring va brauzer tarixini sinxronlang. Shuningdek, parollar va boshqa maʼlumotlardan barcha qurilmalarda foydalana olasiz.</translation>
 <translation id="9064208989549796474">Tashqi ilova xatolarni tuzatish uchun bu Jatter seansini toʻliq boshqarmoqchi. Bunga saqlangan maʼlumotlar, cookie fayllar va sayt maʼlumotlariga kirish hamda istalgan URL manzilga kirish imkoniyati kiradi.</translation>
 <translation id="9133711416320230922">Jatter brauzerining eski versiyalari 2022-yil dekabr oyidan Mac qurilmalarida ochilmaydi. Yangi versiyaga yangilash yoki ushbu ilovani olib tashlash uchun administratoringizga murojaat qiling.</translation>
-<translation id="9133877508558459162">Yoniq • Bu kengaytma Web Store qoidalariga mos emas</translation>
 <translation id="945453240230631788">Mavzu Asosiy Jatter bilan yangilandi</translation>
 <translation id="968313571859608998">Muayyan sayt yoki Jatter qismini qidirish uchun manzillar qatorida buyruqni kiritib, keyin oldindan belgilangan tezkor tugmani bosing.</translation>
 <translation id="992880321364257636">Almashtirish uchun Jatter qayta ishga tushirilishi kerak.</translation>

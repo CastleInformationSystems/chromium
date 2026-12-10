@@ -1816,8 +1816,8 @@ are declared in tools/grit/grit_args.gni.
         <message name="IDS_EXTENSIONS_SUBMENU" desc="The extensions menu in the app menu (title case).">
           &amp;Extensions
         </message>
-        <message name="IDS_EXTENSIONS_SUBMENU_CHROME_WEBSTORE_ITEM" desc="The text for the link in the extensions menu, in the app menu, to visit the Jatter Web Store to get more extensions (title case).">
-          Visit Jatter Web Store
+        <message name="IDS_EXTENSIONS_SUBMENU_CHROME_WEBSTORE_ITEM" desc="The text for the link in the extensions menu, in the app menu, to visit the Chrome Web Store to get more extensions (title case).">
+          Visit Chrome Web Store
         </message>
         <message name="IDS_SHOW_PERFORMANCE" desc="The text label of the Performance menu item">
           Performance
@@ -1859,8 +1859,8 @@ are declared in tools/grit/grit_args.gni.
           &amp;Extensions
         </message>
 
-        <message name="IDS_EXTENSIONS_SUBMENU_CHROME_WEBSTORE_ITEM" desc="In Title Case: The text for the link in the extensions menu, in the app menu, to visit the Jatter Web Store to get more extensions.">
-          Visit Jatter Web Store
+        <message name="IDS_EXTENSIONS_SUBMENU_CHROME_WEBSTORE_ITEM" desc="In Title Case: The text for the link in the extensions menu, in the app menu, to visit the Chrome Web Store to get more extensions.">
+          Visit Chrome Web Store
         </message>
         <message name="IDS_SHOW_PERFORMANCE" desc="In Title Case: The text label of the Performance menu item">
           Performance
@@ -5129,7 +5129,7 @@ are declared in tools/grit/grit_args.gni.
       <message name="IDS_EXTENSION_PROMPT_NO_RATINGS_ACCESSIBLE_TEXT" desc="The text read by a screen reader for the ratings section of an extension prompt when there haven't been any user ratings for the extension.">
         Not yet rated by any users.
       </message>
-      <message name="IDS_EXTENSION_PROMPT_STORE_LINK" desc="Anchor text for link to Jatter Web Store in app or extension installation dialog">
+      <message name="IDS_EXTENSION_PROMPT_STORE_LINK" desc="Anchor text for link to Chrome Web Store in app or extension installation dialog">
         Open in Web Store
       </message>
 
@@ -5713,7 +5713,7 @@ are declared in tools/grit/grit_args.gni.
           <message name="IDS_EXTENSIONS_CONTEXT_MENU_UNPIN_FROM_TOOLBAR" desc="The label in an extension's context menu that the user can click to unpin the extension from the toolbar (sentence case).">
             Unpin from toolbar
           </message>
-          <message name="IDS_EXTENSIONS_CONTEXT_MENU_RATE_IT" desc="The label in an extension's context menu that the user can click to rate the extension on the Jatter Web Store (sentence case).">
+          <message name="IDS_EXTENSIONS_CONTEXT_MENU_RATE_IT" desc="The label in an extension's context menu that the user can click to rate the extension on the Chrome Web Store (sentence case).">
             Rate it...
           </message>
           <message name="IDS_EXTENSIONS_OPTIONS_MENU_ITEM" desc="The text for the options menu item in context menus (sentence case).">
@@ -5790,7 +5790,7 @@ are declared in tools/grit/grit_args.gni.
           <message name="IDS_EXTENSIONS_CONTEXT_MENU_UNPIN_FROM_TOOLBAR" desc="The label in an extension's context menu that the user can click to unpin the extension from the toolbar (sentence case).">
             Unpin from Toolbar
           </message>
-          <message name="IDS_EXTENSIONS_CONTEXT_MENU_RATE_IT" desc="The label in an extension's context menu that the user can click to rate the extension on the Jatter Web Store (title case).">
+          <message name="IDS_EXTENSIONS_CONTEXT_MENU_RATE_IT" desc="The label in an extension's context menu that the user can click to rate the extension on the Chrome Web Store (title case).">
             Rate It...
           </message>
           <message name="IDS_EXTENSIONS_OPTIONS_MENU_ITEM" desc="The text for the options menu item in context menus (title case).">
@@ -5982,7 +5982,7 @@ Keep your key file in a safe place. You will need it to create new versions of y
       <message name="IDS_EXTENSION_PROMPT_UNINSTALL_TRIGGERED_BY_EXTENSION" desc="Text in uninstall-extension dialog that indicates the uninstall was triggered by another extension (the name of the extension being uninstalled is already present in the dialog title).">
         "<ph name="TRIGGERING_EXTENSION_NAME">$1<ex>Extension Manager</ex></ph>" would like to remove this extension.
       </message>
-      <message name="IDS_EXTENSION_WEB_STORE_TITLE_SHORT" desc="Shortened version of text for the Jatter Web Store">
+      <message name="IDS_EXTENSION_WEB_STORE_TITLE_SHORT" desc="Shortened version of text for the Chrome Web Store">
         Web Store
       </message>
       <message name="IDS_EXTENSIONS_SHOW_ALL" desc="Text for the link next to an extension permission that shows all details">
@@ -6024,7 +6024,7 @@ Keep your key file in a safe place. You will need it to create new versions of y
       </message>
 
       <message name="IDS_EXTENSIONS_ADDED_WITHOUT_KNOWLEDGE" desc="Text shown in the extensions settings for items that might have been forcefully added to Jatter without the user's knowledge">
-        This extension is not listed in the <ph name="IDS_EXTENSION_WEB_STORE_TITLE">$1<ex>Jatter Web Store</ex></ph> and may have been added without your knowledge.
+        This extension is not listed in the <ph name="IDS_EXTENSION_WEB_STORE_TITLE">$1<ex>Chrome Web Store</ex></ph> and may have been added without your knowledge.
       </message>
       <message name="IDS_EXTENSIONS_ADDED_WITHOUT_KNOWLEDGE_LEARN_MORE" desc="Text read by screen readers for a link labeled 'Learn more' that links to a Help article about disabled extensions.">
         Learn more about disabled extensions.
@@ -7719,8 +7719,8 @@ Keep your key file in a safe place. You will need it to create new versions of y
       <message name="IDS_NTP_CUSTOMIZE_CHROME_COLOR_SCHEME_MODE_SYSTEM_LABEL" desc="A color scheme mode option for browser system mode, which follows the OS color scheme mode in customize chrome side panel.">
         Device
       </message>
-      <message name="IDS_NTP_CUSTOMIZE_CHROME_WEBSTORE_LABEL" desc="The message that prompts user to customize Jatter with Jatter webstore.">
-        Customize your browser even more with extensions from the <ph name="BEGIN_LINK1">&lt;a href="#" id="chromeWebstoreLink"&gt;</ph>Jatter Web Store<ph name="END_LINK1">&lt;/a&gt;</ph>
+      <message name="IDS_NTP_CUSTOMIZE_CHROME_WEBSTORE_LABEL" desc="The message that prompts user to customize Jatter with Chrome webstore.">
+        Customize your browser even more with extensions from the <ph name="BEGIN_LINK1">&lt;a href="#" id="chromeWebstoreLink"&gt;</ph>Chrome Web Store<ph name="END_LINK1">&lt;/a&gt;</ph>
       </message>
       <message name="IDS_NTP_SHOW_MORE_BUTTON_LABEL" desc="Label for a button that allows the user to see more most visited tiles on the New Tab Page.">
         Show more
@@ -7737,17 +7737,17 @@ Keep your key file in a safe place. You will need it to create new versions of y
       <message name="IDS_NTP_THREADS_NEW_SEARCH_LABEL" desc="Label for starting a new AI Mode query.">
         Start new search
       </message>
-      <message name="IDS_NTP_WEBSTORE_SHOPPING_CATEOGRY_LABEL" desc="The message displayed on the button that redirects users to the 'shopping' category page of the Jatter webstore.">
+      <message name="IDS_NTP_WEBSTORE_SHOPPING_CATEOGRY_LABEL" desc="The message displayed on the button that redirects users to the 'shopping' category page of the Chrome webstore.">
         Find coupons
       </message>
-      <message name="IDS_NTP_WEBSTORE_WRITTING_HELP_COLLECTION_LABEL" desc="The message displayed on the button that redirects users to the 'writing help' collection page of the Jatter webstore.">
+      <message name="IDS_NTP_WEBSTORE_WRITTING_HELP_COLLECTION_LABEL" desc="The message displayed on the button that redirects users to the 'writing help' collection page of the Chrome webstore.">
         Get writing help
       </message>
-       <message name="IDS_NTP_WEBSTORE_PRODUCTIVITY_CATEOGRY_LABEL" desc="The message displayed on the button that redirects users to the 'productivity' category page of the Jatter webstore.">
+       <message name="IDS_NTP_WEBSTORE_PRODUCTIVITY_CATEOGRY_LABEL" desc="The message displayed on the button that redirects users to the 'productivity' category page of the Chrome webstore.">
         Increase your productivity
       </message>
-      <message name="IDS_NTP_WEBSTORE_TOAST_MESSAGE" desc="The message displayed on the New Tab Page toast that directs users to the Jatter webstore themes.">
-        You can find older colors in the Jatter Web Store
+      <message name="IDS_NTP_WEBSTORE_TOAST_MESSAGE" desc="The message displayed on the New Tab Page toast that directs users to the Chrome webstore themes.">
+        You can find older colors in the Chrome Web Store
       </message>
       <message name="IDS_NTP_WEBSTORE_TOAST_BUTTON_TEXT" desc="The text displayed in the New Tab Page webstore themes toast button">
         Find themes
@@ -10590,7 +10590,7 @@ Keep your key file in a safe place. You will need it to create new versions of y
       <message name="IDS_EXTENSIONS_ZERO_STATE_PROMO_CUSTOM_ACTION_IPH_DESCRIPTION" desc="Body text shown on the promotional UI appearing when the user has no extensions installed.">
          Extensions are add-ons to Jatter that can help you stay organized, simplify tasks, and customize your browsing
       </message>
-      <message name="IDS_EXTENSIONS_ZERO_STATE_PROMO_CUSTOM_ACTION_IPH_ACCEPT" desc="Text on the custom action button that opens a new tab to the Jatter Web Store.">
+      <message name="IDS_EXTENSIONS_ZERO_STATE_PROMO_CUSTOM_ACTION_IPH_ACCEPT" desc="Text on the custom action button that opens a new tab to the Chrome Web Store.">
          Discover extensions
       </message>
       <message name="IDS_POWER_BOOKMARKS_SIDE_PANEL_PROMO_PINNING" desc="Text shown on promotional UI appearing next to the side panel button, which encourages users to view their bookmarks there when Side Panel Pinning is enabled.">
@@ -13069,7 +13069,7 @@ Check your passwords anytime in <ph name="GOOGLE_PASSWORD_MANAGER">$1<ex>Passwor
         </message>
         <!-- Extension install location strings -->
         <message name="IDS_EXTENSIONS_INSTALL_LOCATION_UNKNOWN" desc="The text explaining the the installation location is unknown.">
-          Not from Jatter Web Store.
+          Not from Chrome Web Store.
         </message>
         <message name="IDS_EXTENSIONS_INSTALL_LOCATION_3RD_PARTY" desc="The text explaining the the installation came from a 3rd party app.">
           Installed by a third party.
@@ -13088,8 +13088,8 @@ Check your passwords anytime in <ph name="GOOGLE_PASSWORD_MANAGER">$1<ex>Passwor
         <message name="IDS_EXTENSIONS_BLOCKLISTED_SECURITY_VULNERABILITY" desc="The text explaining the reason for disabling extension or app. The extension in question has a security vulnerability.">
           This extension contains a serious security vulnerability.
         </message>
-        <message name="IDS_EXTENSIONS_BLOCKLISTED_CWS_POLICY_VIOLATION" desc="The text explaining the reason for disabling extension or app. The extension in question violates Jatter Web Store policy.">
-          This extension violates the Jatter Web Store policy.
+        <message name="IDS_EXTENSIONS_BLOCKLISTED_CWS_POLICY_VIOLATION" desc="The text explaining the reason for disabling extension or app. The extension in question violates Chrome Web Store policy.">
+          This extension violates the Chrome Web Store policy.
         </message>
         <message name="IDS_EXTENSIONS_BLOCKLISTED_POTENTIALLY_UNWANTED" desc="The text explaining the reason for disabling extension or app. The extension in question might have been installed without user consent.">
           Disabled by Jatter. This extension may be unsafe.

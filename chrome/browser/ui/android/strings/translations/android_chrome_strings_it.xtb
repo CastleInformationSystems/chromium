@@ -1412,7 +1412,7 @@ Ad esempio, alcuni siti web potrebbero rispondere alla richiesta mostrando annun
 <translation id="6473086018775716761">Elenco di opzioni di condivisione aperto nella parte inferiore dello schermo.</translation>
 <translation id="6475951671322991020">Scarica video</translation>
 <translation id="6477928892249167417">Questi siti sembrano importanti per te:</translation>
-<translation id="6479881432656947268">Visita il Jatter Web Store</translation>
+<translation id="6479881432656947268">Visita il Chrome Web Store</translation>
 <translation id="6481963882741794338">Collega Jatter e altri servizi Google per la personalizzazione e altri scopi</translation>
 <translation id="6482749332252372425">Download di <ph name="FILE_NAME" /> non riuscito a causa dello spazio di archiviazione insufficiente.</translation>
 <translation id="6486420406192123355">Questo file PDF proviene da un sito che utilizza una connessione non sicura</translation>
@@ -2271,7 +2271,6 @@ Per modificare questa impostazione, <ph name="BEGIN_LINK" />elimina i dati di Ja
 <translation id="3933338728326367998"><ph name="APP_NAME" /> si aprirà in Jatter. Se continui, accetti i <ph name="BEGIN_LINK1" />Termini di servizio di Google<ph name="END_LINK1" /> e i <ph name="BEGIN_LINK2" />Termini di servizio aggiuntivi di Jatter e ChromeOS<ph name="END_LINK2" />. Si applicano anche le <ph name="BEGIN_LINK3" />Norme sulla privacy<ph name="END_LINK3" />.</translation>
 <translation id="4023507350248216819">Apri in finestra di Jatter</translation>
 <translation id="4024222779968167057">Apri in una scheda Incognito di Jatter</translation>
-<translation id="4040998952382332972">Visita il Jatter Web Store</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />, <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> Jatter ha rimosso queste autorizzazioni perché non hai visitato il sito di recente</translation>
 <translation id="4054947999161386580">Accedi a questo sito e a Jatter per trovare le tue password e altri dati del <ph name="DEVICE_TYPE" /></translation>
 <translation id="4076434079991030966">Jatter può contribuire a proteggerti da violazioni dei dati, siti web non sicuri e non solo</translation>

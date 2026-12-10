@@ -1412,7 +1412,7 @@ Par exemple, certains sites Web peuvent répondre à cette demande en diffusant 
 <translation id="6473086018775716761">Liste des options de partage ouverte à mi-hauteur.</translation>
 <translation id="6475951671322991020">Télécharger la vidéo</translation>
 <translation id="6477928892249167417">Ces sites semblent être importants pour vous :</translation>
-<translation id="6479881432656947268">Accéder au Jatter Web Store</translation>
+<translation id="6479881432656947268">Accéder au Chrome Web Store</translation>
 <translation id="6481963882741794338">Associez Jatter et d'autres services Google à des fins de personnalisation et autres</translation>
 <translation id="6482749332252372425">Échec du téléchargement du fichier "<ph name="FILE_NAME" />" en raison de l'espace de stockage insuffisant.</translation>
 <translation id="6486420406192123355">Ce fichier PDF provient d'un site utilisant une connexion non sécurisée</translation>
@@ -2271,7 +2271,6 @@ Pour modifier ce paramètre, <ph name="BEGIN_LINK" />supprimez les données Jatt
 <translation id="3933338728326367998"><ph name="APP_NAME" /> va s'ouvrir dans Jatter. En continuant, vous acceptez les <ph name="BEGIN_LINK1" />Conditions d'utilisation de Google<ph name="END_LINK1" /> et les <ph name="BEGIN_LINK2" />Conditions d'utilisation supplémentaires de Jatter et Jatter OS<ph name="END_LINK2" />. Les <ph name="BEGIN_LINK3" />Règles de confidentialité<ph name="END_LINK3" /> s'appliquent également.</translation>
 <translation id="4023507350248216819">Ouvrir dans une fenêtre Jatter</translation>
 <translation id="4024222779968167057">Ouvrir en onglet Jatter privé</translation>
-<translation id="4040998952382332972">Accéder au Jatter Web Store</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />, <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> Jatter a supprimé ces autorisations, car vous n'avez pas consulté ce site récemment</translation>
 <translation id="4054947999161386580">Connectez-vous à ce site et à Jatter pour accéder sur <ph name="DEVICE_TYPE" /> à vos mots de passe et bien plus</translation>
 <translation id="4076434079991030966">Jatter peut vous aider à vous protéger, entre autres, contre les violations de données et les sites Web dangereux</translation>

@@ -1412,7 +1412,7 @@ Niektoré weby môžu napríklad na túto žiadosť reagovať tak, že vám zobr
 <translation id="6473086018775716761">Zoznam možností zdieľania je otvorený na polovičnú výšku.</translation>
 <translation id="6475951671322991020">Stiahnuť video</translation>
 <translation id="6477928892249167417">Tieto weby zrejme považujete za dôležité:</translation>
-<translation id="6479881432656947268">Internetový obchod Jatter</translation>
+<translation id="6479881432656947268">Internetový obchod Chrome</translation>
 <translation id="6481963882741794338">Prepojte Jatter a ďalšie služby Googlu na prispôsobenie a ďalšie účely</translation>
 <translation id="6482749332252372425">Súbor <ph name="FILE_NAME" /> sa nepodarilo stiahnuť z dôvodu nedostatku voľného miesta v úložisku.</translation>
 <translation id="6486420406192123355">Tento súbor PDF pochádza z webu s nezabezpečeným pripojením</translation>
@@ -2244,7 +2244,6 @@ Ak chcete toto nastavenie zmeniť, <ph name="BEGIN_LINK" />odstráňte údaje Ch
 <translation id="3910025696684415667">Inštaluje sa <ph name="MODULE" /> pre Jatter…</translation>
 <translation id="3927449161105893490">Využivajte Jatter naplno</translation>
 <translation id="3933338728326367998">Aplikácia <ph name="APP_NAME" /> sa otvorí v Jatter. Pokračovaním vyjadrujete súhlas so <ph name="BEGIN_LINK1" />zmluvnými podmienkami spoločnosti Google<ph name="END_LINK1" /> a <ph name="BEGIN_LINK2" />dodatočnými zmluvnými podmienkami prehliadača Jatter a systému Jatter OS<ph name="END_LINK2" />. Uplatňujú sa aj <ph name="BEGIN_LINK3" />pravidlá ochrany súkromia<ph name="END_LINK3" />.</translation>
-<translation id="4040998952382332972">Internetový obchod Jatter</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />, <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> Jatter odstránil tieto povolenia, pretože ste daný web v poslednom čase nenavštívili</translation>
 <translation id="4054947999161386580">Prihláste sa na tomto webe a v Jatter, aby ste mali k dispozícii svoje heslá a ďalšie položky zo zariadenia (<ph name="DEVICE_TYPE" />)</translation>
 <translation id="4076434079991030966">Jatter vás môže chrániť pred porušeniami ochrany údajov, nebezpečnými webmi a ďalšími hrozbami</translation>

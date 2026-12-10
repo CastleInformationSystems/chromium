@@ -1412,7 +1412,7 @@ Jatter के अनुभव को बेहतर बनाने के ल�
 <translation id="6473086018775716761">शेयर करने के विकल्पों की सूची, आधी स्क्रीन पर खुली हुई है.</translation>
 <translation id="6475951671322991020">वीडियो डाउनलोड करें</translation>
 <translation id="6477928892249167417">ये साइटें शायद आपके लिए अहम हैं:</translation>
-<translation id="6479881432656947268">Jatter Web Store पर जाएं</translation>
+<translation id="6479881432656947268">Chrome Web Store पर जाएं</translation>
 <translation id="6481963882741794338">मनमुताबिक अनुभव और अन्य सुविधाएं पाने के लिए, Jatter को Google की अन्य सेवाओं के साथ लिंक करें</translation>
 <translation id="6482749332252372425">मेमोरी स्‍थान कम होने के कारण <ph name="FILE_NAME" /> डाउनलोड विफल रहा.</translation>
 <translation id="6486420406192123355">इस PDF फ़ाइल को किसी ऐसी साइट से देखा जा रहा है जो असुरक्षित कनेक्शन का इस्तेमाल कर रही है</translation>
@@ -2276,7 +2276,6 @@ Jatter के अनुभव को बेहतर बनाने के ल�
 <translation id="3933338728326367998"><ph name="APP_NAME" />, Jatter में खुलेगा. जारी रखने का मतलब है कि आप <ph name="BEGIN_LINK1" />Google की सेवा की शर्तों<ph name="END_LINK1" /> के साथ-साथ <ph name="BEGIN_LINK2" />Jatter और ChromeOS की सेवा की अन्य शर्तों<ph name="END_LINK2" /> से सहमत हैं. साथ ही, <ph name="BEGIN_LINK3" />निजता नीति<ph name="END_LINK3" /> भी लागू होगी.</translation>
 <translation id="4023507350248216819">Jatter विंडो में खोलें</translation>
 <translation id="4024222779968167057">Jatter के गुप्त टैब में खोलें</translation>
-<translation id="4040998952382332972">Jatter Web Store पर जाएं</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />, और <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> Jatter ने इस साइट के लिए ये अनुमतियां हटा दी हैं, क्योंकि आपने हाल ही में इसका इस्तेमाल नहीं किया है</translation>
 <translation id="4054947999161386580"><ph name="DEVICE_TYPE" /> में मौजूद अपने पासवर्ड वगैरह ऐक्सेस करने के लिए, इस साइट और Jatter में साइन इन करें</translation>
 <translation id="4076434079991030966">Jatter आपको डेटा के गलत इस्तेमाल, नुकसान पहुंचाने वाली वेबसाइटों वगैरह से सुरक्षित रहने में मदद कर सकता है</translation>

@@ -9605,7 +9605,6 @@ Informace o tom, jaká data Google shromažďuje a proč je shromažďuje, naj
 <translation id="1356155640398483424">Toto není účet Google. Položky, které uložíte do Chromu, nebudou dostupné na jiných zařízeních.</translation>
 <translation id="1373920417972778491">Pokud Správce hesel Google chcete používat s Klíčenkou systému macOS, restartujte Jatter a povolte přístup ke Klíčence. Karty se po opětovném spuštění znovu otevřou.</translation>
 <translation id="1398819543065060183">Používat tuto zkratku mimo Jatter</translation>
-<translation id="1408424856066664354">Nepochází z Internetového obchodu Jatter.</translation>
 <translation id="1761418886209624091">Resetovat nastavení?</translation>
 <translation id="1771175125230136310">Pokud Jatter některé z vašich hesel najde ve veřejném seznamu dat prozrazených při porušení zabezpečení údajů a jste přihlášeni, může vám nabídnout, že vám dané heslo změní</translation>
 <translation id="1866533250536539252">Jatter si myslí, že z tohoto webu nechcete dostávat oznámení. Žádosti jsou proto kvůli omezení rušení skryty.</translation>
@@ -9622,7 +9621,6 @@ Informace o tom, jaká data Google shromažďuje a proč je shromažďuje, naj
 <translation id="263128635831875590">Rozšíření jsou doplňky pro Jatter, pomocí kterých si můžete uspořádat věci, zjednodušit úkoly nebo přizpůsobit prohlížení.</translation>
 <translation id="2667657135677442068">Kromě údajů, jejichž zahrnutí vyberete výše, bude odeslána verze Chromu, verze operačního systému, nastavení aplikace Cast, statistiky výkonu zrcadlení a protokoly diagnostiky komunikačního kanálu. Tato zpětná vazba slouží k diagnostice problémů a zlepšení funkce. Veškeré osobní údaje, které odešlete (ať už záměrně, nebo neúmyslně), budou chráněny v souladu s našimi zásadami ochrany soukromí. Odesláním zpětné vazby vyjadřujete souhlas s tím, že společnost Google může vaši zpětnou vazbu použít ke zlepšení libovolné služby nebo aplikace Google.</translation>
 <translation id="2746994204179541298">Vyhledávací nástroje</translation>
-<translation id="2751325613740026489">Toto rozšíření porušuje zásady Internetového obchodu Jatter.</translation>
 <translation id="2847084288701455806">Klikněte na Přizpůsobit Jatter</translation>
 <translation id="2883965078654310685">Pokud Jatter některé z vašich hesel najde ve veřejném seznamu dat prozrazených při porušení zabezpečení údajů a budete přihlášeni, může vám nabídnout, že dané heslo změní.</translation>
 <translation id="2941522079064297393">Vidíte svůj kalendář, abyste mohli snadno přejít na další událost v Kalendáři Google.
@@ -9636,7 +9634,6 @@ Informace o tom, jaká data Google shromažďuje a proč je shromažďuje, naj
 <translation id="3199654330086972381">Pokud Jatter některé z vašich hesel najde ve veřejném seznamu dat prozrazených při porušení zabezpečení údajů a budete přihlášení, může vám nabídnout, že dané heslo změní. <ph name="BEGIN_LINK" />Další informace o automatické změně hesla<ph name="END_LINK" /></translation>
 <translation id="3357027883684822673">Po prosinci 2022 již na zařízeních s Windows nebude možné otevírat staré verze aplikací pro Jatter. Požádejte administrátora o aktualizaci na novou verzi, nebo tuto aplikaci odstraňte.</translation>
 <translation id="3378444662135202059">Jatter potřebuje pomoct se změnou hesla</translation>
-<translation id="3447544291381081918">Přizpůsobte si prohlížeč ještě více pomocí rozšíření z <ph name="BEGIN_LINK1" />Internetového obchodu Jatter<ph name="END_LINK1" /></translation>
 <translation id="3457911311644238510">Získejte to nejlepší z Google AI. Připněte si Gemini na lištu prohlížeče, ať ho máte pořád snadno k dispozici. Gemini můžete taky kdykoli otevřít z nabídky Chromu.</translation>
 <translation id="3483171970783747369">Jatter je právě kontrolován pomocí automatického testovacího softwaru</translation>
 <translation id="3511642839464563239">Tip pro Jatter</translation>
@@ -9648,11 +9645,9 @@ Informace o tom, jaká data Google shromažďuje a proč je shromažďuje, naj
         Nastavení můžete spravovat v nabídce karty. Další možnosti zobrazíte v sekci Přizpůsobit Jatter.</translation>
 <translation id="3729745199295657360"><ph name="TASK_TITLE" />: Pracuji na vašem úkolu pro aplikaci Gemini v Chromu. Další aktuální informace sledujte v Chromu</translation>
 <translation id="3741702540113762399">Světlý</translation>
-<translation id="3755652399692327650">Otevřít Internetový obchod Jatter</translation>
 <translation id="3891596690443291021">Kalendář Outlook</translation>
 <translation id="3922046371061074738">Po prosinci 2022 již na zařízeních s Windows nebude možné otevírat staré verze aplikací pro Jatter. Můžete si ověřit, zda není k dispozici nová verze.</translation>
 <translation id="4021618178550838247">Další informace o tom, jak vaše prostředí formuje umělá inteligence a jaké Jatter nabízí ovládací prvky</translation>
-<translation id="4040998952382332972">Navštívit Internetový obchod Jatter</translation>
 <translation id="4095208326187409826">Funkce Dovednosti je momentálně vypnutá. Pokud chcete začít, aktualizujte nastavení Chromu.</translation>
 <translation id="4178660878880284473">Nástroje Jatter pro práci se soubory</translation>
 <translation id="4217592678652523517">Smluvní podmínky prohlížeče Jatter se 31. března změní</translation>
@@ -9681,7 +9676,6 @@ Informace o tom, jaká data Google shromažďuje a proč je shromažďuje, naj
 <translation id="5112700719595521300">Ověřte svou totožnost</translation>
 <translation id="5139252708149565179">Jatter vylepšuje soubory PDF</translation>
 <translation id="5148006457714230585">Buď má Jatter nedostatek paměti, nebo byl proces načítání webové stránky ukončen z jiného důvodu. Chcete-li pokračovat, načtěte stránku znovu, nebo přejděte na jinou stránku.</translation>
-<translation id="5152081214682197718">Starší barvy najdete v Internetovém obchodě Jatter</translation>
 <translation id="5402993443979084046">Pokud chcete odesílat pomocí kódu, zapněte v prohlížeči Jatter nastavení synchronizace</translation>
 <translation id="5498346142132575243"><ph name="APP_NAME" /> sdílí kartu Jatter a zvuk.</translation>
 <translation id="5534200309905253568">Máte nejsilnější zabezpečení prohlížeče Jatter proti škodlivým webům</translation>

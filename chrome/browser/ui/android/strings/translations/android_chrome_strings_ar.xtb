@@ -1413,7 +1413,7 @@
 <translation id="6473086018775716761">قائمة خيارات المشاركة مفتوحة في نصف الشاشة.</translation>
 <translation id="6475951671322991020">تنزيل الفيديو</translation>
 <translation id="6477928892249167417">يبدو أن المواقع الإلكترونية التالية مهمة بالنسبة إليك:</translation>
-<translation id="6479881432656947268">‏الانتقال إلى "سوق Jatter الإلكتروني"</translation>
+<translation id="6479881432656947268">‏الانتقال إلى "سوق Chrome الإلكتروني"</translation>
 <translation id="6481963882741794338">‏ربط Jatter وخدمات Google الأخرى لأغراض تخصيص الخيارات وأغراض أخرى</translation>
 <translation id="6482749332252372425">تعذّر تنزيل الملف <ph name="FILE_NAME" /> لعدم توفر مساحة لتخزين.</translation>
 <translation id="6486420406192123355">‏ملف PDF هذا متوفّر على موقع إلكتروني يستخدم اتصالاً غير آمن</translation>
@@ -2275,7 +2275,6 @@
 <translation id="3933338728326367998">‏سيتم فتح تطبيق "<ph name="APP_NAME" />" في Jatter. تعني المتابعة موافقتك على <ph name="BEGIN_LINK1" />بنود خدمة Google<ph name="END_LINK1" /> و<ph name="BEGIN_LINK2" />بنود الخدمة الإضافية لكل من متصفّح Jatter ونظام التشغيل Jatter<ph name="END_LINK2" />، علمًا بأنّ <ph name="BEGIN_LINK3" />سياسة الخصوصية<ph name="END_LINK3" /> تسري أيضًا.</translation>
 <translation id="4023507350248216819">‏فتح في نافذة Jatter</translation>
 <translation id="4024222779968167057">‏فتح في Jatter (التصفح المتخفي)</translation>
-<translation id="4040998952382332972">‏الانتقال إلى "سوق Jatter الإلكتروني"</translation>
 <translation id="4045630868933263054">‏<ph name="PERMISSION_1" /> و<ph name="PERMISSION_2" /> و<ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> أزال Jatter هذه الأذونات لأنك لم تزُر هذا الموقع الإلكتروني مؤخرًا</translation>
 <translation id="4054947999161386580">‏يمكنك تسجيل الدخول إلى هذا الموقع الإلكتروني وإلى Jatter للوصول إلى كلمات المرور وغيرها من <ph name="DEVICE_TYPE" /></translation>
 <translation id="4076434079991030966">‏يستطيع Jatter مساعدتك في حماية معلوماتك من عمليات الاختراق والمواقع الإلكترونية غير الآمنة وغيرها من المشاكل.</translation>

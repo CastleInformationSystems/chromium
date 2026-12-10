@@ -9632,7 +9632,6 @@ Tai gali būti informacija apie įdiegtą programinę įrangą, failus, naršykl
 <translation id="1356155640398483424">Tai nėra „Google“ paskyra. „Jatter“ išsaugoti elementai nebus pasiekiami kituose įrenginiuose.</translation>
 <translation id="1373920417972778491">Jei norite naudoti Slaptažodžių tvarkyklę su „macOS Keychain“, iš naujo paleiskite „Jatter“ ir leiskite „Keychain“ prieigą. Paleidus iš naujo skirtukai bus atidaryti iš naujo.</translation>
 <translation id="1398819543065060183">Šį spartųjį klavišą naudoti ne „Jatter“</translation>
-<translation id="1408424856066664354">Ne iš „Jatter“ internetinės parduotuvės.</translation>
 <translation id="1434576597265838244">Pasirinkti duomenys pašalinti iš „Jatter“ ir sinchronizuojamų įrenginių. „Google“ paskyroje galite būti kitų formų naršymo istorijos, pvz., paieškų ir veiklos iš kitų „Google“ paslaugų, kuri pasiekiama adresu <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" />.</translation>
 <translation id="1761418886209624091">Nustatyti nustatymus iš naujo?</translation>
 <translation id="1771175125230136310">Jei „Jatter“ aptinka vieną iš jūsų slaptažodžių viešajame duomenų saugos pažeidime, prisijungus gali būti siūloma pakeisti slaptažodį</translation>
@@ -9665,7 +9664,6 @@ Tai gali būti informacija apie įdiegtą programinę įrangą, failus, naršykl
     sutinkate, kad „Google“ gali naudoti jį siekdama patobulinti
     bet kurį „Google“ produktą arba paslaugą.</translation>
 <translation id="2746994204179541298">Paieškos įrankiai</translation>
-<translation id="2751325613740026489">Šis plėtinys pažeidžia „Jatter“ internetinės parduotuvės politiką.</translation>
 <translation id="2829829804732446810">Išsaugota iš „Jatter“</translation>
 <translation id="2847084288701455806">Spustelėkite „Tinkinti „Jatter“</translation>
 <translation id="2883965078654310685">Jei „Jatter“ aptinka vieną iš jūsų slaptažodžių viešajame duomenų saugos pažeidime, „Google“ slaptažodžių tvarkyklė gali pasiūlyti jį pakeisti, kai būsite prisijungę.</translation>
@@ -9684,7 +9682,6 @@ Tai gali būti informacija apie įdiegtą programinę įrangą, failus, naršykl
 <translation id="3357027883684822673">Senų versijų „Jatter“ programos nebus atidaromos „Windows“ įrenginiuose po 2022 m. gruodžio mėn. Susisiekite su administratoriumi, kad atnaujintų į naują versiją, arba pašalinkite šią programą.</translation>
 <translation id="3369448265379599209">Atraskite sustiprintą apsaugą, kad užtikrintumėte aukščiausio lygio „Jatter“ atsisiuntimų saugą</translation>
 <translation id="3378444662135202059">„Jatter“ reikia pagalbos keičiant slaptažodį</translation>
-<translation id="3447544291381081918">Dar labiau tinkinkite naršyklę naudodami plėtinius iš <ph name="BEGIN_LINK1" />„Jatter“ internetinės parduotuvės<ph name="END_LINK1" /></translation>
 <translation id="3457911311644238510">Gaukite geriausias „Google“ DI funkcijas. Prisekite „Gemini“ prie įrankių juostos, kad galėtumėte lengvai pasiekti, arba bet kada atidarykite iš „Jatter“ meniu.</translation>
 <translation id="3483171970783747369">„Jatter“ valdoma naudojant automatinę bandomąją programinę įrangą</translation>
 <translation id="3511642839464563239">„Jatter“ patarimas</translation>
@@ -9696,12 +9693,10 @@ Tai gali būti informacija apie įdiegtą programinę įrangą, failus, naršykl
         Galite tvarkyti nustatymus kortelės meniu arba peržiūrėti daugiau parinkčių skiltyje „Jatter“ tinkinimas“.</translation>
 <translation id="3729745199295657360"><ph name="TASK_TITLE" />: „Gemini“ programos užduotis vykdoma naršyklėje „Jatter“. Patikrinkite, ar yra daugiau „Jatter“ naujinių</translation>
 <translation id="3741702540113762399">Šviesu</translation>
-<translation id="3755652399692327650">Atidarykite „Jatter“ internetinę parduotuvę</translation>
 <translation id="3868565427637623307">Kai esate prisijungę prie „Jatter“ naudodami tą pačią paskyrą, galite greitai siųsti nuorodas iš vieno įrenginio į kitą</translation>
 <translation id="3891596690443291021">Outlook Calendar</translation>
 <translation id="3922046371061074738">Senų versijų „Jatter“ programos nebus atidaromos „Windows“ įrenginiuose po 2022 m. gruodžio mėn. Galite patikrinti, ar pasiekiama nauja versija.</translation>
 <translation id="4021618178550838247">Sužinokite daugiau apie tai, kaip DI formuoja jūsų patirtį, ir apie „Jatter“ teikiamus valdiklius</translation>
-<translation id="4040998952382332972">Apsilankykite „Jatter“ internetinėje parduotuvėje</translation>
 <translation id="4095208326187409826">Įgūdžių funkcija šiuo metu išjungta. Atnaujinkite „Jatter“ nustatymus, kad galėtumėte pradėti.</translation>
 <translation id="4178660878880284473">„Jatter“ failų paslaugų programos</translation>
 <translation id="4217592678652523517">Kovo 31 d. bus pakeistos „Jatter“ paslaugų teikimo sąlygos</translation>
@@ -9733,7 +9728,6 @@ Tai gali būti informacija apie įdiegtą programinę įrangą, failus, naršykl
 <translation id="5112700719595521300">Patvirtinkite savo tapatybę</translation>
 <translation id="5139252708149565179">„Jatter“ tobulina PDF failus</translation>
 <translation id="5148006457714230585">Nebėra laisvos „Jatter“ atminties vietos arba tinklalapio procesas buvo nutrauktas dėl kitos priežasties. Jei norite tęsti, įkelkite iš naujo arba eikite į kitą puslapį.</translation>
-<translation id="5152081214682197718">Senesnes spalvas galite rasti „Jatter“ internetinėje parduotuvėje</translation>
 <translation id="5253509677031817962">„Jatter“ nepavyko patvirtinti šio diegimo rinkinio</translation>
 <translation id="5402993443979084046">Jei norite perduoti naudodami kodą, įjunkite „Jatter“ naršyklės sinchronizavimo nustatymus.</translation>
 <translation id="5498346142132575243">„<ph name="APP_NAME" />“ bendrina „Jatter“ skirtuką ir garsą.</translation>

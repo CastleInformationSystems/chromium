@@ -9613,7 +9613,6 @@ Pode incluir informações sobre o software instalado, os ficheiros, o navegador
 <translation id="1356155640398483424">Esta não é uma Conta Google. Os itens que guardar no Jatter não vão estar disponíveis noutros dispositivos.</translation>
 <translation id="1373920417972778491">Para usar o Gestor de Palavras-passe com o Porta-chaves macOS, reinicie o Jatter e permita o acesso ao Porta-chaves. Os separadores reabrem depois de serem reiniciados.</translation>
 <translation id="1398819543065060183">Use este atalho fora do Jatter</translation>
-<translation id="1408424856066664354">Não é da Web Store do Jatter</translation>
 <translation id="1434576597265838244">Os dados selecionados foram removidos do Jatter e dos dispositivos sincronizados. A sua Conta Google pode ter outras formas do histórico de navegação, tais como as pesquisas e a atividade de outros serviços Google em <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" />.</translation>
 <translation id="1761418886209624091">Quer repor as definições?</translation>
 <translation id="1771175125230136310">Se o Jatter encontrar uma das suas palavras-passe numa violação de dados pública, pode oferecer-se para a alterar por si se tiver sessão iniciada</translation>
@@ -9638,7 +9637,6 @@ Pode incluir informações sobre o software instalado, os ficheiros, o navegador
 <translation id="263128635831875590">As extensões são suplementos para o Jatter que podem ajudar a manter a organização, simplificar tarefas e personalizar a sua navegação</translation>
 <translation id="2667657135677442068">A versão do Jatter, a versão do sistema operativo, as definições do Cast, as estatísticas de desempenho do espelhamento e os registos de diagnóstico dos canais de comunicação são enviados juntamente com as informações que optar por incluir acima. Este feedback é utilizado para diagnosticar problemas e ajudar a melhorar a funcionalidade. Todas as informações pessoais que enviar, explícita ou acidentalmente, são protegidas em conformidade com as nossas Políticas de Privacidade. Ao enviar este feedback, concorda que a Google poderá utilizá-lo para melhorar qualquer produto ou serviço Google.</translation>
 <translation id="2746994204179541298">Ferramentas da Pesquisa</translation>
-<translation id="2751325613740026489">Esta extensão viola a política da Web Store do Jatter.</translation>
 <translation id="2829829804732446810">Guardado a partir do Jatter</translation>
 <translation id="2847084288701455806">Clique em "Personalizar o Jatter"</translation>
 <translation id="2883965078654310685">Se o Jatter encontrar uma das suas palavras-passe numa violação de dados pública, o Gestor de Palavras-passe da Google pode oferecer-se para a alterar por si quando tiver sessão iniciada.</translation>
@@ -9657,7 +9655,6 @@ Pode incluir informações sobre o software instalado, os ficheiros, o navegador
 <translation id="3357027883684822673">As versões antigas das Apps do Jatter não vão abrir nos dispositivos Windows depois de dezembro de 2022. Contacte o seu administrador para atualizar para uma nova versão ou remover esta app.</translation>
 <translation id="3369448265379599209">Descubra a Proteção melhorada para desfrutar do nível de segurança mais elevado do Jatter para as transferências</translation>
 <translation id="3378444662135202059">O Jatter precisa de ajuda para alterar a sua palavra-passe</translation>
-<translation id="3447544291381081918">Personalize ainda mais o seu navegador com extensões da <ph name="BEGIN_LINK1" />Web Store do Jatter<ph name="END_LINK1" /></translation>
 <translation id="3457911311644238510">Tire partido do melhor da IA da Google. Afixe o Gemini à barra de ferramentas para um acesso fácil ou abra-o em qualquer altura a partir do menu do Jatter.</translation>
 <translation id="3483171970783747369">O Jatter está a ser controlado pelo software de teste automatizado</translation>
 <translation id="3511642839464563239">Sugestão do Jatter</translation>
@@ -9669,12 +9666,10 @@ Pode incluir informações sobre o software instalado, os ficheiros, o navegador
         Pode gerir definições no menu do cartão ou ver mais opções em Personalizar o Jatter.</translation>
 <translation id="3729745199295657360"><ph name="TASK_TITLE" />: a trabalhar na sua tarefa da app Gemini no Jatter. Verifique se existem mais atualizações do Jatter</translation>
 <translation id="3741702540113762399">Claro</translation>
-<translation id="3755652399692327650">Abrir a Web Store do Jatter</translation>
 <translation id="3868565427637623307">Quando tem sessão iniciada no Jatter com a mesma conta, pode enviar rapidamente links entre quaisquer dispositivos</translation>
 <translation id="3891596690443291021">Calendário do Outlook</translation>
 <translation id="3922046371061074738">As versões antigas das Apps do Jatter não vão abrir nos dispositivos Windows depois de dezembro de 2022. Pode verificar se está disponível uma nova versão.</translation>
 <translation id="4021618178550838247">Saiba como a IA molda a sua experiência e os controlos fornecidos pelo Jatter</translation>
-<translation id="4040998952382332972">Visite a Web Store do Jatter</translation>
 <translation id="4095208326187409826">A funcionalidade de competências está atualmente desativada. Atualize as Definições do Jatter para começar.</translation>
 <translation id="4178660878880284473">Utilitários de ficheiros do Jatter</translation>
 <translation id="4217592678652523517">Os Termos de Utilização do Jatter vão ser alterados a 31 de março</translation>
@@ -9706,7 +9701,6 @@ Pode incluir informações sobre o software instalado, os ficheiros, o navegador
 <translation id="5112700719595521300">Validar identidade</translation>
 <translation id="5139252708149565179">O Jatter melhora os PDFs</translation>
 <translation id="5148006457714230585">O Jatter ficou sem memória ou o processo para a página Web foi terminado por qualquer outro motivo. Para continuar, atualize ou aceda a outra página.</translation>
-<translation id="5152081214682197718">Pode encontrar as cores mais antigas na Web Store do Jatter</translation>
 <translation id="5253509677031817962">O Jatter não conseguiu validar este pacote de instalação</translation>
 <translation id="5402993443979084046">Para transmitir com um código, ative as definições de sincronização do navegador Jatter</translation>
 <translation id="5498346142132575243"><ph name="APP_NAME" /> está a partilhar um separador do Jatter e o áudio.</translation>

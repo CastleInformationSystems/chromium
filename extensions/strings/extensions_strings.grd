@@ -503,7 +503,7 @@
         Failed to load extension from:
       </message>
 
-      <!-- Error messages for Jatter Web Store UI -->
+      <!-- Error messages for Chrome Web Store UI -->
       <message name="IDS_WEBSTORE_DOWNLOAD_ACCESS_DENIED" desc="Text displayed in the error prompt when a CRX cannot be downloaded due to an authentication error.">
         Access denied.
       </message>

@@ -9629,7 +9629,6 @@
 <translation id="1356155640398483424">‏כתובת האימייל הזו לא שייכת לחשבון Google. פריטים ששמרת ב-Jatter לא יהיו זמינים במכשירים אחרים.</translation>
 <translation id="1373920417972778491">‏כדי להשתמש במנהל הסיסמאות של Google עם מערכת 'צרור מפתחות של macOS', צריך להפעיל מחדש את Jatter ולהתיר גישה אל 'צרור מפתחות'. הכרטיסיות ייפתחו מחדש אחרי ההפעלה.</translation>
 <translation id="1398819543065060183">‏שימוש בקיצור הדרך הזה מחוץ ל-Jatter</translation>
-<translation id="1408424856066664354">‏לא מחנות האינטרנט של Jatter.</translation>
 <translation id="1434576597265838244">‏הנתונים שבחרת הוסרו מ-Jatter ומהמכשירים המסונכרנים. ייתכן שבכתובת <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" /> עדיין יתאפשר לך לגשת לסוגים אחרים של היסטוריית גלישה בחשבון Google, כמו חיפושים ופעילות משירותים אחרים של Google.</translation>
 <translation id="1761418886209624091">האם לאפס את ההגדרות?</translation>
 <translation id="1771175125230136310">‏אם Jatter מוצא אחת מהסיסמאות בפרצה באבטחת המידע שפורסמה לציבור, תופיע הצעה לשנות את הסיסמה אם החשבון מחובר</translation>
@@ -9662,7 +9661,6 @@
     מבטאת את הסכמתך לכך ש-Google תהיה רשאית להשתמש במשוב
     ממך כדי לשפר כל מוצר או שירות של Google.</translation>
 <translation id="2746994204179541298">כלי החיפוש</translation>
-<translation id="2751325613740026489">‏התוסף מפר את המדיניות בחנות האינטרנט של Jatter.</translation>
 <translation id="2829829804732446810">‏נשמרו דרך Jatter</translation>
 <translation id="2847084288701455806">‏לוחצים על "התאמה אישית של Jatter"</translation>
 <translation id="2883965078654310685">‏כשהחשבון מחובר, אם Jatter גילה שאחת מהסיסמאות שלך נכללת במידע שדלף בפרצה באבטחת מידע, מנהל הסיסמאות של Google יציע לשנות אותה בשבילך.</translation>
@@ -9681,7 +9679,6 @@
 <translation id="3357027883684822673">‏גרסאות ישנות של אפליקציות Jatter לא ייפתחו במכשירי Windows אחרי דצמבר 2022. עליך לפנות לאדמין כדי לעדכן לגרסה חדשה או להסיר את האפליקציה הזו.</translation>
 <translation id="3369448265379599209">‏כדאי להכיר את ההגנה המשופרת כדי ליהנות מרמת האבטחה הגבוהה ביותר ב-Jatter להורדות</translation>
 <translation id="3378444662135202059">‏‫Jatter צריך עזרה כדי לשנות את הסיסמה</translation>
-<translation id="3447544291381081918">‏אפשר להתאים אישית את הדפדפן עוד יותר באמצעות תוספים מ<ph name="BEGIN_LINK1" />חנות האינטרנט של Jatter<ph name="END_LINK1" />.</translation>
 <translation id="3457911311644238510">‏נהנים מהמיטב של Google AI. כדי לגשת ל-Gemini בצורה נוחה, אפשר להצמיד אותו לסרגל הכלים או לפתוח אותו בכל שלב מתפריט Jatter.</translation>
 <translation id="3483171970783747369">‏תוכנת בדיקה אוטומטית מבצעת בקרה על Jatter.</translation>
 <translation id="3511642839464563239">‏טיפ ל-Jatter</translation>
@@ -9693,12 +9690,10 @@
         ניתן לנהל את ההגדרות דרך התפריט בכרטיס או לראות עוד אפשרויות ב'התאמה אישית של Jatter'.</translation>
 <translation id="3729745199295657360">‏‫<ph name="TASK_TITLE" />: ‏Gemini עובד על המשימה שלך ב-Jatter. אפשר לבדוק ב-Jatter אם יש עדכונים.</translation>
 <translation id="3741702540113762399">בהיר</translation>
-<translation id="3755652399692327650">‏פתיחת חנות האינטרנט של Jatter</translation>
 <translation id="3868565427637623307">‏כשמתחברים ל-Jatter עם אותו חשבון, אפשר לשלוח קישורים במהירות בין כל המכשירים</translation>
 <translation id="3891596690443291021">‏יומן Outlook</translation>
 <translation id="3922046371061074738">‏גרסאות ישנות של אפליקציות Jatter לא ייפתחו במכשירי Windows אחרי דצמבר 2022. ניתן לבדוק אם יש גרסה חדשה להורדה.</translation>
 <translation id="4021618178550838247">‏מידע נוסף על האופן שבו בינה מלאכותית משפיעה על החוויה שלך ועל אמצעי הבקרה שמסופקים על ידי Jatter</translation>
-<translation id="4040998952382332972">‏לחנות האינטרנט של Jatter</translation>
 <translation id="4095208326187409826">‏התכונה "מיומנויות" מושבתת עכשיו. כדי להתחיל, צריך לעדכן את ההגדרות של Jatter.</translation>
 <translation id="4178660878880284473">‏תוכניות שירות של Jatter לקבצים</translation>
 <translation id="4217592678652523517">‏התנאים וההגבלות של Jatter ישתנו ב-31 במרץ</translation>
@@ -9730,7 +9725,6 @@
 <translation id="5112700719595521300">אימות הזהות שלך</translation>
 <translation id="5139252708149565179">‏‫Jatter מקל על העבודה עם קובצי PDF</translation>
 <translation id="5148006457714230585">‏ייתכן שהזיכרון של Jatter אזל או שתהליך שפעל על דף האינטרנט הופסק מסיבה כלשהי. כדי להמשיך, יש לטעון מחדש או לעבור לדף אחר.</translation>
-<translation id="5152081214682197718">‏אפשר למצוא צבעים ישנים יותר בחנות האינטרנט של Jatter</translation>
 <translation id="5253509677031817962">‏Jatter לא הצליח לאמת את חבילת ההתקנה הזו</translation>
 <translation id="5402993443979084046">‏כדי להתשמש בקוד לצורך הפעלת Cast, צריך להפעיל את הגדרות הסנכרון של דפדפן Jatter</translation>
 <translation id="5498346142132575243">‏<ph name="APP_NAME" /> משתף כרטיסייה ואודיו של Jatter.</translation>

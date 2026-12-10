@@ -56,8 +56,11 @@ Commands (run from anywhere in the checkout; paths are relative to src/):
                     also replace as many words as the English did. A
                     disclosure curated to say "Google" where upstream says
                     "Chrome" gets its translations the same way
-                    (CHROME_TO_GOOGLE). Run it after `merge` and after
-                    editing messages; it rewrites the block each time.
+                    (CHROME_TO_GOOGLE). Where the rules replace "Chrome",
+                    a translation must name Google's store ("Chrome Web
+                    Store") as often as the English. Run it after `merge`
+                    and after editing messages; it rewrites the block each
+                    time.
 
 See docs/jatter/chromium-159-merge-plan.md (Phase 1 and Phase 2).
 """
@@ -66,6 +69,7 @@ import argparse
 import collections
 import difflib
 import fnmatch
+import functools
 import os
 import re
 import subprocess
@@ -82,18 +86,24 @@ CHROMIUM = [('Chromium', 'Jatter')]
 # Substring match, as in M147's Android translations: it also turns "ChromeOS"
 # into "JatterOS", and it works inside words of scripts written without spaces.
 CHROME_ANY = [('Chrome', 'Jatter')]
+# "Chrome" stays in the name of Google's store, which Jatter installs
+# extensions from: "Chrome Web Store", also written "Chrome Webstore" or
+# "Chrome web store", and in translations "Chrome Web\u00a0Store" (D8, decided
+# 2026-12-10). Every rule that replaces the word "Chrome" keeps it.
+KEPT_STORE = r'(?!\s+[Ww]eb\s?[Ss]tore\b)'
+STORE_RE = re.compile(r'\bChrome\s+[Ww]eb\s?[Ss]tore\b')
 # Whole words only: keeps ChromeOS, Chromebook, ChromeLabs and ChromeVox.
 # "Google Chrome" may be split across lines, or joined by a no-break space as
 # in French translations; matching it as two words would leave "Google Jatter".
-CHROME_WORD = [(re.compile(r'Google\s+Chrome\b'), 'Jatter'),
-               (re.compile(r'\bChrome\b'), 'Jatter')]
-# As CHROME_WORD, but "Chrome" stays in Google's product names that Jatter
-# users meet: Chrome Enterprise (Connectors, Core), Chrome Remote Desktop,
-# Chrome Browser Cloud Management (Chrome Enterprise Core's old name) and the
-# Chrome Webstore, where Jatter installs extensions from.
-KEPT_CHROME_NAMES = r'(?! (?:Enterprise|Remote Desktop|Browser Cloud Management|Webstore)\b)'
+CHROME_WORD = [(re.compile(r'Google\s+Chrome\b' + KEPT_STORE), 'Jatter'),
+               (re.compile(r'\bChrome\b' + KEPT_STORE), 'Jatter')]
+# As CHROME_WORD, but "Chrome" also stays in Google's product names that Jatter
+# users meet: Chrome Enterprise (Connectors, Core), Chrome Remote Desktop and
+# Chrome Browser Cloud Management (Chrome Enterprise Core's old name).
+KEPT_CHROME_NAMES = (KEPT_STORE + r'(?! (?:Enterprise|Remote Desktop|'
+                     r'Browser Cloud Management)\b)')
 CHROME_WORD_KEEP_NAMES = [
-    (re.compile(r'Google\s+Chrome\b'), 'Jatter'),
+    (re.compile(r'Google\s+Chrome\b' + KEPT_STORE), 'Jatter'),
     (re.compile(r'\bChrome\b' + KEPT_CHROME_NAMES), 'Jatter')
 ]
 # As CHROME_WORD, for Gemini in Chrome's strings: "Chrome" stays in Google's
@@ -102,8 +112,10 @@ CHROME_WORD_KEEP_NAMES = [
 # source project). Translators translate those names ("Gemini dans Chrome"), so
 # the exceptions hold in English only: see TRANSLATED_NAMES.
 CHROME_KEEP_GEMINI_RE = (r'(?<!Gemini in )(?<!Gemini on )'
-                         r'(?<!Gemini Enterprise in )\bChrome\b(?! auto browse\b)')
-CHROME_WORD_KEEP_GEMINI = [(re.compile(r'Google\s+Chrome\b'), 'Jatter'),
+                         r'(?<!Gemini Enterprise in )\bChrome\b'
+                         r'(?! auto browse\b)' + KEPT_STORE)
+CHROME_WORD_KEEP_GEMINI = [(re.compile(r'Google\s+Chrome\b' + KEPT_STORE),
+                            'Jatter'),
                            (re.compile(CHROME_KEEP_GEMINI_RE), 'Jatter')]
 # Not a source rule: `rekey` uses it for a disclosure curated to name Google
 # where upstream says "Chrome" for processing on Google's servers ("Google
@@ -111,7 +123,6 @@ CHROME_WORD_KEEP_GEMINI = [(re.compile(r'Google\s+Chrome\b'), 'Jatter'),
 CHROME_TO_GOOGLE = [(re.compile(r'\bChrome\b'), 'Google')]
 IOS_GOOGLE = [('Google Password Manager', 'Password Manager'),
               ('Google services', 'Services')]
-WEB_STORE = [('Chrome Web Store', 'Web Store')]
 
 XTB = 'translation'
 SOURCE = 'source'
@@ -123,9 +134,9 @@ SOURCE = 'source'
 # ("Google Wallet") or says that data goes to Google, so a flagged "Google"
 # needs that decision, not a blanket removal.
 FLAG_CHROMIUM = re.compile(r'\bChromium\b')
-FLAG_CHROME = re.compile(r'\b(?:Chromium|Chrome)\b')
+FLAG_CHROME = re.compile(r'\bChromium\b|\bChrome\b' + KEPT_STORE)
 FLAG_GOOGLE = re.compile(r'\b(?:Chromium|Google)\b')
-FLAG_ALL = re.compile(r'\b(?:Chromium|Chrome|Google)\b')
+FLAG_ALL = re.compile(r'\b(?:Chromium|Google)\b|\bChrome\b' + KEPT_STORE)
 FLAG_CHROME_KEEP_NAMES = re.compile(r'\bChromium\b|\bChrome\b' +
                                     KEPT_CHROME_NAMES)
 FLAG_CHROME_KEEP_GEMINI = re.compile(CHROME_KEEP_GEMINI_RE +
@@ -181,8 +192,9 @@ FAMILIES = [
      FLAG_GOOGLE),
     # Sources where Jatter replaced Chromium and curated the rest by hand.
     ('chrome/app/chromium_strings.grd', SOURCE, CHROMIUM, FLAG_CHROMIUM),
-    ('chrome/app/extensions_strings.grdp', SOURCE, WEB_STORE + CHROMIUM,
-     FLAG_CHROMIUM),
+    # M147 also wrote "Web Store" here for "Chrome Web Store"; the store's
+    # full name is back since 2026-12-10 (KEPT_STORE).
+    ('chrome/app/extensions_strings.grdp', SOURCE, CHROMIUM, FLAG_CHROMIUM),
     ('chrome/app/shared_settings_strings.grdp', SOURCE, CHROMIUM,
      FLAG_CHROMIUM),
     # M147 left "Chrome" here; the M159 merge replaced it.
@@ -351,8 +363,8 @@ MANAGED_SINCE_M159 = [
     ('components/personal_context_strings.grdp', SOURCE, SCRUB_CHROME,
      FLAG_CHROME),
     # Extensions, Android and iOS, one message each but extensions':
-    # "Try restarting Jatter…" (curated: the store's title "Chrome Web Store",
-    # Google's store, stays), "Shortcuts open in Jatter", "Customize and
+    # "Try restarting Jatter…" (the store's title "Chrome Web Store" stays),
+    # "Shortcuts open in Jatter", "Customize and
     # control Jatter", "On your iPhone or iPad, open Jatter.". Not managed:
     # ui/accessibility/extensions (Google's own extensions, published on its
     # store, not part of the browser) and chrome/credential_provider (Google's
@@ -389,16 +401,46 @@ def family_for(path):
   return None
 
 
+# Translation families whose rules replace "Chrome" inside words (CHROME_ANY),
+# with the .grd they translate. Translators translate the store's name ("Chrome
+# 웹 스토어", "Интернет-магазин Chrome"), so no rule can find it there; instead
+# the translations of messages whose English names the store (STORE_RE) are
+# left as upstream wrote them.
+STORE_TRANSLATIONS = {
+    'chrome/browser/ui/android/strings/translations/'
+    'android_chrome_strings_*.xtb':
+    'chrome/browser/ui/android/strings/android_chrome_strings.grd',
+}
+
+
+@functools.lru_cache(maxsize=None)
+def store_message_ids(grd):
+  """Grit's ids of the messages in grd's group whose English names the
+  store."""
+  blocks = [
+      b.block for path in grd_group(grd)
+      for found in message_blocks(read_file(path)).values() for b in found
+      if STORE_RE.search(re.sub(r'^<message\b[^>]*>', '', b.block))
+  ]
+  return frozenset(i[0] for i in message_ids(blocks) if i)
+
+
 def rebrand_text(path, text):
   family = family_for(path)
   if not family:
     raise SystemExit(f'error: {path} is not a managed string file')
-  for pattern, replacement in family.steps:
-    if isinstance(pattern, str):
-      text = text.replace(pattern, replacement)
-    else:
-      text = pattern.sub(replacement, text)
-  return text
+  keep = next((store_message_ids(grd)
+               for glob, grd in STORE_TRANSLATIONS.items()
+               if fnmatch.fnmatchcase(path, glob)), None)
+  if not keep:
+    return apply_steps(family.steps, text)
+  kept = re.compile(r'<translation id="(?:%s)">.*?</translation>' %
+                    '|'.join(sorted(keep)), re.S)
+  out, last = [], 0
+  for m in kept.finditer(text):
+    out += [apply_steps(family.steps, text[last:m.start()]), m.group(0)]
+    last = m.end()
+  return ''.join(out + [apply_steps(family.steps, text[last:])])
 
 
 # --- git and files -----------------------------------------------------------
@@ -822,8 +864,6 @@ REKEY_RULES = [
     CHROMIUM,
     CHROMIUM + CHROME_WORD,
     CHROMIUM + CHROME_ANY,
-    WEB_STORE + CHROMIUM,
-    WEB_STORE + CHROMIUM + CHROME_WORD,
     IOS_GOOGLE + CHROMIUM,
     IOS_GOOGLE + CHROMIUM + CHROME_WORD,
     CHROMIUM + CHROME_WORD_KEEP_NAMES,
@@ -987,6 +1027,16 @@ def rebrand_where_clean(steps, translation):
   return translation if 'Chrom' in rebranded else rebranded
 
 
+def same_store_names(steps, translation, english):
+  """Whether a rebranded translation names the store as often as Jatter's
+  English. Translators often translate its name ("Chrome 웹 스토어"), where rules
+  that replace the word "Chrome" would replace it; KEPT_STORE only finds the
+  English name. Rules that replace only "Chromium" leave it alone."""
+  if apply_steps(steps, 'Chrome') == 'Chrome':
+    return True
+  return len(STORE_RE.findall(translation)) == len(STORE_RE.findall(english))
+
+
 def rekey_xtb(text, upstream_text, pairs):
   """Returns (new text, entries written) for one translation file."""
   text = strip_rekey_block(text)
@@ -999,6 +1049,8 @@ def rekey_xtb(text, upstream_text, pairs):
     if keep_upstream and our_id not in fallback:
       fallback[our_id] = (upstream[up_id] if counts else
                           rebrand_where_clean(steps, upstream[up_id]))
+      if not same_store_names(steps, fallback[our_id], english):
+        fallback[our_id] = upstream[up_id]
     translation = upstream[up_id]
     # Each word the English replaced must be in the translation, in Latin
     # script: some languages write the brand in their own script, or leave it
@@ -1016,6 +1068,8 @@ def rekey_xtb(text, upstream_text, pairs):
     # extensions to make Jatter safer" (Korean), "Google Password Manager",
     # "your Google software". It stays English.
     if 'Google' in translation and 'Google' not in english:
+      continue
+    if not same_store_names(steps, translation, english):
       continue
     # TRANSLATED_NAMES: the exceptions that keep "Chrome" are English.
     if counts and (translation.count('Jatter') - upstream[up_id].count('Jatter')

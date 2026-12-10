@@ -1412,7 +1412,7 @@
 <translation id="6473086018775716761">បញ្ជីជម្រើសចែករំលែកបានបើកពាក់កណ្ដាលអេក្រង់។</translation>
 <translation id="6475951671322991020">ទាញយកវីដេអូ</translation>
 <translation id="6477928892249167417">គេហទំព័រទាំងនេះ​ហាក់ដូចជា​សំខាន់ចំពោះអ្នក៖</translation>
-<translation id="6479881432656947268">ចូលទៅកាន់ Jatter Web Store</translation>
+<translation id="6479881432656947268">ចូលទៅកាន់ Chrome Web Store</translation>
 <translation id="6481963882741794338">ភ្ជាប់ Jatter និងសេវាកម្ម Google ផ្សេងទៀតសម្រាប់ការកំណត់​ឱ្យមានលក្ខណៈផ្ទាល់ខ្លួន និងគោលបំណងផ្សេងទៀត</translation>
 <translation id="6482749332252372425">ការដោនឡូត <ph name="FILE_NAME" /> បានបរាជ័យដោយសារខ្វះទំហំផ្ទុក។</translation>
 <translation id="6486420406192123355">ឯកសារ PDF នេះមានប្រភពមកពីគេហទំព័រ​ដែលប្រើការ​តភ្ជាប់ដែលគ្មានសុវត្ថិភាព</translation>
@@ -2271,7 +2271,6 @@
 <translation id="3933338728326367998"><ph name="APP_NAME" /> នឹងបើកនៅក្នុង Jatter។ ប្រសិនបើបន្ត មានន័យថា​អ្នកយល់ព្រម​តាម<ph name="BEGIN_LINK1" />លក្ខខណ្ឌ​ប្រើប្រាស់ Google<ph name="END_LINK1" /> និង<ph name="BEGIN_LINK2" />លក្ខខណ្ឌ​ប្រើប្រាស់​បន្ថែមរបស់ Jatter និង ChromeOS<ph name="END_LINK2" />។ <ph name="BEGIN_LINK3" />គោលការណ៍​ឯកជនភាព<ph name="END_LINK3" />ក៏អនុវត្តផងដែរ។</translation>
 <translation id="4023507350248216819">បើក​នៅក្នុង​វិនដូ Jatter</translation>
 <translation id="4024222779968167057">បើកនៅក្នុងផ្ទាំង Jatter ឯកជន</translation>
-<translation id="4040998952382332972">ចូលទៅកាន់ Jatter Web Store</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" /> <ph name="PERMISSION_2" /> <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> Jatter បានដក​ការអនុញ្ញាត​ទាំងនេះ​ចេញ ដោយសារ​អ្នកមិនបាន​ចូលមើល​នាពេល​ថ្មីៗនេះ</translation>
 <translation id="4054947999161386580">ចូលគណនីគេហទំព័រនេះ និង Jatter ដើម្បីទទួលបានពាក្យសម្ងាត់របស់អ្នក និងអ្វីៗជាច្រើនទៀតពី<ph name="DEVICE_TYPE" /></translation>
 <translation id="4076434079991030966">Jatter អាចជួយរក្សាសុវត្ថិភាពរបស់អ្នកពីការបែកធ្លាយទិន្នន័យ គេហទំព័រដែលគ្មានសុវត្ថិភាព និងអ្វីៗជាច្រើនទៀត</translation>

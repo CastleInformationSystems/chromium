@@ -1412,7 +1412,7 @@
 <translation id="6473086018775716761">Կիսվելու տարբերակների ցանկը բացված է կիսով չափ։</translation>
 <translation id="6475951671322991020">Ներբեռնել տեսանյութը</translation>
 <translation id="6477928892249167417">Այս կայքերը կարող են կարևոր լինել ձեզ համար՝</translation>
-<translation id="6479881432656947268">Անցնել Jatter Web Store</translation>
+<translation id="6479881432656947268">Անցնել Chrome Web Store</translation>
 <translation id="6481963882741794338">Կապեք Jatter-ը Google-ի մյուս ծառայությունների հետ՝ անհատականացման և այլ գործընթացների համար</translation>
 <translation id="6482749332252372425"><ph name="FILE_NAME" /> ֆայլի ներբեռնումը ձախողվեց՝ հիշողությունում բավարար տեղ չկա:</translation>
 <translation id="6486420406192123355">Այս PDF ֆայլն անապահով կապ օգտագործող կայքից է</translation>
@@ -2270,7 +2270,6 @@
 <translation id="3927449161105893490">Օգտվեք Jatter-ի բոլոր հնարավորություններից</translation>
 <translation id="3933338728326367998"><ph name="APP_NAME" /> հավելվածը կբացվի Jatter-ում։ Շարունակելով՝ դուք ընդունում եք <ph name="BEGIN_LINK1" />Google-ի օգտագործման պայմանները<ph name="END_LINK1" /> և <ph name="BEGIN_LINK2" />Jatter-ի և ChromeOS-ի օգտագործման լրացուցիչ պայմանները<ph name="END_LINK2" />։ Կիրառվում է նաև <ph name="BEGIN_LINK3" />Գաղտնիության քաղաքականությունը<ph name="END_LINK3" />։</translation>
 <translation id="4023507350248216819">Բացել Jatter-ի պատուհանում</translation>
-<translation id="4040998952382332972">Անցնել Jatter Web Store</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />, <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> Jatter-ը հեռացրել է այս թույլտվությունները, քանի որ դուք վերջին ժամանակահատվածում չեք այցելել այս կայք</translation>
 <translation id="4054947999161386580">Մուտք գործեք այս կայք և Jatter՝ ձեր գաղտնաբառերը և մյուս տվյալները <ph name="DEVICE_TYPE" /> օգտագործելու համար</translation>
 <translation id="4076434079991030966">Jatter-ը կարող է պաշտպանել տվյալների արտահոսքից, վտանգավոր կայքերից և այլ խնդիրներից</translation>

@@ -9615,7 +9615,6 @@ To može da obuhvata informacije o instaliranom softveru, fajlovima, pregledaču
 <translation id="1356155640398483424">Ovo nije Google nalog. Stavke koje sačuvate u Jatter-u neće biti dostupne na drugim uređajima.</translation>
 <translation id="1373920417972778491">Da biste koristili Menadžer lozinki sa macOS Keychain-om, ponovo pokrenite Jatter i dozvolite pristup Keychain-u. Kartice će se ponovo otvoriti posle ponovnog pokretanja.</translation>
 <translation id="1398819543065060183">Koristite ovu prečicu izvan Jatter-a</translation>
-<translation id="1408424856066664354">Nije iz Jatter veb-prodavnice.</translation>
 <translation id="1434576597265838244">Izabrani podaci su uklonjeni iz Jatter-a i sa sinhronizovanih uređaja. Google nalog možda ima druge oblike istorije pregledanja, poput pretraga i aktivnosti na drugim Google uslugama na <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" />.</translation>
 <translation id="1761418886209624091">Želite da resetujete podešavanja?</translation>
 <translation id="1771175125230136310">Ako Jatter pronađe neku od lozinki u javnoj povredi podataka, može da vam ponudi da promeni lozinku kada se prijavite</translation>
@@ -9640,7 +9639,6 @@ To može da obuhvata informacije o instaliranom softveru, fajlovima, pregledaču
 <translation id="263128635831875590">Dodaci su Jatter dodaci koji vam pomažu da budete organizovani, pojednostavite zadatke i prilagodite pregledanje</translation>
 <translation id="2667657135677442068">Pored svih informacija koje ste prethodno izabrali da uvrstite, šalju se i verzija Jatter-a, verzija operativnog sistema, podešavanja Cast-a, statistika o učinku preslikavanja i evidencije o dijagnostici kanala za komunikaciju. Ove povratne informacije se koriste za dijagnostiku problema i da bi se poboljšala funkcija. Svi lični podaci koje pošaljete, bilo neposredno ili posredno, biće zaštićeni u skladu sa politikom privatnosti. Ako pošaljete ove povratne informacije, prihvatate da Google može da ih koristi da bi poboljšao bilo koji Google proizvod ili uslugu.</translation>
 <translation id="2746994204179541298">Alatke za pretragu</translation>
-<translation id="2751325613740026489">Ovaj dodatak krši smernice Jatter veb-prodavnice.</translation>
 <translation id="2829829804732446810">Sačuvano iz Jatter-a</translation>
 <translation id="2847084288701455806">Kliknite na Prilagodite Jatter</translation>
 <translation id="2883965078654310685">Ako Jatter pronađe neku od lozinki u javnoj povredi podataka, Google menadžer lozinki može da vam ponudi da je promeni kada se prijavite.</translation>
@@ -9659,7 +9657,6 @@ To može da obuhvata informacije o instaliranom softveru, fajlovima, pregledaču
 <translation id="3357027883684822673">Stare verzije Jatter aplikacija neće se otvarati na Windows uređajima posle decembra 2022. Obratite se administratoru da biste ažurirali ovu aplikaciju na novu verziju ili je uklonili.</translation>
 <translation id="3369448265379599209">Otkrijte Poboljšanu zaštitu da biste dobili najviši nivo bezbednosti u Jatter-u za preuzimanja</translation>
 <translation id="3378444662135202059">Jatter-u treba pomoć da promeni lozinku</translation>
-<translation id="3447544291381081918">Dodatno prilagodite pregledač pomoću dodataka iz <ph name="BEGIN_LINK1" />Jatter Web Store-a<ph name="END_LINK1" /></translation>
 <translation id="3457911311644238510">Koristite Google AI na najbolji način. Zakačite Gemini na traku s alatkama radi lakšeg pristupa ili ga otvorite u svakom trenutku iz Jatter menija.</translation>
 <translation id="3483171970783747369">Softver za automatizovano testiranje kontroliše Jatter</translation>
 <translation id="3511642839464563239">Savet za Jatter</translation>
@@ -9671,12 +9668,10 @@ To može da obuhvata informacije o instaliranom softveru, fajlovima, pregledaču
         Možete da upravljate podešavanjima iz  menija kartice ili da vidite još opcija u meniju Prilagodite Jatter.</translation>
 <translation id="3729745199295657360"><ph name="TASK_TITLE" />: Radimo na zadatku za aplikaciju Gemini u Jatter-u. Proverite da li ima još ažuriranja za Jatter</translation>
 <translation id="3741702540113762399">Svetla</translation>
-<translation id="3755652399692327650">Otvorite Jatter veb-prodavnicu</translation>
 <translation id="3868565427637623307">Kada ste prijavljeni u Jatter pomoću istog naloga, možete brzo da šaljete linkove između uređaja</translation>
 <translation id="3891596690443291021">Outlook Calendar</translation>
 <translation id="3922046371061074738">Stare verzije Jatter aplikacija neće se otvarati na Windows uređajima posle decembra 2022. Možete da proverite da li je dostupna nova verzija.</translation>
 <translation id="4021618178550838247">Saznajte više o tome kako veštačka inteligencija oblikuje doživljaj i kontrole koje pruža Jatter</translation>
-<translation id="4040998952382332972">Posetite Jatter veb-prodavnicu</translation>
 <translation id="4095208326187409826">Funkcija Veštine je trenutno onemogućena. Ažurirajte podešavanja Jatter-a da biste započeli.</translation>
 <translation id="4178660878880284473">Jatter uslužni programi za datoteke</translation>
 <translation id="4217592678652523517">Jatter uslovi korišćenja usluge se menjaju 31. marta</translation>
@@ -9708,7 +9703,6 @@ To može da obuhvata informacije o instaliranom softveru, fajlovima, pregledaču
 <translation id="5112700719595521300">Potvrdite da ste to vi</translation>
 <translation id="5139252708149565179">Jatter poboljšava PDF-ove</translation>
 <translation id="5148006457714230585">Jatter pregledaču je ponestalo memorije ili je proces za veb-stranicu prekinut iz nekog drugog razloga. Da biste nastavili, ponovo učitajte stranicu ili idite na neku drugu stranicu.</translation>
-<translation id="5152081214682197718">Stare boje možete da pronađete u Jatter veb-prodavnici</translation>
 <translation id="5253509677031817962">Jatter nije uspeo da verifikuje ovaj paket za instalaciju</translation>
 <translation id="5402993443979084046">Da biste prebacivali pomoću koda, uključite podešavanja sinhronizacije Jatter pregledača</translation>
 <translation id="5498346142132575243"><ph name="APP_NAME" /> deli Jatter karticu i zvuk.</translation>

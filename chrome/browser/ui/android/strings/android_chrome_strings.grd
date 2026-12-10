@@ -4557,7 +4557,7 @@ To change this setting, <ph name="BEGIN_LINK">BEGIN_LINK</ph>delete the Jatter d
         Manage Extensions
       </message>
       <message name="IDS_MENU_CHROME_WEBSTORE" desc="Menu item for opening the chrome webstore that allows the user to install extensions. [CHAR_LIMIT=27]">
-        Visit Jatter Web Store
+        Visit Chrome Web Store
       </message>
       <message name="IDS_CHROME_HISTORY" desc="Menu item for opening the CCT history page. [CHAR_LIMIT=27]">
         Jatter history

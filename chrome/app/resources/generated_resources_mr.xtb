@@ -9627,7 +9627,6 @@ I feel - विटांची इमारत</translation>
 <translation id="1356155640398483424">हे Google खाते नाही. तुम्ही Jatter मध्ये सेव्ह केलेले आयटम इतर डिव्हाइसवर उपलब्ध नसतील.</translation>
 <translation id="1373920417972778491">macOS Keychain सह Password Manager वापरण्यासाठी, Jatter पुन्हा लाँच करा आणि Keychain च्या अ‍ॅक्सेसची अनुमती द्या. पुन्हा लाँच केल्यानंतर तुमचे टॅब पुन्हा उघडतील.</translation>
 <translation id="1398819543065060183">हा शॉर्टकट Jatter च्या बाहेर वापरा</translation>
-<translation id="1408424856066664354">Jatter वेब स्टोअरमधून नाही.</translation>
 <translation id="1434576597265838244">निवडलेला डेटा Jatter आणि सिंक केलेल्या डिव्हाइसमधून काढला गेला आहे. तुमच्‍या Google खात्यामध्ये Google च्या इतर सेवांमधील शोध आणि ॲक्टिव्हिटी यासारख्या ब्राउझिंग इतिहासाची इतर स्वरूपे <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" /> वर असू शकतात.</translation>
 <translation id="1599104992885099253">Password Manager साठी वर्णांक असलेला रिकव्‍हरी पिन तयार करा</translation>
 <translation id="1761418886209624091">सेटिंग्ज रीसेट करायच्या का?</translation>
@@ -9665,7 +9664,6 @@ I feel - विटांची इमारत</translation>
     तुम्ही सहमती दर्शवता, की तुम्ही दिलेला फीडबॅक हा कोणत्याही Google उत्पादनामध्ये किंवा सेवेमध्ये सुधारणा करण्यासाठी
     Google वापरू शकते.</translation>
 <translation id="2746994204179541298">शोध साधने</translation>
-<translation id="2751325613740026489">हे एक्स्टेंशन Jatter वेब स्टोअर धोरणाचे उल्लंघन करते.</translation>
 <translation id="2803435348709602346">{COUNT,plural, =1{धोक्यात असलेला पासवर्ड यशस्वीरीत्या बदलला.
 
 तुमच्याकडे धोक्यात असलेला आणखी # पासवर्ड आहे. हा पासवर्ड आता तपासण्याची शिफारस Password Manager करते.}other{धोक्यात असलेला पासवर्ड यशस्वीरीत्या बदलला.
@@ -9689,7 +9687,6 @@ I feel - विटांची इमारत</translation>
 <translation id="3357027883684822673">Jatter ॲप्सच्या जुन्या आवृत्त्या डिसेंबर २०२२ नंतर Windows डिव्हाइसवर उघडणार नाहीत. नवीन आवृत्तीवर अपडेट करण्यासाठी किंवा हे अ‍ॅप काढून टाकण्यासाठी तुमच्या अ‍ॅडमिनिस्ट्रेटरशी संपर्क साधा.</translation>
 <translation id="3369448265379599209">Jatter ची सर्वोच्च सुरक्षा पातळी मिळवण्यासाठी वर्धित संरक्षण डिस्कव्हर करा</translation>
 <translation id="3378444662135202059">Jatter ला तुमचा पासवर्ड बदलण्यात मदत हवी आहे</translation>
-<translation id="3447544291381081918"><ph name="BEGIN_LINK1" />Jatter वेब स्टोअर<ph name="END_LINK1" /> वरील एक्स्टेंशनसह तुमचा ब्राउझर आणखी कस्टमाइझ करा</translation>
 <translation id="3457911311644238510">Google AI मधील सर्वोत्तम गोष्टी मिळवा. सहजरीत्या अ‍ॅक्सेससाठी Gemini तुमच्या टूलबारवर पिन करा किंवा Jatter मेनूमधून कधीही उघडा.</translation>
 <translation id="3483171970783747369">ऑटोमेटेड चाचणी सॉफ्टवेअरने Jatter नियंत्रित केले जात आहे</translation>
 <translation id="3511642839464563239">Jatter संबंधित टीप</translation>
@@ -9703,13 +9700,11 @@ I feel - विटांची इमारत</translation>
 <translation id="3700812237843141254"><ph name="APP_NAME" /> साठी पासकी तयार करण्याकरिता, Password Manager सुरू असणे आवश्यक आहे</translation>
 <translation id="3729745199295657360"><ph name="TASK_TITLE" />: Jatter मध्ये तुमच्या Gemini अ‍ॅप टास्कवर काम करत आहे. आणखी अपडेटसाठी Jatter तपासा</translation>
 <translation id="3741702540113762399">फिकट</translation>
-<translation id="3755652399692327650">Jatter वेब स्टोअर उघडा</translation>
 <translation id="3868565427637623307">तुम्ही Jatter मध्ये समान खाते वापरून साइन इन केलेले असते, तेव्हा कोणत्याही डिव्हाइसदरम्यान झटपट लिंक पाठवू शकता</translation>
 <translation id="3891596690443291021">Outlook Calendar</translation>
 <translation id="390772713439400344"><ph name="SITE" /> ला हे तुम्हीच असल्याची पडताळणी करायची आहे. Password Manager साठीचा तुमचा वर्णांक असलेला पिन एंटर करा</translation>
 <translation id="3922046371061074738">Jatter ॲप्सच्या जुन्या आवृत्त्या डिसेंबर २०२२ नंतर Windows डिव्हाइसवर उघडणार नाहीत. नवीन आवृत्ती उपलब्ध आहे का ते तुम्ही तपासू शकता.</translation>
 <translation id="4021618178550838247">AI तुमच्या अनुभवाला कसे आकार देते आणि Jatter ने देऊ केलेली नियंत्रणे याबद्दल अधिक जाणून घ्या</translation>
-<translation id="4040998952382332972">Jatter वेब स्टोअरला भेट द्या</translation>
 <translation id="4095208326187409826">कौशल्ये हे वैशिष्ट्य सध्या बंद आहे. हे वापरणे सुरू करण्यासाठी तुमची Jatter सेटिंग्ज अपडेट करा.</translation>
 <translation id="4178660878880284473">Jatter फाइल सुविधा</translation>
 <translation id="4217592678652523517">Jatter च्या सेवा अटी ३१ मार्च रोजी बदलणार आहेत</translation>
@@ -9744,7 +9739,6 @@ I feel - विटांची इमारत</translation>
 <translation id="5112700719595521300">हे तुम्हीच असल्याची पडताळणी करा</translation>
 <translation id="5139252708149565179">Jatter हे PDFs ना अधिक चांगले बनवते</translation>
 <translation id="5148006457714230585">एकतर Jatter ची मेमरी संपली आहे किंवा काही अन्य कारणामुळे वेबपेजासाठी प्रक्रिया समाप्त केली गेली आहे.  सुरू ठेवण्यासाठी, रीलोड करा किंवा दुसर्‍या पेजवर जा.</translation>
-<translation id="5152081214682197718">तुम्ही Jatter वेब स्टोअर मध्ये जुने रंग शोधू शकता</translation>
 <translation id="5253509677031817962">Jatter ला इंस्टॉलेशनच्या या बंडलची पडताळणी करता आली नाही</translation>
 <translation id="5402993443979084046">कोड वापरून कास्ट करण्यासाठी, Jatter ब्राउझर सिंक सेटिंग्ज बदला हे सुरू करा</translation>
 <translation id="5498346142132575243"><ph name="APP_NAME" /> Jatter टॅब आणि ऑडिओ शेअर करीत आहे.</translation>

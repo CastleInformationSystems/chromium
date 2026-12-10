@@ -1412,7 +1412,7 @@ For example, some websites may respond to this request by showing you ads that a
 <translation id="6473086018775716761">List of sharing options opened at half height.</translation>
 <translation id="6475951671322991020">Download video</translation>
 <translation id="6477928892249167417">These sites seem important to you:</translation>
-<translation id="6479881432656947268">Visit Jatter Web Store</translation>
+<translation id="6479881432656947268">Visit Chrome Web Store</translation>
 <translation id="6481963882741794338">Link Jatter and other Google services for personalisation and other purposes</translation>
 <translation id="6482749332252372425"><ph name="FILE_NAME" /> download failed due to lack of storage space.</translation>
 <translation id="6486420406192123355">This PDF file is from a site using an insecure connection</translation>
@@ -2276,7 +2276,6 @@ To change this setting, <ph name="BEGIN_LINK" />delete the Jatter data in your a
 <translation id="3933338728326367998"><ph name="APP_NAME" /> will open in Jatter. By continuing, you agree to the <ph name="BEGIN_LINK1" />Google Terms of Service<ph name="END_LINK1" />, and the <ph name="BEGIN_LINK2" />Jatter and Jatter OS additional Terms of Service<ph name="END_LINK2" />. The <ph name="BEGIN_LINK3" />Privacy Policy<ph name="END_LINK3" /> also applies.</translation>
 <translation id="4023507350248216819">Open in Jatter window</translation>
 <translation id="4024222779968167057">Open in Incognito Jatter tab</translation>
-<translation id="4040998952382332972">Visit Jatter Web Store</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />, <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> Jatter removed these permissions because you haven't visited recently</translation>
 <translation id="4054947999161386580">Sign in to this site and Jatter to get your passwords and more from <ph name="DEVICE_TYPE" /></translation>
 <translation id="4076434079991030966">Jatter can help keep you safe from data breaches, unsafe websites and more</translation>

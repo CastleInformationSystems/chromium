@@ -1412,7 +1412,7 @@ Některé weby mohou například na tento požadavek reagovat tak, že vám zobr
 <translation id="6473086018775716761">Seznam možností sdílení otevřený na poloviční výšku.</translation>
 <translation id="6475951671322991020">Stáhnout video</translation>
 <translation id="6477928892249167417">Tyto weby jsou pro vás zřejmě důležité:</translation>
-<translation id="6479881432656947268">Navštívit Internetový obchod Jatter</translation>
+<translation id="6479881432656947268">Navštívit Internetový obchod Chrome</translation>
 <translation id="6481963882741794338">Propojte Jatter a další služby Google pro personalizaci a další účely</translation>
 <translation id="6482749332252372425">Stažení souboru <ph name="FILE_NAME" /> se nezdařilo z důvodu nedostatku místa v úložišti.</translation>
 <translation id="6486420406192123355">Tento soubor PDF pochází z webu, který používá nezabezpečené připojení</translation>
@@ -2240,7 +2240,6 @@ Pokud toto nastavení chcete změnit, <ph name="BEGIN_LINK" />vymažte data proh
 <translation id="3770354546666111421">Účet, ke kterému jste přihlášeni, a možné způsoby používání prohlížeče Jatter spravuje organizace <ph name="MANAGED_DOMAIN" />. Váš administrátor může nastavit nebo omezit určité funkce.</translation>
 <translation id="3862973446390892166">Jatter automaticky odebírá oprávnění webům, které zneužívají oznámení nebo které jste v poslední době nenavštívili</translation>
 <translation id="3910025696684415667">Instalace modulu <ph name="MODULE" /> pro Jatter…</translation>
-<translation id="4040998952382332972">Navštívit Internetový obchod Jatter</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />, <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> Jatter tato oprávnění odebral, protože jste tento web v poslední době nenavštívili</translation>
 <translation id="4076434079991030966">Jatter vás pomáhá chránit před porušeními zabezpečení údajů, nebezpečnými weby a dalšími hrozbami</translation>
 <translation id="4184272701790763859">Přihlášení k funkci Jatter Finds je otevřené na celou výšku</translation>

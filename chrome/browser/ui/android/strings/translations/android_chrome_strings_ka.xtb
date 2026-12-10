@@ -1412,7 +1412,7 @@
 <translation id="6473086018775716761">გაზიარების ვარიანტების სია გახსნილია ნახევარ სიმაღლეზე.</translation>
 <translation id="6475951671322991020">ვიდეოს ჩამოტვირთვა</translation>
 <translation id="6477928892249167417">როგორც ჩანს, თქვენთვის მნიშვნელოვანია შემდეგი საიტები:</translation>
-<translation id="6479881432656947268">Jatter Web Store-ზე გადასვლა</translation>
+<translation id="6479881432656947268">Chrome Web Store-ზე გადასვლა</translation>
 <translation id="6481963882741794338">მიაბით ერთმანეთს Jatter და სხვა Google სერვისები პერსონალიზებისა და სხვა მიზნით</translation>
 <translation id="6482749332252372425"><ph name="FILE_NAME" /> ვერ ჩამოიტვირთა არასაკმარისი მეხსიერების გამო.</translation>
 <translation id="6486420406192123355">ეს PDF ფაილი დაუცველი კავშირით მოსარგებლე საიტიდან მოდის</translation>
@@ -2271,7 +2271,6 @@
 <translation id="3933338728326367998"><ph name="APP_NAME" /> გაიხსნება Jatter-ში. გაგრძელებით ეთანხმებით <ph name="BEGIN_LINK1" />Google-ის მომსახურების პირობებს<ph name="END_LINK1" />, ასევე, <ph name="BEGIN_LINK2" />Jatter-ისა და ChromeOS-ის მომსახურების დამატებით პირობებს<ph name="END_LINK2" />. გარდა ამისა, მოქმედებს <ph name="BEGIN_LINK3" />კონფიდენციალურობის დებულება<ph name="END_LINK3" />.</translation>
 <translation id="4023507350248216819">Jatter-ის ფანჯარაში გახსნა</translation>
 <translation id="4024222779968167057">Jatter ინკოგნიტოთი გახსნა</translation>
-<translation id="4040998952382332972">Jatter Web Store-ზე გადასვლა</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />, <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> Jatter-მა ამოშალა ეს ნებართვები, რადგან თქვენ ბოლო დროს ეს საიტი არ მოგინახულებიათ</translation>
 <translation id="4054947999161386580">შედით ამ საიტსა და Jatter-ში, რომ გამოიყენოთ თქვენი პაროლები და სხვა მონაცემები <ph name="DEVICE_TYPE" /></translation>
 <translation id="4094148890914688641">თქვენ დაასკანირეთ QR კოდი Jatter-ში შესასვლელად. ამ ანგარიშიდან მიიღებთ პაროლებს, სანიშნეებსა და სხვა კონტენტს.</translation>

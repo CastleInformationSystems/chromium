@@ -1412,7 +1412,7 @@ Zo kunnen sommige websites op dit verzoek reageren door advertenties te bekijken
 <translation id="6473086018775716761">Lijst met deelopties is geopend op halve hoogte.</translation>
 <translation id="6475951671322991020">Video downloaden</translation>
 <translation id="6477928892249167417">Zo te zien zijn deze sites belangrijk voor jou:</translation>
-<translation id="6479881432656947268">Jatter Web Store bezoeken</translation>
+<translation id="6479881432656947268">Chrome Web Store bezoeken</translation>
 <translation id="6481963882741794338">Koppel Jatter en andere Google-services voor personalisatie en andere doeleinden</translation>
 <translation id="6482749332252372425">Downloaden van <ph name="FILE_NAME" /> is mislukt door te weinig opslagruimte.</translation>
 <translation id="6486420406192123355">Dit pdf-bestand is afkomstig van een site die een niet-beveiligde verbinding gebruikt</translation>
@@ -2271,7 +2271,6 @@ Als je deze instelling wilt wijzigen, <ph name="BEGIN_LINK" />verwijder je de Ja
 <translation id="3933338728326367998"><ph name="APP_NAME" /> wordt geopend in Jatter. Als je doorgaat, ga je akkoord met de <ph name="BEGIN_LINK1" />Servicevoorwaarden van Google<ph name="END_LINK1" /> en met de <ph name="BEGIN_LINK2" />Aanvullende servicevoorwaarden van Jatter en Jatter OS<ph name="END_LINK2" />. Het <ph name="BEGIN_LINK3" />Privacybeleid<ph name="END_LINK3" /> is ook van toepassing.</translation>
 <translation id="4023507350248216819">Openen in Jatter-venster</translation>
 <translation id="4024222779968167057">Openen in Jatter-incognitotabblad</translation>
-<translation id="4040998952382332972">Jatter Web Store bezoeken</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />, <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> Jatter heeft deze rechten verwijderd omdat je deze site niet recent hebt bezocht</translation>
 <translation id="4054947999161386580">Log in op deze site en bij Jatter om onder andere je wachtwoorden van <ph name="DEVICE_TYPE" /> te gebruiken</translation>
 <translation id="4076434079991030966">Jatter kan je beschermen tegen gegevenslekken, onveilige websites en meer.</translation>

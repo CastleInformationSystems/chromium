@@ -5069,6 +5069,7 @@ Lisateave:
 <translation id="3105081739466535061">Jatter logib, kuidas te funktsiooni kasutate, näiteks teie taotlused ja teie käitumine, kui nõustute soovitustega või eirate neid.</translation>
 <translation id="3127536536218818871">Jatter soovitab teil parooli lähtestada, kui kasutasite seda ka muudel saitidel.</translation>
 <translation id="3155505299131480085">Jatter'i kõrgeima taseme turvalisuse saavutamiseks <ph name="BEGIN_ENHANCED_PROTECTION_LINK" />lülitage sisse täiustatud kaitse<ph name="END_ENHANCED_PROTECTION_LINK" /></translation>
+<translation id="3184066683742521616">Kui Chrome'i lisatakse laiendused, saadetakse nende laienduste asjakohased andmed kolmandatele osapooltele analüüsiks ja andmed võivad olla administraatorile nähtavad. Andmed hõlmavad laiendustega seotud teavet, nagu nimi, installimisaeg ja installimisallikas, ning lisaks nende laiendustega seotud tegevusi, nagu vahelehtede vahetamine, veebisaitidega ühenduse võtmine või küpsistele juurdepääs. Neid andmeid kogutakse Chrome'i veebipoe kaudu installitud laienduste ja ka poeväliste laienduste kohta.</translation>
 <translation id="3241260179503137918">Määra Jatter vaikebrauseriks</translation>
 <translation id="3297817104519640762">Nupp Jatter'i allalaadimiste haldamine, aktiveerige nupp Jatter'is allalaaditud failide haldamiseks</translation>
 <translation id="3353523650271374382">Teie administraator saab teha teie profiilil ja brauseris distantsilt muudatusi, analüüsida aruandluse kaudu brauseri teavet ning teha muid vajalikke ülesandeid. Selle seadme tegevusi võidakse hallata ka väljaspool Jatteri. <ph name="BEGIN_LINK" />Lisateave<ph name="END_LINK" /></translation>
@@ -5100,7 +5101,6 @@ Lisateave:
 <translation id="3950016013980371602">Seda IBAN-it saanud Google Walletisse salvestada. See salvestati selles seadmes hoopis Jatter’i.</translation>
 <translation id="4024539229697363579">Jatter kinnitab nüüd teie isiku enne makseviiside sisestamist. Saate seda igal ajal jaotises <ph name="IDS_AUTOFILL_MANDATORY_REAUTH_CONFIRMATION_SETTINGS_LINK" /> värskendada.</translation>
 <translation id="4091544193092060590">Jatter üritab muuta makseviise.</translation>
-<translation id="4127019977473977051">Kui Jatter'i lisatakse laiendused, saadetakse nende laienduste asjakohased andmed kolmandatele osapooltele analüüsiks ja andmed võivad olla administraatorile nähtavad. Andmed hõlmavad laiendustega seotud teavet, nagu nimi, installimisaeg ja installimisallikas, ning lisaks nende laiendustega seotud tegevusi, nagu vahelehtede vahetamine, veebisaitidega ühenduse võtmine või küpsistele juurdepääs. Neid andmeid kogutakse Jatter'i veebipoe kaudu installitud laienduste ja ka poeväliste laienduste kohta.</translation>
 <translation id="4147811784638426737">Jatter logib, kuidas te funktsiooni kasutate, näiteks teie päringud ja teie käitumine, kui nõustute soovitustega või eirate neid.</translation>
 <translation id="4259126849919526600">Sisu ei saanud teie organisatsiooni eeskirjade tõttu hallatavast Jatter'i kontekstist väljapoole kleepida</translation>
 <translation id="4313968926721262748">Kas soovite koduse aadressi Jatter'ist eemaldada?</translation>

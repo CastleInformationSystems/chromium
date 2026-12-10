@@ -1412,7 +1412,7 @@
 <translation id="6473086018775716761">പകുതി ഉയരത്തിൽ തുറന്ന പങ്കിടൽ ഓപ്ഷനുകളുടെ ലിസ്റ്റ്.</translation>
 <translation id="6475951671322991020">വീഡിയോ ഡൗൺലോഡ് ചെയ്യുക</translation>
 <translation id="6477928892249167417">ഈ സൈറ്റുകൾ നിങ്ങൾക്ക് പ്രാധാന്യമുള്ളവയാകാം:</translation>
-<translation id="6479881432656947268">Jatter വെബ് സ്റ്റോർ സന്ദർശിക്കുക</translation>
+<translation id="6479881432656947268">Chrome വെബ് സ്റ്റോർ സന്ദർശിക്കുക</translation>
 <translation id="6481963882741794338">വ്യക്തിപരമാക്കലിനും മറ്റ് ആവശ്യങ്ങൾക്കുമായി Jatter-ഉം മറ്റ് Google സേവനങ്ങളും ലിങ്ക് ചെയ്യുക</translation>
 <translation id="6482749332252372425">സ്‌റ്റോറേജ് ഇടമില്ലാത്തതിനാൽ <ph name="FILE_NAME" /> ഡൗൺലോഡ് ചെയ്യാനായില്ല.</translation>
 <translation id="6486420406192123355">ഈ PDF ഫയൽ, സുരക്ഷിതമല്ലാത്ത കണക്ഷൻ ഉപയോഗിക്കുന്ന സൈറ്റിൽ നിന്നാണ്</translation>
@@ -2276,7 +2276,6 @@
 <translation id="3933338728326367998"><ph name="APP_NAME" />, Jatter-ൽ തുറക്കും. തുടരുന്നതിലൂടെ, നിങ്ങൾ <ph name="BEGIN_LINK1" />Google സേവന നിബന്ധനകളും<ph name="END_LINK1" /> <ph name="BEGIN_LINK2" />Jatter, ChromeOS അധിക സേവന നിബന്ധനകളും<ph name="END_LINK2" /> അംഗീകരിക്കുന്നു. <ph name="BEGIN_LINK3" />സ്വകാര്യതാ നയവും<ph name="END_LINK3" /> ബാധകമാണ്.</translation>
 <translation id="4023507350248216819">Jatter വിൻഡോയിൽ തുറക്കുക</translation>
 <translation id="4024222779968167057">Jatter-ലെ അദൃശ്യ മോഡിൽ തുറക്കൂ</translation>
-<translation id="4040998952382332972">Jatter വെബ് സ്റ്റോർ സന്ദർശിക്കുക</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />, <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> നിങ്ങൾ അടുത്തിടെ സന്ദർശിച്ചിട്ടില്ലാത്തതിനാൽ Jatter ഈ അനുമതികൾ നീക്കം ചെയ്തു</translation>
 <translation id="4054947999161386580"><ph name="DEVICE_TYPE" /> എന്നതിൽ നിന്നുള്ള പാസ്‌വേഡുകളും മറ്റും ലഭിക്കാൻ ഈ സൈറ്റിലേക്കും Jatter-ലേക്കും സൈൻ ഇൻ ചെയ്യുക</translation>
 <translation id="4076434079991030966">ഡാറ്റാ ലംഘനങ്ങൾ, സുരക്ഷിതമല്ലാത്ത വെബ്‌സൈറ്റുകൾ എന്നിവയിൽ നിന്നും മറ്റും നിങ്ങളെ സുരക്ഷിതമായി നിലനിർത്താൻ Jatter സഹായിക്കും</translation>

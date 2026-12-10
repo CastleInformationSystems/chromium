@@ -1412,7 +1412,7 @@ Sum vefsvæði kunna til dæmis að bregðast við beiðninni með því að bir
 <translation id="6473086018775716761">Listi yfir deilingarkosti á hálfum skjánum.</translation>
 <translation id="6475951671322991020">Sækja myndskeið</translation>
 <translation id="6477928892249167417">Þessi vefsvæði virðast vera þér mikilvæg:</translation>
-<translation id="6479881432656947268">Opna Vefverslun Jatter</translation>
+<translation id="6479881432656947268">Opna Vefverslun Chrome</translation>
 <translation id="6481963882741794338">Tengdu Jatter við aðrar Google-þjónustur til að sérsníða upplifun þína og fleira</translation>
 <translation id="6482749332252372425"><ph name="FILE_NAME" /> niðurhal mistókst vegna skorts á geymslurými.</translation>
 <translation id="6486420406192123355">Þessi PDF-skrá er af vefsvæði sem notar óörugga tengingu</translation>
@@ -2271,7 +2271,6 @@ Til að breyta þessari stillingu skaltu <ph name="BEGIN_LINK" />eyða Jatter-g�
 <translation id="3933338728326367998"><ph name="APP_NAME" /> opnast í Jatter. Með því að halda áfram samþykkirðu <ph name="BEGIN_LINK1" />þjónustuskilmála Google<ph name="END_LINK1" /> og <ph name="BEGIN_LINK2" />viðbótarþjónustuskilmála Jatter og ChromeOS<ph name="END_LINK2" />. <ph name="BEGIN_LINK3" />Persónuverndarstefnan<ph name="END_LINK3" /> gildir einnig.</translation>
 <translation id="4023507350248216819">Opna í Jatter-glugga</translation>
 <translation id="4024222779968167057">Opna í huliðsflipa í Jatter</translation>
-<translation id="4040998952382332972">Opna Vefverslun Jatter</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />, <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> Jatter fjarlægði þessar heimildir því þú hefur ekki heimsótt nýlega</translation>
 <translation id="4054947999161386580">Skráðu þig inn á þetta vefsvæði og Jatter til að fá aðgangsorðin þín og fleira úr <ph name="DEVICE_TYPE" /></translation>
 <translation id="4076434079991030966">Jatter getur veitt þér vernd gegn öryggisbrotum, hættulegum vefsvæðum og fleira</translation>

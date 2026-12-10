@@ -1412,7 +1412,7 @@ Por ejemplo, algunos sitios web pueden responder a la solicitud mediante anuncio
 <translation id="6473086018775716761">La lista de opciones para compartir está abierta a media altura.</translation>
 <translation id="6475951671322991020">Descargar video</translation>
 <translation id="6477928892249167417">Estos sitios parecen importantes para ti:</translation>
-<translation id="6479881432656947268">Visitar Jatter Web Store</translation>
+<translation id="6479881432656947268">Visitar Chrome Web Store</translation>
 <translation id="6481963882741794338">Vincula Jatter y otros servicios de Google para la personalización y otros fines</translation>
 <translation id="6482749332252372425"><ph name="FILE_NAME" /> no se pudo descargar debido a la falta de espacio de almacenamiento.</translation>
 <translation id="6486420406192123355">Este archivo PDF proviene de un sitio que usa una conexión no segura</translation>
@@ -2271,7 +2271,6 @@ Para cambiar este parámetro de configuración, <ph name="BEGIN_LINK" />borra lo
 <translation id="3933338728326367998">Se abrirá <ph name="APP_NAME" /> en Jatter. Si continúas, aceptas las <ph name="BEGIN_LINK1" />Condiciones del Servicio de Google<ph name="END_LINK1" /> y las <ph name="BEGIN_LINK2" />Condiciones del Servicio Adicionales de Jatter y ChromeOS<ph name="END_LINK2" />. También se aplica la <ph name="BEGIN_LINK3" />Política de privacidad<ph name="END_LINK3" />.</translation>
 <translation id="4023507350248216819">Abrir en la ventana de Jatter</translation>
 <translation id="4024222779968167057">Abrir en Incógnito en Jatter</translation>
-<translation id="4040998952382332972">Visitar Jatter Web Store</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />, <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> Jatter quitó estos permisos porque no visitaste el sitio recientemente</translation>
 <translation id="4054947999161386580">Accede a este sitio y a Jatter para obtener tus contraseñas y más de <ph name="DEVICE_TYPE" /></translation>
 <translation id="4076434079991030966">Jatter puede protegerte ante violaciones de la seguridad de los datos, sitios web inseguros y mucho más</translation>
