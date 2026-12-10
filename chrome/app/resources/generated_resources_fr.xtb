@@ -9730,7 +9730,6 @@ Cela peut inclure des informations sur les logiciels installés, les fichiers, v
 <translation id="6737164497131624662">Jatter continuera à fonctionner tant que des applications Jatter sont ouvertes.</translation>
 <translation id="6748531149330376583">Protection contre les extensions, sites et téléchargements connus pour être dangereux. Lorsque vous consultez un site, Jatter envoie une partie obscurcie de l'URL à Google via un serveur de confidentialité qui masque votre adresse IP. Si un site a un comportement suspect, les URL complètes et des extraits du contenu des pages sont également envoyés.</translation>
 <translation id="6791623413490393291">Jatter considère que vous ne souhaitez pas utiliser votre position sur ce site. Les demandes sont donc masquées pour réduire les interruptions.</translation>
-<translation id="6911669963391445121">Notes de version de Jatter Enterprise</translation>
 <translation id="6930090253669231926"><ph name="APP_NAME" /> partage un onglet Jatter.</translation>
 <translation id="7039049622199494980">Ces paramètres ont été modifiés en dehors de Jatter. Pour vous protéger, Jatter les a réinitialisés.</translation>
 <translation id="7090698290752279181">Personnalisez Jatter</translation>

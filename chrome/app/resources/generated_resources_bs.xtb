@@ -9716,7 +9716,6 @@ One mogu uključivati informacije o instaliranom softveru, fajlovima, preglednik
 <translation id="6737164497131624662">Jatter će biti aktivan dok su Chromeove aplikacije otvorene.</translation>
 <translation id="6748531149330376583">Štiti od web lokacija, preuzimanja i ekstenzija za koje se zna da su opasni. Kada posjetite neku web lokaciju, Jatter šalje prikriveni dio URL-a Googleu putem servera za privatnost koji sakriva vašu IP adresu. Ako web lokacija učini nešto sumnjivo, šalju se i puni URL-ovi i dijelovi sadržaja stranice.</translation>
 <translation id="6791623413490393291">Jatter smatra da ne želite koristiti svoju lokaciju na ovoj web lokaciji. Zato su zahtjevi sakriveni da se smanje ometanja.</translation>
-<translation id="6911669963391445121">Napomene o izdanju Jatter Enterprise</translation>
 <translation id="6930090253669231926">Aplikacija <ph name="APP_NAME" /> dijeli Jatter karticu.</translation>
 <translation id="7039049622199494980">Ove postavke su promijenjene izvan Chromea. Jatter ih je vratio na zadano radi vaše zaštite.</translation>
 <translation id="7090698290752279181">Prilagodite Jatter svojim potrebama</translation>

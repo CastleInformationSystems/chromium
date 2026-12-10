@@ -9731,7 +9731,6 @@ Vous pouvez gérer les paramètres à partir du menu de la carte ou voir plus d'
 <translation id="6737164497131624662">Jatter continuera à fonctionner tant que des applications Jatter seront ouvertes.</translation>
 <translation id="6748531149330376583">Protège contre les sites, les extensions et les téléchargements qui sont réputés être dangereux. Lorsque vous visitez un site, Jatter envoie une partie brouillée de l'URL à Google au moyen d'un serveur confidentiel qui masque votre adresse IP. Si un site présente un comportement suspect, les URL complètes ainsi que des extraits du contenu des pages sont aussi envoyés.</translation>
 <translation id="6791623413490393291">Jatter croit que vous ne souhaitez pas utiliser la localisation sur ce site. Par conséquent, les demandes sont masquées pour réduire les interruptions.</translation>
-<translation id="6911669963391445121">Notes de version Jatter Enterprise</translation>
 <translation id="6930090253669231926"><ph name="APP_NAME" /> partage un onglet Jatter.</translation>
 <translation id="7039049622199494980">Ces paramètres ont été modifiés en dehors de Jatter. Pour vous protéger, Jatter les a réinitialisés.</translation>
 <translation id="7090698290752279181">Appropriez-vous Jatter</translation>

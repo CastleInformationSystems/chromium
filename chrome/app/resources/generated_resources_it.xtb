@@ -9726,7 +9726,6 @@ Potrebbero essere incluse informazioni su software installati, file, browser, si
 <translation id="6737164497131624662">Jatter rimane in esecuzione se ci sono app di Jatter aperte.</translation>
 <translation id="6748531149330376583">Protegge da siti, download ed estensioni noti per essere pericolosi. Quando visiti un sito, Jatter invia una parte offuscata dell'URL a Google tramite un server di tutela della privacy che nasconde il tuo indirizzo IP. Se un sito effettua attività sospette, vengono inviati anche URL completi e frammenti dei contenuti delle pagine.</translation>
 <translation id="6791623413490393291">Jatter ritiene che tu non voglia usare la tua posizione su questo sito. Pertanto, le richieste vengono nascoste per ridurre le interruzioni.</translation>
-<translation id="6911669963391445121">Note di rilascio di Jatter Enterprise</translation>
 <translation id="6930090253669231926"><ph name="APP_NAME" /> condivide una scheda Jatter.</translation>
 <translation id="7039049622199494980">Queste impostazioni sono state modificate dall'esterno di Jatter. Per proteggerti, Jatter le ha reimpostate.</translation>
 <translation id="7090698290752279181">Personalizza il tuo Jatter</translation>

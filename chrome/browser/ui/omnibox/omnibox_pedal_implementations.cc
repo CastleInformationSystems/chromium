@@ -2091,9 +2091,12 @@ GetPedalImplementations(OmniboxPedalProfileType profile_type,
   add(new OmniboxPedalManageAddresses());
   add(new OmniboxPedalManageSync());
   add(new OmniboxPedalManageSiteSettings());
-  add(new OmniboxPedalSeeChromeTips());
 
   if (testing || BUILDFLAG(GOOGLE_CHROME_BRANDING)) {
+    // Jatter: "See Chrome tips" opens Google's page about Chrome
+    // (google.com/chrome/tips), so only Google Chrome builds offer it
+    // (strings decision D8 section 5).
+    add(new OmniboxPedalSeeChromeTips());
     add(new OmniboxPedalCreateGoogleDoc());
     add(new OmniboxPedalCreateGoogleSheet());
     add(new OmniboxPedalCreateGoogleSlide());

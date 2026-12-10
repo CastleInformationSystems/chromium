@@ -9731,7 +9731,6 @@ Esto puede incluir información sobre el software instalado, los archivos, el na
 <translation id="6737164497131624662">Jatter se seguirá ejecutando mientras haya aplicaciones de Jatter abiertas.</translation>
 <translation id="6748531149330376583">Te protege contra descargas, extensiones y sitios que se sabe que son peligrosos. Cuando visitas un sitio, Jatter envía una parte ofuscada de la URL a Google a través de un servidor de privacidad que oculta tu dirección IP. Si un sitio realiza alguna acción sospechosa, también se envían las URLs completas y partes del contenido de la página.</translation>
 <translation id="6791623413490393291">Jatter cree que no quieres usar tu ubicación en este sitio. Por lo tanto, se ocultarán las solicitudes para reducir las interrupciones.</translation>
-<translation id="6911669963391445121">Notas de la versión de Jatter Enterprise</translation>
 <translation id="6930090253669231926"><ph name="APP_NAME" /> comparte una pestaña de Jatter.</translation>
 <translation id="7039049622199494980">Estos parámetros de configuración se cambiaron fuera de Jatter. Jatter los restableció para protegerte.</translation>
 <translation id="7090698290752279181">Personaliza Jatter a tu medida</translation>

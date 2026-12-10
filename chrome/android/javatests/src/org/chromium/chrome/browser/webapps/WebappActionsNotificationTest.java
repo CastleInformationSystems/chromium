@@ -42,6 +42,8 @@ import org.chromium.net.test.EmbeddedTestServer;
 /**
  * Tests for a standalone Web App notification governed by {@link WebappActionsNotificationManager}.
  */
+// Jatter: android_chrome_strings.grd names Jatter (strings decision D8),
+// so the notification's action reads "Open in Jatter browser".
 @RunWith(ChromeJUnit4ClassRunner.class)
 @CommandLineFlags.Add({ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE})
 public class WebappActionsNotificationTest {
@@ -89,7 +91,7 @@ public class WebappActionsNotificationTest {
                 mActivityTestRule.getActivity().getString(R.string.webapp_tap_to_copy_url),
                 notification.extras.getString(Notification.EXTRA_TEXT));
         Assert.assertEquals("Share", notification.actions[0].title);
-        Assert.assertEquals("Open in Chrome browser", notification.actions[1].title);
+        Assert.assertEquals("Open in Jatter browser", notification.actions[1].title);
 
         IntentFilter filter = new IntentFilter(Intent.ACTION_VIEW);
         filter.addDataScheme("http");

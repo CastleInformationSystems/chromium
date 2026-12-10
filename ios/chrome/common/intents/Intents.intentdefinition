@@ -66,7 +66,7 @@
               <key>INIntentParameterPromptDialogCustom</key>
               <true/>
               <key>INIntentParameterPromptDialogFormatString</key>
-              <string>What URL would you like to open in Chrome?</string>
+              <string>What URL would you like to open in Jatter?</string>
               <key>INIntentParameterPromptDialogFormatStringID</key>
               <string>3PpdH5</string>
               <key>INIntentParameterPromptDialogType</key>
@@ -265,7 +265,7 @@
               <key>INIntentParameterPromptDialogCustom</key>
               <true/>
               <key>INIntentParameterPromptDialogFormatString</key>
-              <string>What URL would you like to open in Chrome Incognito?</string>
+              <string>What URL would you like to open in Jatter Incognito?</string>
               <key>INIntentParameterPromptDialogFormatStringID</key>
               <string>sNz7Cu</string>
               <key>INIntentParameterPromptDialogType</key>

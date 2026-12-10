@@ -9680,7 +9680,6 @@ Tällaisia tietoja voivat olla esimerkiksi asennetut ohjelmistot, tiedostot, sel
 <translation id="6737164497131624662">Jatter pysyy käynnissä, kun Jatter-sovelluksia on avoinna.</translation>
 <translation id="6748531149330376583">Suojaa vaaralliseksi tiedettyjä sivustoja, latauksia ja laajennuksia vastaan. Kun käyt sivustolla, Jatter lähettää osan URL-osoitteesta obfuskoituna Googlelle yksityisen palvelimen kautta, jolloin IP-osoitteesi piilotetaan. Jos sivusto tekee jotakin epäilyttävää, koko URL-osoitteet ja osia sivun sisällöstä lähetetään.</translation>
 <translation id="6791623413490393291">Jatter arvelee, ettet halua käyttää sijaintiasi tällä sivustolla. Pyynnöt on piilotettu häiriöiden vähentämiseksi.</translation>
-<translation id="6911669963391445121">Jatter Enterprisen julkaisutiedot</translation>
 <translation id="6930090253669231926"><ph name="APP_NAME" /> jakaa Jatter-välilehden.</translation>
 <translation id="7039049622199494980">Asetuksia on muutettu Chromen ulkopuolelta. Jatter on nollannut ne suojellakseen sinua.</translation>
 <translation id="7121665275024722545">Jatter poisti osan sisällöstä muistin säästämiseksi</translation>

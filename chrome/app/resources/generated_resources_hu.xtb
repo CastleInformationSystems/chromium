@@ -9750,7 +9750,6 @@ Ide tartozhatnak a telepített szoftverekkel, valamint a fájlokkal, a böngész
 <translation id="6737164497131624662">A Jatter futtatása folytatódik, ha vannak megnyitott Jatter-alkalmazások.</translation>
 <translation id="6748531149330376583">Védelmet nyújt az ismert veszélyes webhelyekkel, letöltésekkel és bővítményekkel szemben. Amikor Ön felkeresi valamelyik webhelyet, a Jatter az URL obfuszkált részét egy olyan adatvédelmi szerveren keresztül küldi el a Google-nak, amely elrejti az Ön IP-címét. Ha valamelyik oldalon gyanús műveletet észlel, akkor a böngésző a teljes URL-eket és az oldal tartalmának egyes részeit is elküldi.</translation>
 <translation id="6791623413490393291">A Jatter úgy véli, hogy Ön nem szeretné használni a tartózkodási helyét ezen a webhelyen. Ezért a kérések el vannak rejtve a megszakítások számának csökkentése érdekében.</translation>
-<translation id="6911669963391445121">A Jatter Enterprise kibocsátási megjegyzései</translation>
 <translation id="6930090253669231926">A(z) <ph name="APP_NAME" /> megosztja a Jatter egy lapját.</translation>
 <translation id="7039049622199494980">Ezeket a beállításokat a Jatter-on kívülről módosították. A Jatter visszaállította őket az Ön biztonsága érdekében.</translation>
 <translation id="7090698290752279181">Tegye személyessé a Jatter-ot</translation>

@@ -9699,7 +9699,6 @@ Informace o tom, jaká data Google shromažďuje a proč je shromažďuje, naj
 <translation id="6737164497131624662">Pokud jsou otevřeny aplikace Jatter, zůstane Jatter spuštěný.</translation>
 <translation id="6748531149330376583">Chrání před weby, soubory ke stažení a rozšířeními, o kterých je známo, že jsou nebezpečné. Když navštívíte nějaký web, Jatter odešle obfuskovanou část adresy URL do Googlu prostřednictvím serveru pro ochranu soukromí, který skryje vaši IP adresu. Pokud web provede něco podezřelého, odešlou se také úplné adresy URL a části obsahu stránky.</translation>
 <translation id="6791623413490393291">Jatter si myslí, že na tomto webu nechcete používat svou polohu. Žádosti jsou proto kvůli omezení rušení skryty.</translation>
-<translation id="6911669963391445121">Poznámky k vydání Jatter Enterprise</translation>
 <translation id="6930090253669231926"><ph name="APP_NAME" /> sdílí kartu Jatter.</translation>
 <translation id="7039049622199494980">Tato nastavení byla změněna mimo Jatter. Jatter je kvůli vaší ochraně resetoval.</translation>
 <translation id="7090698290752279181">Přizpůsobte si Jatter</translation>

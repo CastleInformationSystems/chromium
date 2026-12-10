@@ -9729,7 +9729,6 @@ Tā var ietvert informāciju par ierīcē instalēto programmatūru, failiem, p�
 <translation id="6737164497131624662">Pārlūks Jatter turpinās darboties, kamēr būs atvērtas Jatter lietotnes.</translation>
 <translation id="6748531149330376583">Tiek nodrošināta aizsardzība pret zināmām bīstamām vietnēm, lejupielādēm un paplašinājumiem. Kad apmeklējat kādu vietni, pārlūks Jatter nosūta Google serveriem pieslēptu URL daļu, izmantojot konfidencialitātes serveri, kas slēpj jūsu IP adresi. Ja vietnē tiek veiktas aizdomīgas darbības, tiek nosūtīti arī pilni URL un lapas satura fragmenti.</translation>
 <translation id="6791623413490393291">Jatter uzskata, ka jūs nevēlaties izmantot savu atrašanās vietu šajā vietnē. Tādēļ pieprasījumi tiek paslēpti, lai samazinātu traucējumus.</translation>
-<translation id="6911669963391445121">Jatter Enterprise piezīmes par laidienu</translation>
 <translation id="6930090253669231926">Lietotne <ph name="APP_NAME" /> koplieto Jatter cilni.</translation>
 <translation id="7039049622199494980">Šie iestatījumi tika mainīti ārpus pārlūka Jatter. Lai jūs aizsargātu, pārlūkā Jatter tie tika atiestatīti.</translation>
 <translation id="7090698290752279181">Pielāgojiet Jatter savām prasībām</translation>

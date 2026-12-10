@@ -9721,7 +9721,6 @@
 <translation id="6651034134966969190">この Jatter アプリは、ChromeOS のバージョンが更新されると動作しなくなります。残しておきたいアプリデータがある場合は保存してください。対応方法については、アプリのデベロッパーまたは IT サポートチームにお問い合わせください。</translation>
 <translation id="6737164497131624662">Jatter アプリが開いている間 Jatter は実行され続けます。</translation>
 <translation id="6748531149330376583">危険だと認識されているサイト、ダウンロード、拡張機能から保護します。ユーザーがサイトにアクセスすると、Jatter はユーザーの IP アドレスを隠すプライバシー サーバーを介して、URL の一部を難読化して Google に送信します。サイトで不審な動作が検出された場合は、URL 全体とページ コンテンツの一部も送信されます。</translation>
-<translation id="6911669963391445121">Jatter Enterprise リリースノート</translation>
 <translation id="6930090253669231926"><ph name="APP_NAME" /> が Jatter タブを共有しています。</translation>
 <translation id="7039049622199494980">次の設定が Jatter の外部から変更されました。ユーザーを保護するため、Jatter でリセットしました。</translation>
 <translation id="7090698290752279181">Jatter を自分用にカスタマイズ</translation>

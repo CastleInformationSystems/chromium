@@ -184,7 +184,7 @@
         delete browser cache, delete history, delete cookies, erase browsing history
       </message>
       <message name="IDS_OMNIBOX_PEDAL_SYNONYMS_CLEAR_BROWSING_DATA_ONE_OPTIONAL_GOOGLE_CHROME" translateable="false" is_accessibility_with_no_ui="true" desc="Synonyms for the CLEAR_BROWSING_DATA Pedal's 'google chrome' group. To trigger, exactly ONE of this group is OPTIONAL. Context: The user is typing into the omnibox to find a way to 'Clear browsing data' but the user is not sure how to describe this action. The input text is scanned for any words included in this synonym group to determine whether this concept is present in the query. Note: This string is not translated; it's used for triggering in English only.">
-        google chrome, browsing, browser, chrome
+        google chrome, browsing, browser, chrome, jatter
       </message>
       <message name="IDS_OMNIBOX_PEDAL_SYNONYMS_CLEAR_BROWSING_DATA_ONE_REQUIRED_DELETE" translateable="false" is_accessibility_with_no_ui="true" desc="Synonyms for the CLEAR_BROWSING_DATA Pedal's 'delete' group. To trigger, exactly ONE of this group is REQUIRED. Context: The user is typing into the omnibox to find a way to 'Clear browsing data' but the user is not sure how to describe this action. The input text is scanned for any words included in this synonym group to determine whether this concept is present in the query. Note: This string is not translated; it's used for triggering in English only.">
         delete, remove, clear, erase, wipe
@@ -198,7 +198,7 @@
         manage chrome passwords, view password in chrome
       </message>
       <message name="IDS_OMNIBOX_PEDAL_SYNONYMS_MANAGE_PASSWORDS_ONE_OPTIONAL_GOOGLE_CHROME" translateable="false" is_accessibility_with_no_ui="true" desc="Synonyms for the MANAGE_PASSWORDS Pedal's 'google chrome' group. To trigger, exactly ONE of this group is OPTIONAL. Context: The user is typing into the omnibox to find a way to 'Manage passwords in settings' but the user is not sure how to describe this action. The input text is scanned for any words included in this synonym group to determine whether this concept is present in the query. Note: This string is not translated; it's used for triggering in English only.">
-        google chrome, browser, chrome
+        google chrome, browser, chrome, jatter
       </message>
       <message name="IDS_OMNIBOX_PEDAL_SYNONYMS_MANAGE_PASSWORDS_ONE_OPTIONAL_MANAGER" translateable="false" is_accessibility_with_no_ui="true" desc="Synonyms for the MANAGE_PASSWORDS Pedal's 'manager' group. To trigger, exactly ONE of this group is OPTIONAL. Context: The user is typing into the omnibox to find a way to 'Manage passwords in settings' but the user is not sure how to describe this action. The input text is scanned for any words included in this synonym group to determine whether this concept is present in the query. Note: This string is not translated; it's used for triggering in English only.">
         manager, change, manage, update, edit, save, show, view
@@ -212,7 +212,7 @@
         manage payment methods, update credit card
       </message>
       <message name="IDS_OMNIBOX_PEDAL_SYNONYMS_UPDATE_CREDIT_CARD_ONE_OPTIONAL_GOOGLE_CHROME" translateable="false" is_accessibility_with_no_ui="true" desc="Synonyms for the UPDATE_CREDIT_CARD Pedal's 'google chrome' group. To trigger, exactly ONE of this group is OPTIONAL. Context: The user is typing into the omnibox to find a way to 'Update payment information in settings' but the user is not sure how to describe this action. The input text is scanned for any words included in this synonym group to determine whether this concept is present in the query. Note: This string is not translated; it's used for triggering in English only.">
-        google chrome, browser, chrome
+        google chrome, browser, chrome, jatter
       </message>
       <message name="IDS_OMNIBOX_PEDAL_SYNONYMS_UPDATE_CREDIT_CARD_ONE_REQUIRED_CHANGE" translateable="false" is_accessibility_with_no_ui="true" desc="Synonyms for the UPDATE_CREDIT_CARD Pedal's 'change' group. To trigger, exactly ONE of this group is REQUIRED. Context: The user is typing into the omnibox to find a way to 'Update payment information in settings' but the user is not sure how to describe this action. The input text is scanned for any words included in this synonym group to determine whether this concept is present in the query. Note: This string is not translated; it's used for triggering in English only.">
         change, manage, update, edit, save
@@ -226,7 +226,7 @@
         enter incognito mode, enter isolated mode, new incognito window, new isolated window, open incognito tab, open isolated tab
       </message>
       <message name="IDS_OMNIBOX_PEDAL_SYNONYMS_LAUNCH_INCOGNITO_ONE_OPTIONAL_GOOGLE_CHROME" translateable="false" is_accessibility_with_no_ui="true" desc="Synonyms for the LAUNCH_INCOGNITO Pedal's 'google chrome' group. To trigger, exactly ONE of this group is OPTIONAL. Context: The user is typing into the omnibox to find a way to 'Launch an incognito browser window' but the user is not sure how to describe this action. The input text is scanned for any words included in this synonym group to determine whether this concept is present in the query. Note: This string is not translated; it's used for triggering in English only.">
-        google chrome, browser, chrome
+        google chrome, browser, chrome, jatter
       </message>
       <message name="IDS_OMNIBOX_PEDAL_SYNONYMS_LAUNCH_INCOGNITO_ONE_OPTIONAL_CREATE" translateable="false" is_accessibility_with_no_ui="true" desc="Synonyms for the LAUNCH_INCOGNITO Pedal's 'create' group. To trigger, exactly ONE of this group is OPTIONAL. Context: The user is typing into the omnibox to find a way to 'Launch an incognito browser window' but the user is not sure how to describe this action. The input text is scanned for any words included in this synonym group to determine whether this concept is present in the query. Note: This string is not translated; it's used for triggering in English only.">
         create, launch, enter, start, open, new
@@ -240,7 +240,7 @@
         translate this page, translate webpage
       </message>
       <message name="IDS_OMNIBOX_PEDAL_SYNONYMS_TRANSLATE_ONE_OPTIONAL_GOOGLE_CHROME" translateable="false" is_accessibility_with_no_ui="true" desc="Synonyms for the TRANSLATE Pedal's 'google chrome' group. To trigger, exactly ONE of this group is OPTIONAL. Context: The user is typing into the omnibox to find a way to 'Translate the current page' but the user is not sure how to describe this action. The input text is scanned for any words included in this synonym group to determine whether this concept is present in the query. Note: This string is not translated; it's used for triggering in English only.">
-        google chrome, browser, chrome
+        google chrome, browser, chrome, jatter
       </message>
       <message name="IDS_OMNIBOX_PEDAL_SYNONYMS_TRANSLATE_ONE_REQUIRED_CHANGE_LANGUAGE" translateable="false" is_accessibility_with_no_ui="true" desc="Synonyms for the TRANSLATE Pedal's 'change language' group. To trigger, exactly ONE of this group is REQUIRED. Context: The user is typing into the omnibox to find a way to 'Translate the current page' but the user is not sure how to describe this action. The input text is scanned for any words included in this synonym group to determine whether this concept is present in the query. Note: This string is not translated; it's used for triggering in English only.">
         change language, translate
@@ -254,7 +254,7 @@
         update chrome, upgrade browser
       </message>
       <message name="IDS_OMNIBOX_PEDAL_SYNONYMS_UPDATE_CHROME_ONE_REQUIRED_GOOGLE_CHROME" translateable="false" is_accessibility_with_no_ui="true" desc="Synonyms for the UPDATE_CHROME Pedal's 'google chrome' group. To trigger, exactly ONE of this group is REQUIRED. Context: The user is typing into the omnibox to find a way to 'Update Chrome' but the user is not sure how to describe this action. The input text is scanned for any words included in this synonym group to determine whether this concept is present in the query. Note: This string is not translated; it's used for triggering in English only.">
-        google chrome, browser, chrome
+        google chrome, browser, chrome, jatter
       </message>
       <message name="IDS_OMNIBOX_PEDAL_SYNONYMS_UPDATE_CHROME_ONE_REQUIRED_INSTALL" translateable="false" is_accessibility_with_no_ui="true" desc="Synonyms for the UPDATE_CHROME Pedal's 'install' group. To trigger, exactly ONE of this group is REQUIRED. Context: The user is typing into the omnibox to find a way to 'Update Chrome' but the user is not sure how to describe this action. The input text is scanned for any words included in this synonym group to determine whether this concept is present in the query. Note: This string is not translated; it's used for triggering in English only.">
         install, updates, upgrade, update
@@ -268,7 +268,7 @@
         activate, perform, run, use
       </message>
       <message name="IDS_OMNIBOX_PEDAL_SYNONYMS_RUN_CHROME_SAFETY_CHECK_ONE_OPTIONAL_GOOGLE_CHROME" translateable="false" is_accessibility_with_no_ui="true" desc="Synonyms for the RUN_CHROME_SAFETY_CHECK Pedal's 'google chrome' group. To trigger, exactly ONE of this group is OPTIONAL. Context: The user is typing into the omnibox to find a way to 'Run a Safety Check in Chrome settings' via chrome://settings/safetyCheck?activateSafetyCheck but the user is not sure how to describe this action. The input text is scanned for any words included in this synonym group to determine whether this concept is present in the query. Note: This string is not translated; it's used for triggering in English only.">
-        google chrome, browser, chrome, google
+        google chrome, browser, chrome, google, jatter
       </message>
       <message name="IDS_OMNIBOX_PEDAL_SYNONYMS_RUN_CHROME_SAFETY_CHECK_ONE_REQUIRED_CHECKUP" translateable="false" is_accessibility_with_no_ui="true" desc="Synonyms for the RUN_CHROME_SAFETY_CHECK Pedal's 'checkup' group. To trigger, exactly ONE of this group is REQUIRED. Context: The user is typing into the omnibox to find a way to 'Run a Safety Check in Chrome settings' via chrome://settings/safetyCheck?activateSafetyCheck but the user is not sure how to describe this action. The input text is scanned for any words included in this synonym group to determine whether this concept is present in the query. Note: This string is not translated; it's used for triggering in English only.">
         checkup, checks, check
@@ -282,7 +282,7 @@
         manage security settings
       </message>
       <message name="IDS_OMNIBOX_PEDAL_SYNONYMS_MANAGE_SECURITY_SETTINGS_ANY_OPTIONAL_GOOGLE_CHROME" translateable="false" is_accessibility_with_no_ui="true" desc="Synonyms for the MANAGE_SECURITY_SETTINGS Pedal's 'google chrome' group. To trigger, ANY number of this group is OPTIONAL. Context: The user is typing into the omnibox to find a way to 'Manage your Safe Browsing and more in Chrome settings' via chrome://settings/security but the user is not sure how to describe this action. The input text is scanned for any words included in this synonym group to determine whether this concept is present in the query. Note: This string is not translated; it's used for triggering in English only.">
-        google chrome, browsing, browser, chrome, google, browse, change, manage
+        google chrome, browsing, browser, chrome, google, browse, change, manage, jatter
       </message>
       <message name="IDS_OMNIBOX_PEDAL_SYNONYMS_MANAGE_SECURITY_SETTINGS_ONE_REQUIRED_ENHANCED_PROTECTION" translateable="false" is_accessibility_with_no_ui="true" desc="Synonyms for the MANAGE_SECURITY_SETTINGS Pedal's 'enhanced protection' group. To trigger, exactly ONE of this group is REQUIRED. Context: The user is typing into the omnibox to find a way to 'Manage your Safe Browsing and more in Chrome settings' via chrome://settings/security but the user is not sure how to describe this action. The input text is scanned for any words included in this synonym group to determine whether this concept is present in the query. Note: This string is not translated; it's used for triggering in English only.">
         enhanced protection, standard protection, security settings, security keys, certificates, secure dns, securely, safely
@@ -299,7 +299,7 @@
         cookie settings, do not track, cookies
       </message>
       <message name="IDS_OMNIBOX_PEDAL_SYNONYMS_MANAGE_COOKIES_ANY_REQUIRED_GOOGLE_CHROME" translateable="false" is_accessibility_with_no_ui="true" desc="Synonyms for the MANAGE_COOKIES Pedal's 'google chrome' group. To trigger, ANY number of this group is REQUIRED. Context: The user is typing into the omnibox to find a way to 'Manage your cookie preferences in Chrome settings' via chrome://settings/cookies but the user is not sure how to describe this action. The input text is scanned for any words included in this synonym group to determine whether this concept is present in the query. Note: This string is not translated; it's used for triggering in English only.">
-        google chrome, disallow, browser, control, google, chrome, manage, block, allow, alter, use
+        google chrome, disallow, browser, control, google, chrome, manage, block, allow, alter, use, jatter
       </message>
       <message name="IDS_OMNIBOX_PEDAL_SYNONYMS_MANAGE_COOKIES_ANY_OPTIONAL_THIRD_PARTY" translateable="false" is_accessibility_with_no_ui="true" desc="Synonyms for the MANAGE_COOKIES Pedal's 'third party' group. To trigger, ANY number of this group is OPTIONAL. Context: The user is typing into the omnibox to find a way to 'Manage your cookie preferences in Chrome settings' via chrome://settings/cookies but the user is not sure how to describe this action. The input text is scanned for any words included in this synonym group to determine whether this concept is present in the query. Note: This string is not translated; it's used for triggering in English only.">
         third party, all
@@ -316,7 +316,7 @@
         shipping addresses, shipping address, new address, addresses, address
       </message>
       <message name="IDS_OMNIBOX_PEDAL_SYNONYMS_MANAGE_ADDRESSES_ONE_OPTIONAL_GOOGLE_CHROME" translateable="false" is_accessibility_with_no_ui="true" desc="Synonyms for the MANAGE_ADDRESSES Pedal's 'google chrome' group. To trigger, exactly ONE of this group is OPTIONAL. Context: The user is typing into the omnibox to find a way to 'Add and manage addresses in Chrome settings' via chrome://settings/addresses but the user is not sure how to describe this action. The input text is scanned for any words included in this synonym group to determine whether this concept is present in the query. Note: This string is not translated; it's used for triggering in English only.">
-        google chrome, browser, chrome, google
+        google chrome, browser, chrome, google, jatter
       </message>
 
       <!-- Pedal #11: MANAGE_SYNC -->
@@ -327,10 +327,10 @@
         sync settings, sync
       </message>
       <message name="IDS_OMNIBOX_PEDAL_SYNONYMS_MANAGE_SYNC_ONE_REQUIRED_SYNC_SETTINGS_UPDATED" translateable="false" is_accessibility_with_no_ui="true" desc="Synonyms for the MANAGE_SYNC Pedal's 'sync settings' group, updated with new phrases. To trigger, exactly ONE of this group is REQUIRED. Context: The user is typing into the omnibox to find a way to 'Manage what info you sync in Chrome settings' via chrome://settings/syncSetup/advanced but the user is not sure how to describe this action. The input text is scanned for any words included in this synonym group to determine whether this concept is present in the query. Note: This string is not translated; it's used for triggering in English only.">
-        sync settings, sync, my stuff, my chrome stuff, my chrome data, my chrome info, bookmarks and stuff, what i save, what's in my account
+        sync settings, sync, my stuff, my chrome stuff, my chrome data, my chrome info, bookmarks and stuff, what i save, what's in my account, my jatter stuff, my jatter data, my jatter info
       </message>
       <message name="IDS_OMNIBOX_PEDAL_SYNONYMS_MANAGE_SYNC_ANY_REQUIRED_GOOGLE_CHROME" translateable="false" is_accessibility_with_no_ui="true" desc="Synonyms for the MANAGE_SYNC Pedal's 'google chrome' group. To trigger, ANY number of this group is REQUIRED. Context: The user is typing into the omnibox to find a way to 'Manage what info you sync in Chrome settings' via chrome://settings/syncSetup/advanced but the user is not sure how to describe this action. The input text is scanned for any words included in this synonym group to determine whether this concept is present in the query. Note: This string is not translated; it's used for triggering in English only.">
-        google chrome, customize, browser, control, disable, chrome, google, manage, adjust, change, edit, add
+        google chrome, customize, browser, control, disable, chrome, google, manage, adjust, change, edit, add, jatter
       </message>
       <message name="IDS_OMNIBOX_PEDAL_SYNONYMS_MANAGE_SYNC_UPDATED" is_accessibility_with_no_ui="true" desc="Updated whole phrases for the MANAGE_SYNC Pedal's solitary triggering group. Context: The user is typing into the search bar to find a way to 'Manage what info you sync in Chrome settings' via chrome://settings/syncSetup/advanced but the user is not sure how to describe this action. The input text is scanned for any phrases in this comma-separated list to determine whether the action button should appear. Do not translate the list 1:1 phrase for phrase. List several (~3-15) queries that users typing in the target language might search to perform this Pedal's action. Delimit each separate query phrase with a comma, including variations for the gender, plurals, etc. For other instructions, please see doc: https://docs.google.com/document/d/1cggNrwZvEbt9Hv_zMryByvgR8Vr4yal_V8Rxg1AOugw/edit">
         manage my stuff, manage my chrome stuff, manage my chrome data, manage my chrome info, manage bookmarks and stuff, edit what i save, edit what's in my account, change chrome browser sync settings, change chrome sync, edit sync, edit sync settings, manage sync
@@ -344,7 +344,7 @@
         site permissions, site settings, permissions
       </message>
       <message name="IDS_OMNIBOX_PEDAL_SYNONYMS_MANAGE_SITE_SETTINGS_ANY_REQUIRED_GOOGLE_CHROME" translateable="false" is_accessibility_with_no_ui="true" desc="Synonyms for the MANAGE_SITE_SETTINGS Pedal's 'google chrome' group. To trigger, ANY number of this group is REQUIRED. Context: The user is typing into the omnibox to find a way to 'Manage permissions and data stored across sites in Chrome settings' via chrome://settings/content but the user is not sure how to describe this action. The input text is scanned for any words included in this synonym group to determine whether this concept is present in the query. Note: This string is not translated; it's used for triggering in English only.">
-        google chrome, customize, browser, control, chrome, google, manage, adjust, change, edit
+        google chrome, customize, browser, control, chrome, google, manage, adjust, change, edit, jatter
       </message>
 
       <!-- Pedal #13: CREATE_GOOGLE_DOC -->
@@ -503,7 +503,7 @@
         chrome dino, dino game, play dino run
       </message>
       <message name="IDS_OMNIBOX_PEDAL_SYNONYMS_PLAY_CHROME_DINO_GAME_ONE_REQUIRED_PLAY_CHROME_DINO_GAME" translateable="false" is_accessibility_with_no_ui="true" desc="Synonyms for the PLAY_CHROME_DINO_GAME Pedal's 'play chrome dino game' group. To trigger, exactly ONE of this group is REQUIRED. Context: The user is typing into the omnibox to find a way to 'Play the Dino Run game in Chrome' via chrome://dino but the user is not sure how to describe this action. The input text is scanned for any words included in this synonym group to determine whether this concept is present in the query. Note: This string is not translated; it's used for triggering in English only.">
-        play chrome dino game, play chrome dinosaur, play chrome dino, chrome dino game, chrome dinosaur, play dino game, play dino run, chrome dino, dino game, play dino, dino run
+        play chrome dino game, play chrome dinosaur, play chrome dino, chrome dino game, chrome dinosaur, play dino game, play dino run, chrome dino, dino game, play dino, dino run, play jatter dino game, play jatter dinosaur, play jatter dino, jatter dino game, jatter dinosaur, jatter dino
       </message>
 
       <!-- Pedal #28: FIND_MY_PHONE -->
@@ -533,7 +533,7 @@
         control, revisit, change, modify, manage, revise, alter, edit
       </message>
       <message name="IDS_OMNIBOX_PEDAL_SYNONYMS_MANAGE_CHROME_SETTINGS_ONE_REQUIRED_CHROME_BROWSER_SETTINGS" translateable="false" is_accessibility_with_no_ui="true" desc="Synonyms for the MANAGE_CHROME_SETTINGS Pedal's 'chrome browser settings' group. To trigger, exactly ONE of this group is REQUIRED. Context: The user is typing into the omnibox to find a way to 'Get to Chrome settings' via chrome://settings but the user is not sure how to describe this action. The input text is scanned for any words included in this synonym group to determine whether this concept is present in the query. Note: This string is not translated; it's used for triggering in English only.">
-        chrome browser settings, google chrome settings, browser settings, chrome settings, settings
+        chrome browser settings, google chrome settings, browser settings, chrome settings, settings, jatter browser settings, jatter settings
       </message>
 
       <!-- Pedal #32: MANAGE_CHROME_DOWNLOADS -->
@@ -544,7 +544,7 @@
         control, revisit, change, modify, manage, revise, alter, edit, view, see
       </message>
       <message name="IDS_OMNIBOX_PEDAL_SYNONYMS_MANAGE_CHROME_DOWNLOADS_ONE_REQUIRED_CHROME_BROWSER_DOWNLOADS" translateable="false" is_accessibility_with_no_ui="true" desc="Synonyms for the MANAGE_CHROME_DOWNLOADS Pedal's 'chrome browser downloads' group. To trigger, exactly ONE of this group is REQUIRED. Context: The user is typing into the omnibox to find a way to 'Access downloaded files in Chrome' via chrome://downloads but the user is not sure how to describe this action. The input text is scanned for any words included in this synonym group to determine whether this concept is present in the query. Note: This string is not translated; it's used for triggering in English only.">
-        chrome browser downloads, google chrome downloads, browser downloads, chrome downloads, downloads
+        chrome browser downloads, google chrome downloads, browser downloads, chrome downloads, downloads, jatter browser downloads, jatter downloads
       </message>
 
       <!-- Pedal #33: VIEW_CHROME_HISTORY -->
@@ -555,7 +555,7 @@
         revisit, visit, find, view, show, see
       </message>
       <message name="IDS_OMNIBOX_PEDAL_SYNONYMS_VIEW_CHROME_HISTORY_ONE_REQUIRED_GOOGLE_CHROME_BROWSING_HISTORY" translateable="false" is_accessibility_with_no_ui="true" desc="Synonyms for the VIEW_CHROME_HISTORY Pedal's 'google chrome browsing history' group. To trigger, exactly ONE of this group is REQUIRED. Context: The user is typing into the omnibox to find a way to 'See the full Chrome history page' via chrome://history but the user is not sure how to describe this action. The input text is scanned for any words included in this synonym group to determine whether this concept is present in the query. Note: This string is not translated; it's used for triggering in English only.">
-        google chrome browsing history, google chrome history, browsing history, browser history, chrome history, url history, history
+        google chrome browsing history, google chrome history, browsing history, browser history, chrome history, url history, history, jatter browsing history, jatter history
       </message>
 
       <!-- Pedal #34: SHARE_THIS_PAGE -->
@@ -574,7 +574,7 @@
         customize, control, manage, change, visit, view, edit
       </message>
       <message name="IDS_OMNIBOX_PEDAL_SYNONYMS_MANAGE_CHROME_ACCESSIBILITY_ONE_REQUIRED_ACCESSIBILITY_SETTINGS" translateable="false" is_accessibility_with_no_ui="true" desc="Synonyms for the MANAGE_CHROME_ACCESSIBILITY Pedal's 'accessibility settings' group. To trigger, exactly ONE of this group is REQUIRED. Context: The user is typing into the omnibox to find a way to 'Personalize Chrome based on abilities and preferences for assistive technology' via chrome://settings/accessibility but the user is not sure how to describe this action. The input text is scanned for any words included in this synonym group to determine whether this concept is present in the query. Note: This string is not translated; it's used for triggering in English only.">
-        accessibility settings, accessibility features, assistive technology, chrome accessibility, low vision settings, low vision features, caption settings, assistive tech, accessibility, captions
+        accessibility settings, accessibility features, assistive technology, chrome accessibility, low vision settings, low vision features, caption settings, assistive tech, accessibility, captions, jatter accessibility
       </message>
 
       <!-- Pedal #36: CUSTOMIZE_CHROME_FONTS -->
@@ -585,7 +585,7 @@
         customize, control, change, manage, alter, edit
       </message>
       <message name="IDS_OMNIBOX_PEDAL_SYNONYMS_CUSTOMIZE_CHROME_FONTS_ONE_REQUIRED_GOOGLE_CHROME" translateable="false" is_accessibility_with_no_ui="true" desc="Synonyms for the CUSTOMIZE_CHROME_FONTS Pedal's 'google chrome' group. To trigger, exactly ONE of this group is REQUIRED. Context: The user is typing into the omnibox to find a way to 'Adjust font sizes and font types in Chrome' via chrome://settings/fonts but the user is not sure how to describe this action. The input text is scanned for any words included in this synonym group to determine whether this concept is present in the query. Note: This string is not translated; it's used for triggering in English only.">
-        google chrome, browser, chrome
+        google chrome, browser, chrome, jatter
       </message>
       <message name="IDS_OMNIBOX_PEDAL_SYNONYMS_CUSTOMIZE_CHROME_FONTS_ONE_REQUIRED_FONT_SIZING" translateable="false" is_accessibility_with_no_ui="true" desc="Synonyms for the CUSTOMIZE_CHROME_FONTS Pedal's 'font sizing' group. To trigger, exactly ONE of this group is REQUIRED. Context: The user is typing into the omnibox to find a way to 'Adjust font sizes and font types in Chrome' via chrome://settings/fonts but the user is not sure how to describe this action. The input text is scanned for any words included in this synonym group to determine whether this concept is present in the query. Note: This string is not translated; it's used for triggering in English only.">
         font sizing, font sizes, fonts type, font size, font type, fonts, font
@@ -599,7 +599,7 @@
         customize, control, change, manage, modify, edit
       </message>
       <message name="IDS_OMNIBOX_PEDAL_SYNONYMS_MANAGE_CHROME_THEMES_ONE_REQUIRED_CHROME_BACKGROUNDS" translateable="false" is_accessibility_with_no_ui="true" desc="Synonyms for the MANAGE_CHROME_THEMES Pedal's 'chrome backgrounds' group. To trigger, exactly ONE of this group is REQUIRED. Context: The user is typing into the omnibox to find a way to 'Change themes in Chrome' via chrome://new-tab-page/?customize=backgrounds but the user is not sure how to describe this action. The input text is scanned for any words included in this synonym group to determine whether this concept is present in the query. Note: This string is not translated; it's used for triggering in English only.">
-        chrome backgrounds, chrome appearance, chrome themes, chrome colors, chrome theme, chrome color, shortcuts
+        chrome backgrounds, chrome appearance, chrome themes, chrome colors, chrome theme, chrome color, shortcuts, jatter backgrounds, jatter appearance, jatter themes, jatter colors, jatter theme, jatter color
       </message>
 
       <!-- Pedal #38: CUSTOMIZE_SEARCH_ENGINES -->
@@ -613,7 +613,7 @@
         custom search engines, site search engines, customized search, search engines, tab to search, scoped search, custom search, site search
       </message>
       <message name="IDS_OMNIBOX_PEDAL_SYNONYMS_CUSTOMIZE_SEARCH_ENGINES_ONE_OPTIONAL_GOOGLE_CHROME" translateable="false" is_accessibility_with_no_ui="true" desc="Synonyms for the CUSTOMIZE_SEARCH_ENGINES Pedal's 'google chrome' group. To trigger, exactly ONE of this group is OPTIONAL. Context: The user is typing into the omnibox to find a way to 'Manage search engines in Chrome' via chrome://settings/searchEngines but the user is not sure how to describe this action. The input text is scanned for any words included in this synonym group to determine whether this concept is present in the query. Note: This string is not translated; it's used for triggering in English only.">
-        google chrome, browser, chrome
+        google chrome, browser, chrome, jatter
       </message>
 
       <!-- Pedal #39: MANAGE_CHROMEOS_ACCESSIBILITY -->
@@ -624,7 +624,7 @@
         customize, control, manage, visit, view, edit
       </message>
       <message name="IDS_OMNIBOX_PEDAL_SYNONYMS_MANAGE_CHROMEOS_ACCESSIBILITY_ONE_REQUIRED_ACCESSIBILITY_SETTINGS" translateable="false" is_accessibility_with_no_ui="true" desc="Synonyms for the MANAGE_CHROMEOS_ACCESSIBILITY Pedal's 'accessibility settings' group. To trigger, exactly ONE of this group is REQUIRED. Context: The user is typing into the omnibox to find a way to 'Manage accessibility settings in ChromeOS settings' via chrome://os-settings/manageAccessibility but the user is not sure how to describe this action. The input text is scanned for any words included in this synonym group to determine whether this concept is present in the query. Note: This string is not translated; it's used for triggering in English only.">
-        accessibility settings, accessibility features, chromeos accessibility, assistive technology, chrome accessibility, low vision settings, low vision features, caption settings, assistive tech, accessibility, captions
+        accessibility settings, accessibility features, chromeos accessibility, assistive technology, chrome accessibility, low vision settings, low vision features, caption settings, assistive tech, accessibility, captions, jatter accessibility
       </message>
 
       <!-- Pedal #40: SET_CHROME_AS_DEFAULT_BROWSER -->
@@ -632,13 +632,13 @@
         always open links in chrome, always use chrome, chrome as default, default browser, how to make chrome default browser, main browser, make chrome default, make chrome default browser, make chrome my default browser, open links in chrome, pick chrome as default browser, primary browser, search in chrome, set chrome as default, set chrome as default browser, standard browser
       </message>
       <message name="IDS_OMNIBOX_PEDAL_SYNONYMS_SET_CHROME_AS_DEFAULT_BROWSER_ONE_REQUIRED_HOW_TO_MAKE_CHROME_MY_DEFAULT_BROWSER" translateable="false" is_accessibility_with_no_ui="true" desc="Synonyms for the SET_CHROME_AS_DEFAULT_BROWSER Pedal's 'how to make chrome my default browser' group. To trigger, exactly ONE of this group is REQUIRED. Context: The user is typing into the omnibox to find a way to 'Set Chrome as the system's default browser in iOS settings' but the user is not sure how to describe this action. The input text is scanned for any words included in this synonym group to determine whether this concept is present in the query. Note: This string is not translated; it's used for triggering in English only.">
-        how to make chrome my default browser, set chrome as default browser, always open links in chrome, set chrome as default, open links in chrome, make chrome default, default web browser, primary web browser, always use chrome, chrome as default, standard browser, search in chrome, default browser, browser default, primary browser, main browser, web browser, use chrome
+        how to make chrome my default browser, set chrome as default browser, always open links in chrome, set chrome as default, open links in chrome, make chrome default, default web browser, primary web browser, always use chrome, chrome as default, standard browser, search in chrome, default browser, browser default, primary browser, main browser, web browser, use chrome, how to make jatter my default browser, set jatter as default browser, always open links in jatter, set jatter as default, open links in jatter, make jatter default, always use jatter, jatter as default, search in jatter, use jatter
       </message>
       <message name="IDS_OMNIBOX_PEDAL_SYNONYMS_SET_CHROME_AS_DEFAULT_BROWSER_ONE_OPTIONAL_SELECT" translateable="false" is_accessibility_with_no_ui="true" desc="Synonyms for the SET_CHROME_AS_DEFAULT_BROWSER Pedal's 'select' group. To trigger, exactly ONE of this group is OPTIONAL. Context: The user is typing into the omnibox to find a way to 'Set Chrome as the system's default browser in iOS settings' but the user is not sure how to describe this action. The input text is scanned for any words included in this synonym group to determine whether this concept is present in the query. Note: This string is not translated; it's used for triggering in English only.">
         select, choose, change, switch, alter, make, pick, set
       </message>
       <message name="IDS_OMNIBOX_PEDAL_SYNONYMS_SET_CHROME_AS_DEFAULT_BROWSER_ONE_OPTIONAL_DEFAULT_BROWSER" translateable="false" is_accessibility_with_no_ui="true" desc="Synonyms for the SET_CHROME_AS_DEFAULT_BROWSER Pedal's 'default browser' group. To trigger, exactly ONE of this group is OPTIONAL. Context: The user is typing into the omnibox to find a way to 'Set Chrome as the system's default browser in iOS settings' but the user is not sure how to describe this action. The input text is scanned for any words included in this synonym group to determine whether this concept is present in the query. Note: This string is not translated; it's used for triggering in English only.">
-        default browser, google chrome, chrome google, browser, chrome
+        default browser, google chrome, chrome google, browser, chrome, jatter
       </message>
     </messages>
   </release>

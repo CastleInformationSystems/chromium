@@ -18086,6 +18086,28 @@ TEST_F(OmniboxPedalImplementationsTest, PedalLaunchIncognitoStrings) {
 #endif
 }
 
+// Jatter: the English-only synonym groups also accept "jatter" where they
+// accept "chrome" (strings decision D8 section 5).
+TEST_F(OmniboxPedalImplementationsTest, JatterSynonymsTrigger) {
+  const struct {
+    const char16_t* input;
+    OmniboxPedalId id;
+  } cases[] = {
+      {u"update jatter", OmniboxPedalId::UPDATE_CHROME},
+      {u"jatter settings", OmniboxPedalId::MANAGE_CHROME_SETTINGS},
+      {u"view jatter history", OmniboxPedalId::VIEW_CHROME_HISTORY},
+      {u"play jatter dino game", OmniboxPedalId::PLAY_CHROME_DINO_GAME},
+      {u"jatter themes", OmniboxPedalId::MANAGE_CHROME_THEMES},
+      {u"set jatter as default browser",
+       OmniboxPedalId::SET_CHROME_AS_DEFAULT_BROWSER},
+  };
+  for (const auto& test_case : cases) {
+    const OmniboxPedal* pedal = provider()->FindPedalMatch(test_case.input);
+    ASSERT_NE(pedal, nullptr) << test_case.input;
+    EXPECT_EQ(pedal->PedalId(), test_case.id) << test_case.input;
+  }
+}
+
 TEST_F(OmniboxPedalImplementationsTest, MemoryUsageIsModerate) {
   provider()->FindPedalMatch(u"");
   // Note: This allowance is a soft limit that may be tweaked depending on
