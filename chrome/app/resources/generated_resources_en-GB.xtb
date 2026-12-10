@@ -9624,6 +9624,7 @@ This can include information about installed software, files, your browser, the 
 <translation id="1197360362878786630">To use Skills, sign in to Jatter with a Google Account that has Gemini in Chrome enabled</translation>
 <translation id="1210408249244585551">Get Jatter's strongest security</translation>
 <translation id="1250925384032505794">To save your password to Password Manager, click the key</translation>
+<translation id="1356155640398483424">This isn't a Google Account. Items that you save to Jatter won't be available on other devices.</translation>
 <translation id="1373920417972778491">To use Password Manager with macOS Keychain, relaunch Jatter and allow Keychain access. Your tabs will reopen after relaunching.</translation>
 <translation id="1398819543065060183">Use this shortcut outside of Jatter</translation>
 <translation id="1408424856066664354">Not from Jatter Web Store.</translation>
@@ -9656,6 +9657,15 @@ This can include information about installed software, files, your browser, the 
 <translation id="2545195394210248852">Jatter for Testing v<ph name="BROWSER_VERSION" /> is only for automated testing. For regular browsing, use a standard version of Jatter that updates automatically.</translation>
 <translation id="2593931635842927546">Anybody with access to your Gemini apps could control your Jatter browser.</translation>
 <translation id="263128635831875590">Extensions are add-ons to Jatter that can help you stay organised, simplify tasks and customise your browsing</translation>
+<translation id="2667657135677442068">Your Jatter version, operating system version, cast settings,
+    mirroring performance stats and communication channel diagnostic
+    logs will be submitted in addition to any information that you choose
+    to include above. This feedback is used to diagnose problems and
+    help improve the feature. Any personal information that you submit,
+    whether explicitly or incidentally, will be protected in
+    accordance with our Privacy Policies. By submitting this feedback,
+    you agree that Google may use feedback that you provide to improve
+    any Google product or service.</translation>
 <translation id="2746994204179541298">Search tools</translation>
 <translation id="2751325613740026489">This extension violates the Jatter Web Store policy.</translation>
 <translation id="2803435348709602346">{COUNT,plural, =1{Successfully changed the compromised password.
@@ -9685,6 +9695,7 @@ You have # more compromised passwords. Password Manager recommends checking thes
 <translation id="3457911311644238510">Get the best of Google AI. Pin Gemini to your toolbar for easy access or open it at any time from the Jatter menu.</translation>
 <translation id="3483171970783747369">Jatter is being controlled by automated test software</translation>
 <translation id="3511642839464563239">Jatter tip</translation>
+<translation id="3536500409065196854">To cast, give Jatter access in: <ph name="IDS_MEDIA_ROUTER_LOCAL_DISCOVERY_PERMISSION_REJECTED_LINK" /> &gt; Local Network &gt; Jatter</translation>
 <translation id="3547084041104711763">Can't reach Password Manager</translation>
 <translation id="3623874223136841757">Jatter just blocked a dangerous file from downloading. Get even stronger security with enhanced protection.</translation>
 <translation id="3624521913085799687">You’re seeing suggested files to help you easily get back to your most recent activity in Google Drive.
@@ -9724,6 +9735,7 @@ You have # more compromised passwords. Password Manager recommends checking thes
 <translation id="463338886995678899">If a site tries to steal your password, or when you download a harmful file, Jatter may also send URLs, including bits of page content, to Safe Browsing</translation>
 <translation id="4694802935587659067">You can save passwords with Password Manager when you are signed in to Jatter</translation>
 <translation id="4759249450714610452">Download Jatter with this QR code, and sign in to your Google Account.</translation>
+<translation id="4783159484071017389">Open in Jatter browser</translation>
 <translation id="4812540536903963581">You can reopen tabs that you've recently closed from wherever you use Jatter</translation>
 <translation id="4816442120626479659">You're seeing tabs from other devices to help you get back to your most recent activity easily.
         <ph name="BREAK" />
@@ -9735,10 +9747,13 @@ You have # more compromised passwords. Password Manager recommends checking thes
 <translation id="4934314312404832925">Your organisation has updated policies and requires you to relaunch Jatter to continue using Gemini Enterprise in Chrome</translation>
 <translation id="4949006391524401372">This extension has been disabled by enterprise policy because it is no longer available on the Web Store.</translation>
 <translation id="5026663555059905120">To create this passkey with Password Manager, verify that it's you</translation>
+<translation id="5075565708843739608">Jatter System Information</translation>
+<translation id="5112700719595521300">Verify that it's you</translation>
 <translation id="5139252708149565179">Jatter makes PDFs better</translation>
 <translation id="5148006457714230585">Either Jatter ran out of memory or the process for the web page was terminated for some other reason. To continue, reload or go to another page.</translation>
 <translation id="5152081214682197718">You can find older colours in the Jatter Web Store</translation>
 <translation id="5253509677031817962">Jatter failed to verify this installation bundle</translation>
+<translation id="5402993443979084046">To cast with a code, turn on Jatter browser sync settings</translation>
 <translation id="5498346142132575243"><ph name="APP_NAME" /> is sharing a Jatter tab and audio.</translation>
 <translation id="5505421958665912140">Password Manager is turned off</translation>
 <translation id="5534200309905253568">You have Jatter's strongest security against harmful websites</translation>

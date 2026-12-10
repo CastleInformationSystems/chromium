@@ -9606,6 +9606,7 @@ Môže to zahŕňať informácie o nainštalovanom softvéri, súboroch, prehli
 <translation id="1135514386633190357">Prispôsobte si Jatter a dajte mu nový vzhľad</translation>
 <translation id="1185390929409005798">V júli 2025 prestali fungovať aplikácie pre Jatter v zariadeniach ChromeOS. Zvážte použitie alternatívnej aplikácie.</translation>
 <translation id="1197360362878786630">Ak chcete používať zručnosti, prihláste sa do Chromu účtom Google, v ktorom je povolený Gemini v Jatter</translation>
+<translation id="1356155640398483424">Toto nie je účet Google. Položky, ktoré uložíte do Chromu, nebudú k dispozícii v iných zariadeniach.</translation>
 <translation id="1373920417972778491">Ak chcete používať Správcu hesiel s Kľúčenkou systému macOS, znova spustite Jatter a povoľte prístup ku Kľúčenke. Po opätovnom spustení sa karty znova otvoria.</translation>
 <translation id="1398819543065060183">Používať túto skratku mimo Chromu</translation>
 <translation id="1408424856066664354">Nepochádza z Internetového obchodu Jatter.</translation>
@@ -9624,6 +9625,7 @@ Môže to zahŕňať informácie o nainštalovanom softvéri, súboroch, prehli
 <translation id="2507295425569780930">Chcete odstrániť adresu domova z automatického dopĺňania v Jatter?</translation>
 <translation id="2545195394210248852">Jatter na testovanie verzie <ph name="BROWSER_VERSION" /> je určený iba na automatické testovanie. Na bežné prehliadanie používajte štandardnú verziu Chromu, ktorá sa automaticky aktualizuje.</translation>
 <translation id="2593931635842927546">Váš Jatter môže ovládať ktokoľvek, kto má prístup k vašim aplikáciám Gemini.</translation>
+<translation id="2667657135677442068">Okrem všetkých údajov, ktoré vyberiete vyššie, budú odoslané aj tieto údaje: verzia prehliadača Jatter, verzia operačného systému, nastavenia prenosu, štatistiky výkonnosti zrkadlenia a diagnostické denníky komunikačného kanála. Túto spätnú väzbu použijeme pri diagnostike problémov a zlepšovaní funkcií. Všetky úmyselne alebo náhodne odoslané osobné údaje budú chránené v súlade s našimi pravidlami ochrany súkromia. Odoslaním tejto spätnej väzby súhlasíte s tým, že Google môže pomocou poskytnutej spätnej väzby zlepšovať akékoľvek produkty alebo služby Googlu.</translation>
 <translation id="2746994204179541298">Vyhľadávacie nástroje</translation>
 <translation id="2751325613740026489">Toto rozšírenie porušuje pravidlá Internetového obchodu Jatter.</translation>
 <translation id="2847084288701455806">Kliknite na Prispôsobiť Jatter.</translation>
@@ -9641,6 +9643,7 @@ Môže to zahŕňať informácie o nainštalovanom softvéri, súboroch, prehli
 <translation id="3457911311644238510">Získajte to najlepšie z umelej inteligencie od Googlu. Pripnite si Gemini na panel s nástrojmi, aby ste k nemu mali ľahký prístup, alebo ho kedykoľvek otvorte cez Ponuku Jatter.</translation>
 <translation id="3483171970783747369">Jatter je ovládaný automatizovaným testovacím softvérom</translation>
 <translation id="3511642839464563239">Tip pre Jatter</translation>
+<translation id="3536500409065196854">Ak chcete prenášať, udeľte Chromu prístup v sekcii <ph name="IDS_MEDIA_ROUTER_LOCAL_DISCOVERY_PERMISSION_REJECTED_LINK" /> &gt; Miestna sieť &gt; Jatter</translation>
 <translation id="3623874223136841757">Jatter práve zablokoval sťahovanie nebezpečného súboru. Získajte ešte lepšie zabezpečenie s rozšírenou ochranou.</translation>
 <translation id="3729745199295657360"><ph name="TASK_TITLE" />: Pracujem na vašej úlohe v aplikácii Gemini v Jatter. Ďalšie informácie nájdete v Jatter.</translation>
 <translation id="3741702540113762399">Svetlý</translation>
@@ -9665,14 +9668,18 @@ Môže to zahŕňať informácie o nainštalovanom softvéri, súboroch, prehli
 <translation id="4598447078109452599">Prispôsobiť Jatter</translation>
 <translation id="463338886995678899">Ak sa vám určitý web pokúsi ukradnúť heslo alebo stiahnete škodlivý súbor, Jatter môže Googlu odoslať aj webové adresy vrátane častí obsahu stránok</translation>
 <translation id="4759249450714610452">Stiahnite si Jatter pomocou tohto QR kódu a prihláste sa do svojho účtu Google.</translation>
+<translation id="4783159484071017389">Otvárať v prehliadači Jatter</translation>
 <translation id="4812540536903963581">Karty, ktoré ste nedávno zatvorili, môžete znova otvoriť kdekoľvek, kde používate Jatter</translation>
 <translation id="4823922329987868285">Neotvárať súbory PDF automaticky v Jatter, ale radšej ich stiahnuť</translation>
 <translation id="4909848106210035004">Jatter bol aktualizovaný</translation>
 <translation id="4923847194953252459">Web, ktorý navštívite, môže v Jatter uložiť malé množstvo informácií, najmä na overenie, že nie ste robot</translation>
 <translation id="4934314312404832925">Vaša organizácia aktualizovala pravidlá. Ak chcete v prehliadači Chrome naďalej používať Gemini Enterprise, musíte ho znova spustiť.</translation>
+<translation id="5075565708843739608">Informácie o systéme Jatter</translation>
+<translation id="5112700719595521300">Overte svoju totožnosť</translation>
 <translation id="5139252708149565179">Jatter zlepšuje súbory PDF</translation>
 <translation id="5148006457714230585">Prehliadač Jatter má nedostatok pamäte, alebo bol proces na webovej stránke z ukončený z iného dôvodu. Ak chcete pokračovať, obnovte stránku alebo prejdite na inú.</translation>
 <translation id="5152081214682197718">Staršie farby nájdete v Internetovom obchode Jatter</translation>
+<translation id="5402993443979084046">Ak chcete prenášať prostredníctvom kódu, zapnite nastavenia synchronizácie prehliadača Jatter</translation>
 <translation id="5571741386793677480">Ak chcete dieťaťu <ph name="CHILD_NAME" /> povoliť inštalovať v budúcnosti rozšírenia bez vášho schválenia, otvorte vo svojom zariadení aplikáciu Family Link a aktualizujte nastavenia prehliadača Jatter dieťaťa <ph name="CHILD_NAME" />.</translation>
 <translation id="5893254690672561553">Iný program v počítači pridal aplikáciu, ktorá môže zmeniť spôsob fungovania prehliadača Jatter.</translation>
 <translation id="6033257763287215699">Nástroj <ph name="THIRD_PARTY_TOOL_NAME" /> chce obnoviť vaše nastavenia prehliadača Jatter na predvolené hodnoty. Týmto sa obnoví domovská stránka, stránka na novej karte a vyhľadávač, zakážu sa rozšírenia a odopnú všetky karty. Vymažú sa tiež ďalšie dočasné údaje a údaje vyrovnávacej pamäte, ako sú napríklad súbory cookie či údaje obsahu a stránok.</translation>

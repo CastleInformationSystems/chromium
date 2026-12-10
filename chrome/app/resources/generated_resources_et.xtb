@@ -9613,6 +9613,7 @@ See võib hõlmata teavet installitud tarkvara, failide, teie brauseri, seadme o
 <translation id="1185390929409005798">Jatter'i rakendused lõpetavad töötamise ChromeOS-i seadmetes 2025. aasta juulis. Kaaluge alternatiivse rakenduse kasutamist.</translation>
 <translation id="1197360362878786630">Oskuste kasutamiseks logige Chrome'i sisse Google'i kontoga, millel on Gemini Chrome'is lubatud.</translation>
 <translation id="1210408249244585551">Hankige Jatter'i parimad turbefunktsioonid</translation>
+<translation id="1356155640398483424">See ei ole Google'i konto. Teie Jatter'i salvestatavad üksused ei ole teistes seadmetes saadaval.</translation>
 <translation id="1373920417972778491">Paroolihalduri kasutamiseks koos macOS Keychainiga taaskäivitage Jatter ja lubage juurdepääs Keychainile. Teie vahelehed avanevad pärast taaskäivitamist uuesti.</translation>
 <translation id="1398819543065060183">Kasutage seda otseteed väljaspool Jatter'i.</translation>
 <translation id="1408424856066664354">See ei pärine Jatter'i veebipoest.</translation>
@@ -9638,6 +9639,7 @@ See võib hõlmata teavet installitud tarkvara, failide, teie brauseri, seadme o
 <translation id="2545195394210248852">Jatter for Testing v<ph name="BROWSER_VERSION" /> on mõeldud vaid automatiseeritud testimise jaoks. Kasutage tavalise sirvimise jaoks Jatter'i standardversiooni, mida värskendatakse automaatselt.</translation>
 <translation id="2593931635842927546">Igaüks, kellel on juurdepääs teie Gemini rakendustele, saab teie Jatter'i brauserit juhtida.</translation>
 <translation id="263128635831875590">Laiendused on Jatter'i pistikprogrammid, mis aitavad teil sisu korrastada, toiminguid lihtsustada ja oma sirvimiskogemust kohandada</translation>
+<translation id="2667657135677442068">Lisaks ülal märgitud teabele, mille soovisite esitada, esitatakse ka teie Jatter'i versioon, operatsioonisüsteemi versioon, Casti seaded, peegeldamise toimivusstatistika ja sidekanali diagnostikalogid. Seda tagasisidet kasutatakse probleemide diagnoosimiseks ja funktsiooni täiustamiseks. Kõiki (juhuslikult või teadlikult) esitatud isikuandmeid kaitstakse meie privaatsuseeskirjade järgi. Tagasiside esitamisel nõustute, et Google võib teie esitatud tagasisidet kasutada kõigi Google'i toodete ja teenuste täiustamiseks.</translation>
 <translation id="2746994204179541298">Otsingutööriistad</translation>
 <translation id="2751325613740026489">See laiendus rikub Jatter'i veebipoe eeskirju.</translation>
 <translation id="2829829804732446810">Salvestatud Jatter'ist</translation>
@@ -9662,6 +9664,7 @@ See võib hõlmata teavet installitud tarkvara, failide, teie brauseri, seadme o
 <translation id="3457911311644238510">Kasutage Google'i AI parimaid funktsioone. Võite Gemini lihtsaks juurdepääsuks tööriistaribale kinnitada või selle igal ajal Jatter'i menüüst avada.</translation>
 <translation id="3483171970783747369">Jatter'i juhib automatiseeritud testtarkvara.</translation>
 <translation id="3511642839464563239">Jatter'i nõuanne</translation>
+<translation id="3536500409065196854">Ülekandmiseks andke Jatter'ile juurdepääs jaotises <ph name="IDS_MEDIA_ROUTER_LOCAL_DISCOVERY_PERMISSION_REJECTED_LINK" /> &gt; Kohalik võrk &gt; Jatter</translation>
 <translation id="3623874223136841757">Jatter blokeeris äsja ohtliku faili allalaadimise. Tagage täiustatud kaitse abil veelgi suurem turvalisus.</translation>
 <translation id="3624521913085799687">Näete soovitatud faile, mis aitavad teil Google Drive'is hõlpsalt naasta hiljutiste tegevuste juurde.
         <ph name="BREAK" />
@@ -9692,6 +9695,7 @@ See võib hõlmata teavet installitud tarkvara, failide, teie brauseri, seadme o
 <translation id="4598447078109452599">Jatter'i kohandamine</translation>
 <translation id="463338886995678899">Kui sait üritab teie parooli varastada või laadite alla kahjuliku faili, võib Jatter saata Google'ile ka URL-e, sh lehe sisu</translation>
 <translation id="4759249450714610452">Laadige Jatter selle QR-koodiga alla ja logige oma Google'i kontole sisse.</translation>
+<translation id="4783159484071017389">Ava Jatter'i brauseris</translation>
 <translation id="4812540536903963581">Saate hiljuti suletud vahelehed uuesti avada kõikjal, kus Jatter'i kasutate.</translation>
 <translation id="4816442120626479659">Näete teiste seadmete vahekaarte, mis aitavad teil hõlpsalt oma hiljutiste toimingute juurde naasta.
         <ph name="BREAK" />
@@ -9701,10 +9705,13 @@ See võib hõlmata teavet installitud tarkvara, failide, teie brauseri, seadme o
 <translation id="4909848106210035004">Jatter'i värskendati</translation>
 <translation id="4923847194953252459">Külastatav sait võib Jatter’iga salvestada väikese hulga teavet, peamiselt kinnitamaks, et te pole robot.</translation>
 <translation id="4934314312404832925">Teie organisatsioon on eeskirju värskendanud ja nõuab, et käivitaksite Chrome'i uuesti, et Gemini Enterprise'i kasutamist Chrome'is jätkata</translation>
+<translation id="5075565708843739608">Jatter’i süsteemiteave</translation>
+<translation id="5112700719595521300">Kinnitage oma isik</translation>
 <translation id="5139252708149565179">Jatter muudab PDF-id paremaks</translation>
 <translation id="5148006457714230585">Jatter'i mälu sai otsa või veebilehe protsess lõpetati muul põhjusel. Jätkamiseks laadige uuesti või minge muule lehele.</translation>
 <translation id="5152081214682197718">Vanemad värvid leiate Jatter’i veebipoest</translation>
 <translation id="5253509677031817962">Jatter'il ei õnnestunud seda installipaketti kinnitada</translation>
+<translation id="5402993443979084046">Ülekandmiseks koodi abil lülitage sisse Jatter'i brauseri sünkroonimisseaded</translation>
 <translation id="5498346142132575243">Rakendus <ph name="APP_NAME" /> jagab Jatter'i vahelehte ja heli.</translation>
 <translation id="5534200309905253568">Teil on Jatter'i tugevaim kaitse ohtlike veebisaitide vastu</translation>
 <translation id="5571741386793677480">Kui soovite lubada lapsel <ph name="CHILD_NAME" /> tulevasi laiendusi ilma teie nõusolekuta installida, avage oma seadmes rakendus Family Link ja värskendage lapse <ph name="CHILD_NAME" /> Jatter'i seadeid.</translation>

@@ -9621,6 +9621,7 @@ Informasi ini dapat mencakup informasi tentang software yang diinstal, file, bro
 <translation id="1185390929409005798">Aplikasi Jatter berhenti berjalan di perangkat ChromeOS pada Juli 2025. Pertimbangkan untuk menggunakan aplikasi alternatif.</translation>
 <translation id="1197360362878786630">Untuk menggunakan Keahlian, login ke Chrome dengan Akun Google yang telah mengaktifkan Gemini di Chrome</translation>
 <translation id="1210408249244585551">Dapatkan keamanan terkuat Jatter</translation>
+<translation id="1356155640398483424">Akun ini bukan Akun Google. Item yang Anda simpan ke Jatter tidak akan tersedia di perangkat lain.</translation>
 <translation id="1373920417972778491">Untuk menggunakan Pengelola Sandi dengan Rantai Kunci macOS, luncurkan kembali Jatter dan izinkan akses Rantai Kunci. Tab Anda akan dibuka lagi setelah peluncuran kembali.</translation>
 <translation id="1398819543065060183">Gunakan pintasan ini di luar Jatter</translation>
 <translation id="1408424856066664354">Bukan dari Jatter Webstore.</translation>
@@ -9646,6 +9647,15 @@ Informasi ini dapat mencakup informasi tentang software yang diinstal, file, bro
 <translation id="2545195394210248852">Jatter untuk Pengujian v<ph name="BROWSER_VERSION" /> hanya untuk pengujian otomatis. Untuk penjelajahan biasa, gunakan Jatter versi standar yang diupdate secara otomatis.</translation>
 <translation id="2593931635842927546">Siapa pun yang memiliki akses ke aplikasi Gemini Anda dapat mengontrol browser Jatter Anda.</translation>
 <translation id="263128635831875590">Ekstensi adalah add-on untuk Jatter yang dapat membantu Anda tetap teratur, menyederhanakan tugas, dan menyesuaikan pengalaman menjelajah Anda</translation>
+<translation id="2667657135677442068">Versi Jatter, versi sistem operasi, setelan Cast,
+    statistik performa pencerminan, dan log diagnostik saluran
+    komunikasi akan dikirimkan sebagai pelengkap informasi apa pun yang Anda pilih
+    untuk disertakan di atas. Masukan ini digunakan untuk mendiagnosis masalah dan
+    membantu meningkatkan fitur. Informasi pribadi apa pun yang Anda kirimkan,
+    baik secara eksplisit maupun secara tidak sengaja, akan dilindungi
+    sesuai dengan kebijakan privasi kami. Dengan mengirimkan masukan ini,
+    Anda menyetujui bahwa Google dapat menggunakan masukan yang Anda berikan untuk meningkatkan
+    layanan atau produk Google apa pun.</translation>
 <translation id="2746994204179541298">Alat penelusuran</translation>
 <translation id="2751325613740026489">Ekstensi ini melanggar kebijakan Jatter Webstore.</translation>
 <translation id="2829829804732446810">Disimpan dari Jatter</translation>
@@ -9670,6 +9680,7 @@ Informasi ini dapat mencakup informasi tentang software yang diinstal, file, bro
 <translation id="3457911311644238510">Optimalkan penggunaan AI Google. Sematkan Gemini ke toolbar untuk memudahkan akses, atau buka Gemini kapan saja dari menu Jatter.</translation>
 <translation id="3483171970783747369">Jatter sedang dikontrol oleh software uji otomatis</translation>
 <translation id="3511642839464563239">Tips Jatter</translation>
+<translation id="3536500409065196854">Untuk melakukan transmisi, beri Jatter akses di: <ph name="IDS_MEDIA_ROUTER_LOCAL_DISCOVERY_PERMISSION_REJECTED_LINK" /> &gt; Jaringan Lokal &gt; Jatter</translation>
 <translation id="3623874223136841757">Jatter baru saja memblokir download file berbahaya. Dapatkan keamanan yang lebih kuat dengan perlindungan yang ditingkatkan.</translation>
 <translation id="3624521913085799687">Anda melihat saran file untuk membantu Anda kembali ke aktivitas terbaru Anda di Google Drive dengan mudah.
         <ph name="BREAK" />
@@ -9703,6 +9714,7 @@ Informasi ini dapat mencakup informasi tentang software yang diinstal, file, bro
 <translation id="4598447078109452599">Sesuaikan Jatter</translation>
 <translation id="463338886995678899">Jika situs berusaha mencuri sandi Anda, atau jika Anda mendownload file berbahaya, Jatter mungkin juga mengirimkan URL, termasuk bit konten halaman, ke Google</translation>
 <translation id="4759249450714610452">Download Jatter dengan kode QR ini, dan login ke Akun Google Anda.</translation>
+<translation id="4783159484071017389">Buka di browser Jatter</translation>
 <translation id="4812540536903963581">Anda dapat membuka kembali tab yang baru saja ditutup dari mana pun Anda menggunakan Jatter</translation>
 <translation id="4816442120626479659">Anda melihat tab dari perangkat lain agar Anda dapat kembali ke aktivitas terbaru dengan mudah.
         <ph name="BREAK" />
@@ -9713,10 +9725,13 @@ Informasi ini dapat mencakup informasi tentang software yang diinstal, file, bro
 <translation id="4923847194953252459">Situs yang Anda buka dapat menyimpan info dalam jumlah kecil dengan Jatter, terutama untuk memvalidasi bahwa Anda bukan bot</translation>
 <translation id="4934314312404832925">Organisasi Anda telah memperbarui kebijakan dan mengharuskan Anda meluncurkan kembali Chrome untuk terus menggunakan Gemini Enterprise di Chrome</translation>
 <translation id="4949006391524401372">Ekstensi ini telah dinonaktifkan oleh kebijakan perusahaan karena tidak lagi tersedia di Web Store.</translation>
+<translation id="5075565708843739608">Informasi Sistem Jatter</translation>
+<translation id="5112700719595521300">Verifikasi diri Anda</translation>
 <translation id="5139252708149565179">Jatter menjadikan PDF lebih baik</translation>
 <translation id="5148006457714230585">Jatter kehabisan memori atau proses untuk halaman web dihentikan karena beberapa alasan lain. Untuk melanjutkan, muat ulang atau buka halaman lain.</translation>
 <translation id="5152081214682197718">Anda dapat menemukan warna lama di Jatter Web Store</translation>
 <translation id="5253509677031817962">Jatter gagal memverifikasi paket penginstalan ini</translation>
+<translation id="5402993443979084046">Untuk melakukan transmisidengan kode, aktifkan setelan sinkronisasi browser Jatter</translation>
 <translation id="5498346142132575243"><ph name="APP_NAME" /> membagikan audio dan tab Jatter.</translation>
 <translation id="5534200309905253568">Anda memiliki keamanan terkuat Jatter terhadap situs berbahaya</translation>
 <translation id="5571741386793677480">Untuk mengizinkan <ph name="CHILD_NAME" /> menginstal ekstensi mendatang tanpa persetujuan Anda, buka aplikasi Family Link di perangkat Anda dan perbarui setelan Jatter <ph name="CHILD_NAME" />.</translation>

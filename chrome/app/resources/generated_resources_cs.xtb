@@ -9602,6 +9602,7 @@ Informace o tom, jaká data Google shromažďuje a proč je shromažďuje, naj
 <translation id="1135514386633190357">Přizpůsobte si Jatter a dodejte svému prohlížeči nový vzhled</translation>
 <translation id="1185390929409005798">Aplikace pro Jatter přestaly na zařízeních se systémem ChromeOS v červenci 2025 fungovat. Zvažte alternativní aplikaci.</translation>
 <translation id="1197360362878786630">Pokud chcete používat dovednosti, přihlaste se do Chromu pomocí účtu Google, ve kterém je aktivovaný asistent Gemini v Chromu</translation>
+<translation id="1356155640398483424">Toto není účet Google. Položky, které uložíte do Chromu, nebudou dostupné na jiných zařízeních.</translation>
 <translation id="1373920417972778491">Pokud Správce hesel Google chcete používat s Klíčenkou systému macOS, restartujte Jatter a povolte přístup ke Klíčence. Karty se po opětovném spuštění znovu otevřou.</translation>
 <translation id="1398819543065060183">Používat tuto zkratku mimo Jatter</translation>
 <translation id="1408424856066664354">Nepochází z Internetového obchodu Jatter.</translation>
@@ -9619,6 +9620,7 @@ Informace o tom, jaká data Google shromažďuje a proč je shromažďuje, naj
 <translation id="2545195394210248852">Jatter for Testing verze <ph name="BROWSER_VERSION" /> je určen pouze pro automatické testování. K běžnému prohlížení použijte standardní verzi Chromu, která se automaticky aktualizuje.</translation>
 <translation id="2593931635842927546">Kdokoli, kdo má přístup k vašim aplikacím s Gemini, by mohl ovládat váš prohlížeč Jatter.</translation>
 <translation id="263128635831875590">Rozšíření jsou doplňky pro Jatter, pomocí kterých si můžete uspořádat věci, zjednodušit úkoly nebo přizpůsobit prohlížení.</translation>
+<translation id="2667657135677442068">Kromě údajů, jejichž zahrnutí vyberete výše, bude odeslána verze Chromu, verze operačního systému, nastavení aplikace Cast, statistiky výkonu zrcadlení a protokoly diagnostiky komunikačního kanálu. Tato zpětná vazba slouží k diagnostice problémů a zlepšení funkce. Veškeré osobní údaje, které odešlete (ať už záměrně, nebo neúmyslně), budou chráněny v souladu s našimi zásadami ochrany soukromí. Odesláním zpětné vazby vyjadřujete souhlas s tím, že společnost Google může vaši zpětnou vazbu použít ke zlepšení libovolné služby nebo aplikace Google.</translation>
 <translation id="2746994204179541298">Vyhledávací nástroje</translation>
 <translation id="2751325613740026489">Toto rozšíření porušuje zásady Internetového obchodu Jatter.</translation>
 <translation id="2847084288701455806">Klikněte na Přizpůsobit Jatter</translation>
@@ -9638,6 +9640,7 @@ Informace o tom, jaká data Google shromažďuje a proč je shromažďuje, naj
 <translation id="3457911311644238510">Získejte to nejlepší z Google AI. Připněte si Gemini na lištu prohlížeče, ať ho máte pořád snadno k dispozici. Gemini můžete taky kdykoli otevřít z nabídky Chromu.</translation>
 <translation id="3483171970783747369">Jatter je právě kontrolován pomocí automatického testovacího softwaru</translation>
 <translation id="3511642839464563239">Tip pro Jatter</translation>
+<translation id="3536500409065196854">Pokud chcete něco odesílat, udělte Chromu přístup v sekci <ph name="IDS_MEDIA_ROUTER_LOCAL_DISCOVERY_PERMISSION_REJECTED_LINK" /> &gt; Místní síť &gt; Jatter</translation>
 <translation id="3623874223136841757">Jatter právě zablokoval stažení nebezpečného souboru. S vylepšenou ochranou získáte ještě silnější zabezpečení.</translation>
 <translation id="3624521913085799687">Zobrazují se vám navrhované soubory, abyste se mohli snadno vrátit k nedávné aktivitě na Disku Google.
         <ph name="BREAK" />
@@ -9666,6 +9669,7 @@ Informace o tom, jaká data Google shromažďuje a proč je shromažďuje, naj
 <translation id="4598447078109452599">Přizpůsobit Jatter</translation>
 <translation id="463338886995678899">Pokud se web pokusí odcizit vám heslo nebo když stáhnete škodlivý soubor, může Jatter Bezpečnému prohlížení odeslat také adresy URL, včetně částí obsahu stránky</translation>
 <translation id="4759249450714610452">Pomocí tohoto QR kódu si stáhněte Jatter a přihlaste se ke svému účtu Google.</translation>
+<translation id="4783159484071017389">Otevřít v prohlížeči Jatter</translation>
 <translation id="4812540536903963581">Nedávno zavřené karty můžete znovu otevřít kdekoli, kde používáte Jatter</translation>
 <translation id="4816442120626479659">Zobrazují se karty z jiných zařízení, které vám pomohou snadno se vrátit k nedávné aktivitě.
         <ph name="BREAK" />
@@ -9673,9 +9677,12 @@ Informace o tom, jaká data Google shromažďuje a proč je shromažďuje, naj
         Nastavení můžete spravovat v nabídce karty. Další možnosti zobrazíte v sekci Přizpůsobit Jatter.</translation>
 <translation id="4909848106210035004">Jatter se aktualizoval</translation>
 <translation id="4934314312404832925">Vaše organizace aktualizovala zásady. Pokud chcete Gemini Enterprise v Chromu dál používat, musíte Jatter restartovat.</translation>
+<translation id="5075565708843739608">Systémové informace Chromu</translation>
+<translation id="5112700719595521300">Ověřte svou totožnost</translation>
 <translation id="5139252708149565179">Jatter vylepšuje soubory PDF</translation>
 <translation id="5148006457714230585">Buď má Jatter nedostatek paměti, nebo byl proces načítání webové stránky ukončen z jiného důvodu. Chcete-li pokračovat, načtěte stránku znovu, nebo přejděte na jinou stránku.</translation>
 <translation id="5152081214682197718">Starší barvy najdete v Internetovém obchodě Jatter</translation>
+<translation id="5402993443979084046">Pokud chcete odesílat pomocí kódu, zapněte v prohlížeči Jatter nastavení synchronizace</translation>
 <translation id="5498346142132575243"><ph name="APP_NAME" /> sdílí kartu Jatter a zvuk.</translation>
 <translation id="5534200309905253568">Máte nejsilnější zabezpečení prohlížeče Jatter proti škodlivým webům</translation>
 <translation id="5571741386793677480">Pokud chcete, aby uživatel <ph name="CHILD_NAME" /> v budoucnu mohl instalovat rozšíření, aniž byste je museli schvalovat, spusťte na svém zařízení aplikaci Family Link a aktualizujte nastavení Jatter uživatele <ph name="CHILD_NAME" />.</translation>

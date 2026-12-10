@@ -9622,6 +9622,7 @@ Thông tin này có thể bao gồm thông tin về phần mềm đã cài đặ
 <translation id="1185390929409005798">Ứng dụng Jatter đã ngừng chạy trên các thiết bị ChromeOS từ tháng 7 năm 2025. Hãy cân nhắc sử dụng ứng dụng khác.</translation>
 <translation id="1197360362878786630">Để sử dụng Kỹ năng, hãy đăng nhập vào Chrome bằng tài khoản Google đã bật Gemini trong Chrome</translation>
 <translation id="1210408249244585551">Lớp bảo mật mạnh nhất của Jatter</translation>
+<translation id="1356155640398483424">Đây không phải là Tài khoản Google. Các mục bạn lưu vào Jatter sẽ không có trên các thiết bị khác.</translation>
 <translation id="1373920417972778491">Để sử dụng Trình quản lý mật khẩu cùng với macOS Keychain, hãy chạy lại Jatter và cho phép truy cập Keychain. Các thẻ sẽ mở lại sau khi bạn chạy lại Chrome.</translation>
 <translation id="1398819543065060183">Sử dụng phím tắt này bên ngoài Jatter</translation>
 <translation id="1408424856066664354">Không phải từ Cửa hàng Jatter trực tuyến.</translation>
@@ -9647,6 +9648,15 @@ Thông tin này có thể bao gồm thông tin về phần mềm đã cài đặ
 <translation id="2545195394210248852">Jatter for Testing v<ph name="BROWSER_VERSION" /> chỉ dành cho kiểm thử tự động. Để duyệt web bình thường, hãy sử dụng phiên bản Jatter chuẩn có thể tự động cập nhật.</translation>
 <translation id="2593931635842927546">Bất kỳ ai có quyền truy cập vào các ứng dụng Gemini đều có thể kiểm soát trình duyệt Jatter của bạn.</translation>
 <translation id="263128635831875590">Tiện ích là các ứng dụng bổ sung cho Jatter có thể giúp bạn sắp xếp khoa học, đơn giản hoá nhiệm vụ và tuỳ chỉnh trải nghiệm duyệt web</translation>
+<translation id="2667657135677442068">Phiên bản Jatter, phiên bản hệ điều hành, phần Cài đặt phương thức truyền,
+    thống kê hiệu suất phản chiếu và nhật ký chẩn đoán kênh liên lạc của bạn
+    sẽ được gửi cùng với mọi thông tin mà bạn chọn
+    cung cấp ở trên. Ý kiến phản hồi này được dùng để chẩn đoán các sự cố và
+    giúp cải tiến tính năng. Mọi thông tin cá nhân mà bạn gửi,
+    cho dù là rõ ràng hay ngẫu nhiên, đều được bảo vệ theo
+    chính sách quyền riêng tư của chúng tôi. Bằng việc gửi ý kiến phản hồi này,
+    bạn đồng ý rằng Google có thể sử dụng ý kiến đó để cải tiến
+    bất kỳ sản phẩm hay dịch vụ nào của Google.</translation>
 <translation id="2746994204179541298">Các công cụ tìm kiếm</translation>
 <translation id="2751325613740026489">Tiện ích này vi phạm chính sách của Cửa hàng Jatter trực tuyến.</translation>
 <translation id="2829829804732446810">Được lưu từ Jatter</translation>
@@ -9671,6 +9681,7 @@ Thông tin này có thể bao gồm thông tin về phần mềm đã cài đặ
 <translation id="3457911311644238510">Khai thác tối đa AI của Google. Ghim Gemini vào thanh công cụ để dễ dàng truy cập hoặc mở Gemini bất cứ lúc nào từ trình đơn Jatter.</translation>
 <translation id="3483171970783747369">Jatter đang được phần mềm kiểm tra tự động kiểm soát</translation>
 <translation id="3511642839464563239">Mẹo dùng Jatter</translation>
+<translation id="3536500409065196854">Để truyền, hãy cấp cho Jatter quyền truy cập trong: <ph name="IDS_MEDIA_ROUTER_LOCAL_DISCOVERY_PERMISSION_REJECTED_LINK" /> &gt; Mạng cục bộ &gt; Jatter</translation>
 <translation id="3623874223136841757">Jatter vừa chặn hành động tải một tệp nguy hiểm xuống. Chế độ bảo vệ nâng cao sẽ mang đến khả năng bảo mật mạnh mẽ hơn nữa.</translation>
 <translation id="3624521913085799687">Bạn đang xem những tệp được đề xuất để giúp bạn dễ dàng trở lại hoạt động gần đây nhất của mình trong Google Drive.
         <ph name="BREAK" />
@@ -9701,6 +9712,7 @@ Thông tin này có thể bao gồm thông tin về phần mềm đã cài đặ
 <translation id="4598447078109452599">Tuỳ chỉnh Jatter</translation>
 <translation id="463338886995678899">Nếu một trang web tìm cách đánh cắp mật khẩu của bạn hoặc nếu bạn tải một tệp gây hại xuống, thì Jatter cũng có thể gửi các URL (bao gồm cả các đoạn nội dung trên trang) cho Google</translation>
 <translation id="4759249450714610452">Quét mã QR này để tải Jatter xuống rồi đăng nhập vào Tài khoản Google của bạn.</translation>
+<translation id="4783159484071017389">Mở trong trình duyệt Jatter</translation>
 <translation id="4812540536903963581">Bạn có thể mở lại các thẻ gần đây bạn đã đóng trên bất cứ thiết bị nào mà bạn có dùng Jatter</translation>
 <translation id="4816442120626479659">Bạn sẽ thấy thẻ từ các thiết bị khác, nhờ đó có thể dễ dàng quay lại hoạt động gần đây nhất của mình.
         <ph name="BREAK" />
@@ -9710,10 +9722,13 @@ Thông tin này có thể bao gồm thông tin về phần mềm đã cài đặ
 <translation id="4909848106210035004">Jatter đã được cập nhật</translation>
 <translation id="4923847194953252459">Trang web bạn truy cập có thể lưu một lượng nhỏ thông tin với Jatter, chủ yếu để xác thực rằng bạn không phải là bot</translation>
 <translation id="4934314312404832925">Tổ chức của bạn đã cập nhật các chính sách và yêu cầu bạn chạy lại Chrome để tiếp tục sử dụng Gemini Enterprise trong Chrome</translation>
+<translation id="5075565708843739608">Thông tin về hệ thống Jatter</translation>
+<translation id="5112700719595521300">Xác minh danh tính của bạn</translation>
 <translation id="5139252708149565179">Jatter giúp cải thiện tệp PDF</translation>
 <translation id="5148006457714230585">Hoặc Jatter đã hết bộ nhớ hoặc việc xử lý trang web đã bị chấm dứt vì lý do nào đó khác. Để tiếp tục, hãy tải lại hoặc truy cập vào trang khác.</translation>
 <translation id="5152081214682197718">Bạn có thể tìm các màu cũ hơn trong Cửa hàng Jatter trực tuyến</translation>
 <translation id="5253509677031817962">Jatter không xác minh được gói cài đặt này</translation>
+<translation id="5402993443979084046">Để truyền bằng mã, hãy bật chế độ cài đặt đồng bộ hoá trình duyệt Jatter</translation>
 <translation id="5498346142132575243"><ph name="APP_NAME" /> đang chia sẻ âm thanh và một thẻ trong Jatter.</translation>
 <translation id="5534200309905253568">Bạn đang dùng chế độ bảo mật mạnh nhất của Jatter và nhờ đó được bảo vệ trước các trang web có hại</translation>
 <translation id="5571741386793677480">Để cho phép <ph name="CHILD_NAME" /> cài đặt tiện ích trong tương lai mà không cần bạn phê duyệt, hãy mở ứng dụng Family Link trên thiết bị của bạn, rồi cập nhật chế độ cài đặt Jatter của <ph name="CHILD_NAME" />.</translation>

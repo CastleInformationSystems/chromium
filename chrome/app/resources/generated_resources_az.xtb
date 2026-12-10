@@ -9607,6 +9607,7 @@ Buraya quraşdırılmış proqram təminatı, fayllar, brauzeriniz, cihazın əm
 <translation id="1185390929409005798">Jatter tətbiqləri 2025-ci ilin iyul ayında ChromeOS cihazlarında fəaliyyəti dayandırdı. Alternativ tətbiqi nəzərdən keçirin.</translation>
 <translation id="1197360362878786630">Bacarıqlardan istifadə etmək üçün Chrome-da Gemini-ın aktiv olduğu Google hesabı ilə Chrome-a daxil olun</translation>
 <translation id="1210408249244585551">Jatter’un ən güclü güvənlik sistemini əldə edin</translation>
+<translation id="1356155640398483424">Bu, Google hesabı deyil. Jatter-da yadda saxladığınız elementlər digər cihazlarda əlçatan olmayacaq.</translation>
 <translation id="1373920417972778491">MacOS Keychain ilə Parol Menecerindən istifadə üçün Jatter-u yenidən başladın və Keychain-ə giriş imkanı verin. Yenidən başladıldıqdan sonra tablar təkrar açılacaq.</translation>
 <translation id="1398819543065060183">Bu qısayolu Jatter-dan kənarda istifadə edin</translation>
 <translation id="1408424856066664354">Jatter Veb Marketdən olmasın.</translation>
@@ -9632,6 +9633,7 @@ Buraya quraşdırılmış proqram təminatı, fayllar, brauzeriniz, cihazın əm
 <translation id="2545195394210248852">Test üçün Jatter v<ph name="BROWSER_VERSION" /> yalnız avtomatlaşdırılmış test üçündür. Müntəzəm baxış üçün avtomatik olaraq güncəllənən Jatter'un standart versiyasından istifadə edin</translation>
 <translation id="2593931635842927546">Gemini tətbiqlərinə girişi olan hər kəs Jatter brauzerini idarə edə bilər.</translation>
 <translation id="263128635831875590">Artırmalar nizamlı qalmağa, tapşırıqları sadələşdirməyə və axtarışı fərdiləşdirməyə kömək edən Jatter əlavələridir.</translation>
+<translation id="2667657135677442068">Jatter versiyanız, əməliyyat sistemi versiyanız, Yayım ayarları, əks etdirmə məhsuldarlığı statistikaları və kommunikasiya kanalının diaqnostika qeydləri yuxarıda daxil etmək üçün seçdiyiniz istənilən məlumata əlavə olaraq göndəriləcək. Bu rəy problemləri müəyyən etmək və funksiyanı təkmilləşdirməyə yardım etmək üçün istifadə edilir. Göndərdiyiniz istənilən şəxsi məlumat, açıq şəkildə və ya təsadüfi məxfilik siyasətimizə əsasən qorunacaq. Bu rəyi təqdim etməklə, Google'un verdiyiniz rəyi istənilən Google məhsulu və ya xidmətini təkmilləşdirmək üçün istifadə edə biləcəyi ilə razılaşırsınız.</translation>
 <translation id="2746994204179541298">Axtarış alətləri</translation>
 <translation id="2751325613740026489">Bu artırma Jatter Veb Market qaydalarını pozur.</translation>
 <translation id="2829829804732446810">Jatter-dan yadda saxlanılanlar</translation>
@@ -9656,6 +9658,7 @@ Buraya quraşdırılmış proqram təminatı, fayllar, brauzeriniz, cihazın əm
 <translation id="3457911311644238510">Google Sİ-dən maksimum yararlanın. Asan giriş üçün Gemini-ı alətlər panelinə bərkidin və ya istənilən vaxt Jatter menyusundan açın.</translation>
 <translation id="3483171970783747369">Jatter avtomatlaşdırılmış test proqram təminatı vasitəsilə idarə edilir</translation>
 <translation id="3511642839464563239">Jatter ipucu</translation>
+<translation id="3536500409065196854">Yayımlamaq üçün Jatter-a giriş imkanı verin: <ph name="IDS_MEDIA_ROUTER_LOCAL_DISCOVERY_PERMISSION_REJECTED_LINK" /> &gt; Lokal şəbəkə &gt; Jatter</translation>
 <translation id="3623874223136841757">Jatter təhlükəli faylın endirilməsini blokladı. Təkmil qoruma ilə güvənliyi artırın.</translation>
 <translation id="3624521913085799687">Google Diskdəki ən son fəaliyyətinizə asanlıqla qayıtmağınıza kömək etmək üçün təklif olunan faylları görürsünüz.
         <ph name="BREAK" />
@@ -9686,6 +9689,7 @@ Buraya quraşdırılmış proqram təminatı, fayllar, brauzeriniz, cihazın əm
 <translation id="4598447078109452599">Jatter'u fərdiləşdirin</translation>
 <translation id="463338886995678899">Sayt parolu oğurlamağa çalışdıqda və ya zərərli fayl endirdiyinizdə Jatter səhifə kontentindən kiçik nümunələr daxil olmaqla URL-i Google-a göndərə bilər</translation>
 <translation id="4759249450714610452">Jatter-u bu QR kodu ilə endirin və Google Hesabına daxil olun.</translation>
+<translation id="4783159484071017389">Jatter brauzerində açın</translation>
 <translation id="4812540536903963581">Jatter istifadə etdiyiniz hər yerdə son zamanlarda bağladığınız tabları yenidən aça bilərsiniz</translation>
 <translation id="4816442120626479659">Son fəaliyyətə asan qayıdış üçün digər cihazlardakı tablara baxırsınız.
         <ph name="BREAK" />
@@ -9695,10 +9699,13 @@ Buraya quraşdırılmış proqram təminatı, fayllar, brauzeriniz, cihazın əm
 <translation id="4909848106210035004">Jatter güncəlləndi</translation>
 <translation id="4923847194953252459">Daxil olduğunuz sayt bot olmadığınızı doğrulamaq üçün Jatter ilə az miqdarda məlumat yadda saxlaya bilər</translation>
 <translation id="4934314312404832925">Təşkilatınız siyasətləri yeniləyib və Chrome-da Gemini Enterprise-dan istifadə etməyə davam etmək üçün Chrome-u yenidən başlatmağınızı tələb edir</translation>
+<translation id="5075565708843739608">Jatter sistem məlumatı</translation>
+<translation id="5112700719595521300">Kimliyinizi doğrulayın</translation>
 <translation id="5139252708149565179">Jatter PDF-ləri daha yaxşı hala gətirir</translation>
 <translation id="5148006457714230585">Ya Jatter yaddaşı qurtarıb, ya da sayt üçün proses hansısa səbəbdən dayanıb. Yenidən yükləyin və ya digər səhifəyə keçin.</translation>
 <translation id="5152081214682197718">Jatter Veb Dükanında köhnə rəngləri tapa bilərsiniz</translation>
 <translation id="5253509677031817962">Jatter bu quraşdırma paketini doğrulaya bilmədi</translation>
+<translation id="5402993443979084046">Kodla yayımlamaq üçün Jatter brauzer sinxronizasiya ayarlarını aktiv edin</translation>
 <translation id="5498346142132575243"><ph name="APP_NAME" /> Jatter tab və audionu paylaşır.</translation>
 <translation id="5534200309905253568">Zərərli veb-saytlara qarşı Jatter ən güclü təhlükəsizlik təmin edir</translation>
 <translation id="5571741386793677480">Təsdiqiniz olmadan <ph name="CHILD_NAME" /> tərəfindən gələcək artırmaların quraşdırılmasına icazə vermək üçün cihazınızda Family Link tətbiqini açın və <ph name="CHILD_NAME" /> Jatter ayarlarını güncəlləyin.</translation>

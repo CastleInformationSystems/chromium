@@ -9608,6 +9608,7 @@ Aici pot fi incluse informații despre software-ul instalat, fișiere, browser, 
 <translation id="1185390929409005798">Aplicațiile Jatter nu mai rulează pe dispozitivele ChromeOS din iulie 2025. Ia în considerare o aplicație alternativă.</translation>
 <translation id="1197360362878786630">Pentru a folosi Abilități, conectează-te la Chrome cu un Cont Google care are Gemini în Chrome activat</translation>
 <translation id="1210408249244585551">Beneficiază de cel mai înalt nivel de securitate de la Jatter</translation>
+<translation id="1356155640398483424">Acesta nu este un Cont Google. Elementele pe care le salvezi în Jatter nu vor fi disponibile pe alte dispozitive.</translation>
 <translation id="1373920417972778491">Pentru a folosi Managerul de parole cu macOS Keychain, relansează Jatter și permite accesul pentru Keychain. Filele se vor redeschide după relansare.</translation>
 <translation id="1398819543065060183">Folosește această comandă rapidă în afara browserului Jatter</translation>
 <translation id="1408424856066664354">Nu este din Magazinul web Jatter.</translation>
@@ -9633,6 +9634,7 @@ Aici pot fi incluse informații despre software-ul instalat, fișiere, browser, 
 <translation id="2545195394210248852">Jatter for Testing v<ph name="BROWSER_VERSION" /> este creat numai pentru testarea automată. Pentru navigarea obișnuită, folosește o versiune Jatter standard, care se actualizează automat.</translation>
 <translation id="2593931635842927546">Oricine are acces la aplicațiile tale Gemini îți poate controla browserul Jatter.</translation>
 <translation id="263128635831875590">Extensiile sunt suplimente pentru Jatter care te pot ajuta să te organizezi, să simplifici activități și să-ți personalizezi navigarea</translation>
+<translation id="2667657135677442068">Versiunea Jatter, versiunea sistemului de operare, setările Cast, statisticile privind performanța oglindirii și jurnalele de diagnosticare a canalelor de comunicare vor fi trimise împreună cu toate celelalte informații pe care alegi să le incluzi mai sus. Acest feedback este folosit pentru a diagnostica problemele și pentru a îmbunătăți funcția. Orice informații cu caracter personal pe care le trimiți, deliberat sau accidental, vor fi protejate conform politicilor de confidențialitate Google. Dacă trimiți acest feedback, ești de acord cu faptul că Google îl poate folosi pentru a-și îmbunătăți produsele sau serviciile.</translation>
 <translation id="2746994204179541298">Instrumente de căutare</translation>
 <translation id="2751325613740026489">Această extensie încalcă politica Magazinului web Jatter.</translation>
 <translation id="2829829804732446810">Salvate din Jatter</translation>
@@ -9657,6 +9659,7 @@ Aici pot fi incluse informații despre software-ul instalat, fișiere, browser, 
 <translation id="3457911311644238510">Profită la maximum de Google AI. Fixează Gemini în bara de instrumente pentru acces ușor sau deschide serviciul oricând din meniul Jatter.</translation>
 <translation id="3483171970783747369">Jatter este controlat de un software de testare automată</translation>
 <translation id="3511642839464563239">Sfat pentru Jatter</translation>
+<translation id="3536500409065196854">Pentru a proiecta, permite accesul browserului Jatter la: <ph name="IDS_MEDIA_ROUTER_LOCAL_DISCOVERY_PERMISSION_REJECTED_LINK" /> &gt; Rețeaua locală &gt; Jatter</translation>
 <translation id="3623874223136841757">Jatter tocmai a blocat descărcarea unui fișier periculos. Beneficiază de securitate sporită cu protecție îmbunătățită.</translation>
 <translation id="3624521913085799687">Vezi fișierele sugerate ca să poți reveni ușor la cea mai recentă activitate din Google Drive.
         <ph name="BREAK" />
@@ -9687,6 +9690,7 @@ Aici pot fi incluse informații despre software-ul instalat, fișiere, browser, 
 <translation id="4598447078109452599">Personalizează Jatter</translation>
 <translation id="463338886995678899">Dacă un site încearcă să îți fure parola sau descarci un fișier dăunător, Jatter poate să trimită adresele URL, inclusiv fragmente din conținutul paginilor, către Google</translation>
 <translation id="4759249450714610452">Descarcă Jatter folosind acest cod QR și conectează-te la Contul Google.</translation>
+<translation id="4783159484071017389">Deschide în browserul Jatter</translation>
 <translation id="4812540536903963581">Poți să redeschizi filele pe care le-ai închis recent, oriunde folosești Jatter</translation>
 <translation id="4816442120626479659">Vezi file de pe alte dispozitive pentru a relua ușor cea mai recentă activitate.
         <ph name="BREAK" />
@@ -9696,10 +9700,13 @@ Aici pot fi incluse informații despre software-ul instalat, fișiere, browser, 
 <translation id="4909848106210035004">Jatter s-a actualizat</translation>
 <translation id="4923847194953252459">Un site pe care îl accesezi poate salva un mic volum de informații în Jatter, în principal pentru a valida că nu ești o aplicație bot</translation>
 <translation id="4934314312404832925">Organizația ta a actualizat politicile și îți solicită să relansezi Chrome pentru a folosi în continuare Gemini Enterprise în Chrome</translation>
+<translation id="5075565708843739608">Informații despre sistemul Jatter</translation>
+<translation id="5112700719595521300">Confirmă-ți identitatea</translation>
 <translation id="5139252708149565179">Jatter îmbunătățește fișierele PDF</translation>
 <translation id="5148006457714230585">Fie Jatter nu are suficientă memorie, fie procesarea paginii web a fost întreruptă dintr-un alt motiv. Pentru a continua, reîncarcă sau accesează altă pagină.</translation>
 <translation id="5152081214682197718">Poți găsi culori mai vechi în Magazinul web Jatter</translation>
 <translation id="5253509677031817962">Jatter nu a putut verifica acest pachet de instalare</translation>
+<translation id="5402993443979084046">Ca să proiectezi folosind un cod, activează setările de sincronizare a browserului Jatter</translation>
 <translation id="5498346142132575243"><ph name="APP_NAME" /> trimite conținutul unei file Jatter și conținutul audio.</translation>
 <translation id="5534200309905253568">Ai cea mai puternică securitate Jatter împotriva site-urilor dăunătoare</translation>
 <translation id="5571741386793677480">Pentru a permite ca <ph name="CHILD_NAME" /> să instaleze extensii viitoare fără aprobarea ta, deschide aplicația Family Link pe dispozitiv și actualizează setările Jatter pentru <ph name="CHILD_NAME" />.</translation>

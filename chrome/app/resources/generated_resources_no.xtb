@@ -9615,6 +9615,7 @@ Dette kan omfatte informasjon om installert programvare, filer, nettleseren, enh
 <translation id="1185390929409005798">Fra og med juli 2025 kan ikke Jatter-apper kjøres på ChromeOS-enheter. Vurder en alternativ app.</translation>
 <translation id="1197360362878786630">For å bruke ferdigheter må du logge på Chrome med en Google-konto der Gemini i Chrome er slått på</translation>
 <translation id="1210408249244585551">Få den sterkeste sikkerheten i Jatter</translation>
+<translation id="1356155640398483424">Dette er ikke en Google-konto. Elementer du lagrer i Jatter, blir ikke tilgjengelige på andre enheter.</translation>
 <translation id="1373920417972778491">For å bruke Passordlagring med macOS-nøkkelring, start Jatter på nytt og gi tilgang til Nøkkelring. Fanene dine åpnes på nytt når du starter på nytt.</translation>
 <translation id="1398819543065060183">Bruk denne snarveien utenfor Jatter</translation>
 <translation id="1408424856066664354">Ikke fra Jatter Nettmarked.</translation>
@@ -9640,6 +9641,13 @@ Dette kan omfatte informasjon om installert programvare, filer, nettleseren, enh
 <translation id="2545195394210248852">Jatter for Testing, versjon <ph name="BROWSER_VERSION" />, er bare ment for automatisk testing. Til vanlig surfing på nettet må du bruke en standardversjon av Jatter som oppdateres automatisk.</translation>
 <translation id="2593931635842927546">Alle som har tilgang til Gemini-appene, kan kontrollere Jatter-nettleseren.</translation>
 <translation id="263128635831875590">Utvidelser er tillegg til Jatter som kan hjelpe deg med å holde orden, forenkle oppgaver og tilpasse nettlesingen</translation>
+<translation id="2667657135677442068">Jatter-versjonen, operativsystemversjonen, Cast-innstillingene,
+    statistikken for speilingsytelsen og diagnostikkloggene for kommunikasjonskanalen
+    din sendes inn, i tillegg til eventuell informasjon du velger å ta med ovenfor. Denne tilbakemeldingen brukes for å diagnostisere problemer og
+    bidrar til å forbedre funksjonen. Eventuelle personopplysninger du sender inn,
+    med vilje eller ved et uhell, beskyttes i henhold til personvernreglene våre. Ved å sende inn denne tilbakemeldingen godtar
+    du at Google bruker informasjonen du sender inn, til å forbedre
+    Google-produkter og -tjenester.</translation>
 <translation id="2746994204179541298">Søkeverktøy</translation>
 <translation id="2751325613740026489">Denne utvidelsen strider med retningslinjene for Jatter Nettmarked.</translation>
 <translation id="2829829804732446810">Lagret fra Jatter</translation>
@@ -9664,6 +9672,7 @@ Dette kan omfatte informasjon om installert programvare, filer, nettleseren, enh
 <translation id="3457911311644238510">Få det beste av AI fra Google. Fest Gemini på verktøylinjen for å få enkel tilgang, eller åpne den når som helst fra Jatter-menyen.</translation>
 <translation id="3483171970783747369">Jatter kontrolleres av programvare for automatisk testing</translation>
 <translation id="3511642839464563239">Jatter-tips</translation>
+<translation id="3536500409065196854">For å caste må du gi Jatter tilgang i <ph name="IDS_MEDIA_ROUTER_LOCAL_DISCOVERY_PERMISSION_REJECTED_LINK" /> &gt; Lokalt nettverk &gt; Jatter</translation>
 <translation id="3623874223136841757">Jatter har nettopp blokkert nedlasting av en farlig fil. Få enda bedre sikkerhet med økt beskyttelse.</translation>
 <translation id="3624521913085799687">Du ser forslag til filer, slik at du enkelt kan komme tilbake til den nyligste aktiviteten din i Google Disk.
         <ph name="BREAK" />
@@ -9694,6 +9703,7 @@ Dette kan omfatte informasjon om installert programvare, filer, nettleseren, enh
 <translation id="4598447078109452599">Tilpass Jatter</translation>
 <translation id="463338886995678899">Hvis nettsteder prøver å stjele passordet ditt, eller når du laster ned skadelige filer, kan Jatter også sende nettadresser, inkludert deler av sideinnholdet, til Google</translation>
 <translation id="4759249450714610452">Last ned Jatter med denne QR-koden, og logg på Google-kontoen din.</translation>
+<translation id="4783159484071017389">Åpne i Jatter-nettleseren</translation>
 <translation id="4812540536903963581">Du kan gjenåpne faner du nylig har lukket, uansett hvor du bruker Jatter</translation>
 <translation id="4816442120626479659">Du ser faner fra andre enheter, slik at du enkelt kan komme tilbake til den nyligste aktiviteten din.
         <ph name="BREAK" />
@@ -9703,10 +9713,13 @@ Dette kan omfatte informasjon om installert programvare, filer, nettleseren, enh
 <translation id="4909848106210035004">Jatter er oppdatert</translation>
 <translation id="4923847194953252459">Nettsteder du besøker, kan lagre litt informasjon i Jatter – hovedsakelig for å bekrefte at du ikke er en robot</translation>
 <translation id="4934314312404832925">Organisasjonen din har oppdatert reglene og krever at du starter Chrome på nytt for å fortsette å bruke Gemini Enterprise i Chrome</translation>
+<translation id="5075565708843739608">Systeminformasjon for Jatter</translation>
+<translation id="5112700719595521300">Bekreft at det er deg</translation>
 <translation id="5139252708149565179">Jatter gjør PDF-filer bedre</translation>
 <translation id="5148006457714230585">Jatter gikk tom for minne, eller prosessen for nettsiden ble avsluttet av andre årsaker. Hvis du vil fortsette, laster du inn siden på nytt, eller går til en annen side.</translation>
 <translation id="5152081214682197718">Du finner eldre farger på Jatter Nettmarked</translation>
 <translation id="5253509677031817962">Jatter kunne ikke bekrefte denne installasjonspakken</translation>
+<translation id="5402993443979084046">For å caste med kode, slå på synkroniseringsinnstillingene for Jatter-nettleseren</translation>
 <translation id="5498346142132575243"><ph name="APP_NAME" /> deler lyd og en fane fra Jatter.</translation>
 <translation id="5534200309905253568">Du har den sterkeste sikkerheten i Jatter mot skadelige nettsteder</translation>
 <translation id="5571741386793677480">For å tillate at <ph name="CHILD_NAME" /> installerer fremtidige utvidelser uten godkjenning fra deg, åpne Family Link-appen på enheten din og oppdater Jatter-innstillingene til <ph name="CHILD_NAME" />.</translation>

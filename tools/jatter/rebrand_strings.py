@@ -321,6 +321,18 @@ MANAGED_SINCE_M159 = [
     # "Press and hold the Jatter icon…". Google Lens stays.
     ('ios/chrome/browser/whats_new/ui/strings/tips_strings.grdp', SOURCE,
      IOS_SOURCE, FLAG_CHROME),
+    # Desktop, one or two messages each: casting ("To cast, give Jatter access
+    # in: System Settings > Local Network > Jatter"), profiles ("Items you save
+    # to Jatter won't be available on other devices"), chrome://support-tool
+    # ("Jatter System Information"; curated: "ChromeOS Chrome User Logs", a
+    # ChromeOS-only collector, stays), "Open in Jatter browser".
+    ('chrome/app/access_code_cast_strings.grdp', SOURCE, SCRUB_CHROME,
+     FLAG_CHROME),
+    ('chrome/app/app_management_strings.grdp', SOURCE, SCRUB_CHROME,
+     FLAG_CHROME),
+    ('chrome/app/media_router_strings.grdp', SOURCE, SCRUB_CHROME, FLAG_CHROME),
+    ('chrome/app/profiles_strings.grdp', SOURCE, SCRUB_CHROME, FLAG_CHROME),
+    ('chrome/app/support_tool_strings.grdp', SOURCE, SCRUB_CHROME, FLAG_CHROME),
 ]
 FAMILIES += MANAGED_SINCE_M159
 KEEP_UPSTREAM_TRANSLATION = frozenset(

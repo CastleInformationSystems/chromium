@@ -9602,6 +9602,7 @@ Informationen dazu, welche Daten von Google erhoben werden und warum, findest du
 <translation id="1185390929409005798">Jatter-Apps werden seit Juli 2025 nicht mehr auf ChromeOS-Geräten ausgeführt. Du solltest eine andere App verwenden.</translation>
 <translation id="1197360362878786630">Wenn du Skills verwenden möchtest, melde dich mit einem Google-Konto in Jatter an, für das Gemini in Chrome aktiviert ist</translation>
 <translation id="1210408249244585551">Mehr Sicherheit in Jatter erhalten</translation>
+<translation id="1356155640398483424">Dies ist kein Google-Konto. Elemente, die du in Jatter speicherst, sind nicht auf anderen Geräten verfügbar.</translation>
 <translation id="1373920417972778491">Wenn du den Passwortmanager mit dem macOS-Schlüsselbund verwenden möchtest, starte Jatter neu und erlaube den Zugriff auf den Schlüsselbund. Deine Tabs werden nach dem Neustart wieder geöffnet.</translation>
 <translation id="1398819543065060183">Diese Tastenkombination außerhalb von Jatter verwenden</translation>
 <translation id="1408424856066664354">Nicht aus dem Jatter Web Store</translation>
@@ -9627,6 +9628,7 @@ Informationen dazu, welche Daten von Google erhoben werden und warum, findest du
 <translation id="2545195394210248852">Jatter for Testing v<ph name="BROWSER_VERSION" /> ist nur für automatisierte Tests vorgesehen. Verwende für deine normalen Surfaktivitäten eine Standardversion von Jatter, die automatisch aktualisiert wird.</translation>
 <translation id="2593931635842927546">Jede Person, die Zugriff auf deine Gemini-Apps hat, kann deinen Jatter-Browser steuern.</translation>
 <translation id="263128635831875590">Erweiterungen sind Add-ons für Jatter, mit denen du den Überblick behalten, Aufgaben vereinfachen und dein Surferlebnis individuell anpassen kannst</translation>
+<translation id="2667657135677442068">Neben den oben angegebenen Informationen werden deine Jatter-Version, die Version deines Betriebssystems, deine Google Cast-Einstellungen, Statistiken zur Spiegelungsleistung und Diagnoseprotokolle des Kommunikationskanals gesendet. Dieses Feedback wird zur Fehlerdiagnose und zur Verbesserung der Funktion genutzt. Von dir absichtlich oder unabsichtlich gesendete personenbezogene Daten werden entsprechend unserer Datenschutzerklärung geschützt. Durch das Senden dieses Feedbacks stimmst du zu, dass Google dein Feedback zur Verbesserung aller Google-Produkte und -Dienste nutzen darf.</translation>
 <translation id="2746994204179541298">Suchoptionen</translation>
 <translation id="2751325613740026489">Diese Erweiterung verletzt die Jatter Web Store-Richtlinien.</translation>
 <translation id="2829829804732446810">Aus Jatter gespeichert</translation>
@@ -9651,6 +9653,7 @@ Informationen dazu, welche Daten von Google erhoben werden und warum, findest du
 <translation id="3457911311644238510">Hol die das Beste von Google AI. Du kannst Gemini für einfachen Zugriff an die Symbolleiste anpinnen oder Gemini jederzeit über das Jatter-Menü öffnen.</translation>
 <translation id="3483171970783747369">Jatter wird von automatisierter Testsoftware gesteuert</translation>
 <translation id="3511642839464563239">Jatter-Tipp</translation>
+<translation id="3536500409065196854">Gewähre Jatter zum Streamen Zugriff über <ph name="IDS_MEDIA_ROUTER_LOCAL_DISCOVERY_PERMISSION_REJECTED_LINK" /> &gt; „Lokales Netzwerk“ &gt; „Jatter“</translation>
 <translation id="3623874223136841757">Jatter hat gerade den Download einer gefährlichen Datei blockiert. Mit dem erweiterten Schutz kannst du noch mehr Sicherheit erhalten.</translation>
 <translation id="3624521913085799687">Dir werden Dateivorschläge angezeigt, damit du bei Google Drive einfacher dort weitermachen kannst, wo du zuletzt aufgehört hast.
         <ph name="BREAK" />
@@ -9684,6 +9687,7 @@ Informationen dazu, welche Daten von Google erhoben werden und warum, findest du
 <translation id="4598447078109452599">Jatter anpassen</translation>
 <translation id="463338886995678899">Wenn eine Website versucht, dein Passwort zu stehlen, oder wenn du eine schädliche Datei herunterlädst, kann Jatter auch URLs, einschließlich Teile von Seiteninhalten, an Google senden</translation>
 <translation id="4759249450714610452">Lade Jatter mit diesem QR-Code herunter und melde dich in deinem Google-Konto an.</translation>
+<translation id="4783159484071017389">In Jatter-Browser öffnen</translation>
 <translation id="4812540536903963581">Kürzlich geschlossene Tabs lassen sich überall in Jatter wieder öffnen</translation>
 <translation id="4816442120626479659">Hier siehst du Tabs von anderen Geräten, damit du schnell dort weitermachen kannst, wo du zuletzt aufgehört hast.
         <ph name="BREAK" />
@@ -9694,10 +9698,13 @@ Informationen dazu, welche Daten von Google erhoben werden und warum, findest du
 <translation id="4923847194953252459">Von dir besuchte Websites können eine kleine Menge von Daten in Jatter speichern, die hauptsächlich dazu dienen, zu belegen, dass du kein Bot bist.</translation>
 <translation id="4934314312404832925">Deine Organisation hat die Richtlinien aktualisiert und verlangt, dass du Jatter neu startest, um Gemini Enterprise in Chrome weiterhin zu verwenden</translation>
 <translation id="4949006391524401372">Diese Erweiterung wurde durch eine Unternehmensrichtlinie deaktiviert, weil sie im Web Store nicht mehr verfügbar ist.</translation>
+<translation id="5075565708843739608">Jatter-Systeminformationen</translation>
+<translation id="5112700719595521300">Identität bestätigen</translation>
 <translation id="5139252708149565179">Jatter macht PDFs besser</translation>
 <translation id="5148006457714230585">Entweder verfügt Jatter nicht mehr über genügend Arbeitsspeicher oder der Prozess für die Webseite wurde aus einem anderen Grund beendet. Aktualisiere die Seite oder rufe eine andere Seite auf.</translation>
 <translation id="5152081214682197718">Ältere Farben findest du im Jatter Web Store</translation>
 <translation id="5253509677031817962">Jatter konnte dieses Installationspaket nicht überprüfen</translation>
+<translation id="5402993443979084046">Wenn du mit einem Code streamen möchtest, musst du die Synchronisierungseinstellungen des Jatter-Browsers aktivieren</translation>
 <translation id="5498346142132575243"><ph name="APP_NAME" /> hat einen Jatter-Tab und Audio freigegeben.</translation>
 <translation id="5534200309905253568">Du nutzt den stärksten Schutz von Jatter vor schädlichen Websites</translation>
 <translation id="5571741386793677480">Wenn du <ph name="CHILD_NAME" /> erlauben möchtest, Erweiterungen zukünftig ohne deine Zustimmung zu installieren, öffne die Family Link App auf deinem Gerät und aktualisiere die Jatter-Einstellungen von <ph name="CHILD_NAME" />.</translation>

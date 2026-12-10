@@ -9619,6 +9619,7 @@ Hii inaweza kujumuisha maelezo kuhusu programu ulizoweka kwenye kifaa, faili, ki
 <translation id="1185390929409005798">Programu za Jatter ziliacha kufanya kazi kwenye vifaa vinavyotumia mfumo wa uendeshaji wa ChromeOS mnamo Julai 2025. Zingatia kutumia programu mbadala.</translation>
 <translation id="1197360362878786630">Ili utumie Skills, ingia katika Chrome ukitumia akaunti ya Google ambayo imewasha Gemini kwenye Chrome</translation>
 <translation id="1210408249244585551">Pata usalama thabiti zaidi kutoka Jatter</translation>
+<translation id="1356155640398483424">Hii si Akaunti ya Google. Vipengee unavyohifadhi kwenye Jatter havitapatikana katika vifaa vingine.</translation>
 <translation id="1373920417972778491">Ili utumie Kidhibiti cha Manenosiri na MacOS Keychain, fungua tena Jatter na uruhusu ufikiaji wa Keychain. Vichupo vyako vitafunguka upya ukishafungua tena.</translation>
 <translation id="1398819543065060183">Tumia njia hii ya mkato nje ya Jatter</translation>
 <translation id="1408424856066664354">Haijatoka kwenye Duka la Wavutini la Jatter.</translation>
@@ -9644,6 +9645,15 @@ Hii inaweza kujumuisha maelezo kuhusu programu ulizoweka kwenye kifaa, faili, ki
 <translation id="2545195394210248852">Jatter ya Kujaribu toleo la <ph name="BROWSER_VERSION" /> ni ya majaribio ya kiotomatiki pekee. Ili uvinjari kwa kawaida, tumia toleo la kawaida la Jatter ambalo husasishwa kiotomatiki.</translation>
 <translation id="2593931635842927546">Mtu yeyote anayeweza kufikia programu zako za Gemini anaweza kudhibiti kivinjari chako cha Jatter.</translation>
 <translation id="263128635831875590">Viendelezi ni programu jalizi katika Jatter zinazoweza kukusaidia kupanga, kurahisisha majukumu na kuwekea mapendeleo hali yako ya kuvinjari</translation>
+<translation id="2667657135677442068">Toleo lako la Jatter, toleo la mfumo wa uendeshaji, mipangilio ya Google Cast,
+    takwimu za utendaji wa kipengele cha kuakisi na kumbukumbu za uchunguzi wa vituo vya
+    mawasiliano zitawasilishwa pamoja na maelezo yoyote utakayochagua
+    kujumuisha hapo juu. Maoni haya hutumika kuchunguza matatizo na
+    kusaidia kuboresha kipengele. Maelezo yoyote ya binafsi unayowasilisha,
+    kwa kukusudia au kwa bahati mbaya yatalindwa kwa
+    mujibu wa sera zetu za faragha. Kwa kuwasilisha maoni haya,
+    unakubali kuwa Google inaweza kutumia maoni unayotoa kuboresha
+    bidhaa au huduma yoyote ya Google.</translation>
 <translation id="2746994204179541298">Zana za kutafuta</translation>
 <translation id="2751325613740026489">Kiendelezi hiki kinakiuka sera ya Duka la Wavuti ya Jatter.</translation>
 <translation id="2829829804732446810">Zilizohifadhiwa kutoka kwenye Jatter</translation>
@@ -9668,6 +9678,7 @@ Hii inaweza kujumuisha maelezo kuhusu programu ulizoweka kwenye kifaa, faili, ki
 <translation id="3457911311644238510">Pata manufaa bora zaidi ya Google AI. Bandika Gemini kwenye upau wako wa vidhibiti ili uweze kuifikia kwa urahisi au uifungue wakati wowote kwenye menyu ya Jatter.</translation>
 <translation id="3483171970783747369">Jatter inadhibitiwa na programu otomatiki ya majaribio</translation>
 <translation id="3511642839464563239">Kidokezo cha Jatter</translation>
+<translation id="3536500409065196854">Ili utume maudhui, ipe Jatter ruhusa ya ufikiaji kwenye: <ph name="IDS_MEDIA_ROUTER_LOCAL_DISCOVERY_PERMISSION_REJECTED_LINK" /> &gt; Mtandao wa Karibu &gt; Jatter</translation>
 <translation id="3623874223136841757">Jatter imezuia upakuaji wa faili hatari. Pata usalama thabiti zaidi ukitumia ulinzi ulioboreshwa.</translation>
 <translation id="3624521913085799687">Unapata faili zilizopendekezwa ili kukusaidia urejee kwa urahisi kwenye shughuli za hivi majuzi katika Hifadhi ya Google.
         <ph name="BREAK" />
@@ -9698,6 +9709,7 @@ Hii inaweza kujumuisha maelezo kuhusu programu ulizoweka kwenye kifaa, faili, ki
 <translation id="4598447078109452599">Weka mipangilio ya Jatter upendavyo</translation>
 <translation id="463338886995678899">Ikiwa tovuti inajaribu kuiba nenosiri lako au unapopakua faili hatari, Jatter inaweza pia kutuma URL, ikiwa ni pamoja na sehemu za maudhui ya ukurasa kwenda Google</translation>
 <translation id="4759249450714610452">Pakua Jatter ukitumia msimbo huu wa QR kisha uingie katika Akaunti yako ya Google.</translation>
+<translation id="4783159484071017389">Vifungue katika kivinjari cha Jatter</translation>
 <translation id="4812540536903963581">Unaweza kufungua tena vichupo ulivyofunga hivi majuzi kwenye kifaa chochote unakotumia Jatter</translation>
 <translation id="4816442120626479659">Unaona vichupo kutoka kwenye vifaa vingine vya kukusaidia urudi haraka kwenye shughuli yako ya hivi karibuni zaidi.
         <ph name="BREAK" />
@@ -9707,10 +9719,13 @@ Hii inaweza kujumuisha maelezo kuhusu programu ulizoweka kwenye kifaa, faili, ki
 <translation id="4909848106210035004">Jatter imesasishwa</translation>
 <translation id="4923847194953252459">Tovuti unayotembelea inaweza kuhifadhi kiasi kidogo cha maelezo kwenye Jatter, hasa ili kuthibitisha kuwa wewe si roboti</translation>
 <translation id="4934314312404832925">Shirika lako limesasisha sera na linahitaji ufungue Chrome tena ili uendelee kutumia Gemini Enterprise kwenye Chrome</translation>
+<translation id="5075565708843739608">Maelezo ya Mfumo wa Jatter</translation>
+<translation id="5112700719595521300">Thibitisha kuwa ni wewe</translation>
 <translation id="5139252708149565179">Jatter huboresha PDF</translation>
 <translation id="5148006457714230585">Jatter imeishiwa na kumbukumbu au mchakato wa ukurasa wa wavuti ulisitishwa kwa sababu nyingine. Kuendelea, pakia upya au nenda kwenye ukurasa mwingine.</translation>
 <translation id="5152081214682197718">Unaweza kupata rangi za zamani zaidi kwenye Duka la Jatter kwenye Wavuti</translation>
 <translation id="5253509677031817962">Jatter imeshindwa kuthibitisha kifurushi hiki cha usakinishaji</translation>
+<translation id="5402993443979084046">Ili utume maudhui kwa kutumia msimbo, washa mipangilio ya usawazishaji ya kivinjari cha Jatter</translation>
 <translation id="5498346142132575243"><ph name="APP_NAME" /> inashiriki kichupo cha Jatter na sauti.</translation>
 <translation id="5534200309905253568">Una ulinzi thabiti zaidi wa Jatter dhidi ya tovuti hatari</translation>
 <translation id="5571741386793677480">Ili uruhusu <ph name="CHILD_NAME" /> aweke viendelezi vya siku zijazo bila idhini yako, fungua programu ya Family Link kwenye kifaa chako na usasishe mipangilio ya Jatter ya <ph name="CHILD_NAME" />.</translation>

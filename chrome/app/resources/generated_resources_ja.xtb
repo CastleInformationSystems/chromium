@@ -9603,6 +9603,7 @@
 <translation id="1185390929409005798">Jatter アプリは 2025 年 7 月以降 ChromeOS デバイスで使用できなくなりました。別のアプリをご検討ください。</translation>
 <translation id="1197360362878786630">スキルを使用するには、Gemini in Chrome が有効になっている Google アカウントで Jatter にログインしてください</translation>
 <translation id="1210408249244585551">Jatter の最強の保護機能を利用</translation>
+<translation id="1356155640398483424">これは Google アカウントではありません。Jatter に保存したアイテムを他のデバイスで使用することはできません。</translation>
 <translation id="1373920417972778491">macOS キーチェーンでパスワード マネージャーを使用するには、Jatter を再起動してキーチェーンへのアクセスを許可してください。再起動すると、タブが再度開きます。</translation>
 <translation id="1398819543065060183">Jatter 以外でこのショートカットを使用する</translation>
 <translation id="1408424856066664354">Jatter ウェブストア以外の場所からインストールされました。</translation>
@@ -9626,6 +9627,7 @@
 <translation id="2545195394210248852">Jatter for Testing v<ph name="BROWSER_VERSION" /> は、自動テスト専用です。通常のブラウジングには、自動的に更新される標準版の Jatter をご使用ください。</translation>
 <translation id="2593931635842927546">Gemini アプリにアクセスできるすべてのユーザーが Jatter ブラウザを操作できます。</translation>
 <translation id="263128635831875590">拡張機能は Jatter に追加できるアドオンで、情報を整理したり、タスクを簡素化したり、ブラウジング環境をカスタマイズしたりできます</translation>
+<translation id="2667657135677442068">上記で送信するよう選択した情報に加えて、お使いの Jatter のバージョン、オペレーティング システムのバージョン、キャストの設定、ミラーリングのパフォーマンス統計情報、通信チャンネルの診断ログが送信されます。お寄せいただいたフィードバックは、問題の診断と機能の改善に使用されます。送信していただいた個人情報は、直接の送信、他の情報に付随しての送信を問わず、Google のプライバシー ポリシーに従って保護されます。このフィードバックを送信すると、Google がその内容を Google のプロダクトまたはサービスの改善のため使用することについて同意したことになります。</translation>
 <translation id="2746994204179541298">検索ツール</translation>
 <translation id="2751325613740026489">この拡張機能は Jatter ウェブストアのポリシーに違反しています。</translation>
 <translation id="2829829804732446810">Jatter から保存</translation>
@@ -9650,6 +9652,7 @@
 <translation id="3457911311644238510">最先端の Google AI をお試しください。Gemini をツールバーに固定して簡単にアクセスできます。また、Jatter メニューからいつでも開くことができます。</translation>
 <translation id="3483171970783747369">Jatter は自動テスト ソフトウェアによって制御されています</translation>
 <translation id="3511642839464563239">Jatter のヒント</translation>
+<translation id="3536500409065196854">キャストするには、[<ph name="IDS_MEDIA_ROUTER_LOCAL_DISCOVERY_PERMISSION_REJECTED_LINK" />] &gt; [ローカル ネットワーク] &gt; [Jatter] で Jatter にアクセスを許可してください</translation>
 <translation id="3623874223136841757">Jatter で危険なファイルのダウンロードがブロックされました。保護強化機能を使用すると。セキュリティを強化できます。</translation>
 <translation id="3624521913085799687">Google ドライブで最近使用したファイルに簡単にアクセスできるよう、ファイルの候補が表示されています。
         <ph name="BREAK" />
@@ -9679,6 +9682,7 @@
 <translation id="4549250936577166588">Jatter をダウンロードする</translation>
 <translation id="4598447078109452599">Jatter をカスタマイズ</translation>
 <translation id="4759249450714610452">この QR コードを使用して Jatter をダウンロードし、Google アカウントにログインしてください。</translation>
+<translation id="4783159484071017389">Jatter ブラウザで開く</translation>
 <translation id="4812540536903963581">Jatter を使用するどのデバイスからでも最近閉じたタブをもう一度開くことができます</translation>
 <translation id="4816442120626479659">最近のアクティビティに簡単に戻れるよう、他のデバイスのタブが表示されています。
         <ph name="BREAK" />
@@ -9688,10 +9692,13 @@
 <translation id="4909848106210035004">Jatter を更新しました</translation>
 <translation id="4923847194953252459">アクセス先のサイトは、主にあなたが bot でないことを確認する少量の情報を Jatter に保存できます。</translation>
 <translation id="4934314312404832925">組織によってポリシーが更新されたため、Gemini Enterprise in Chrome を引き続き使用するには、Jatter を再起動する必要があります</translation>
+<translation id="5075565708843739608">Jatter のシステム情報</translation>
+<translation id="5112700719595521300">本人確認を行ってください</translation>
 <translation id="5139252708149565179">Jatter で PDF が使いやすく</translation>
 <translation id="5148006457714230585">Jatter のメモリが不足しているか、ウェブページのプロセスが何らかの原因で終了しました。続行するには、ページを再読み込みするか別のページに移動してください。</translation>
 <translation id="5152081214682197718">以前の色は Jatter ウェブストアから入手できます</translation>
 <translation id="5253509677031817962">Jatter でこのインストール バンドルを確認できませんでした</translation>
+<translation id="5402993443979084046">コードを使ってキャストするには、Jatter ブラウザの同期設定を有効にしてください</translation>
 <translation id="5498346142132575243"><ph name="APP_NAME" /> が Jatter タブと音声を共有しています。</translation>
 <translation id="5534200309905253568">Jatter の最高強度のセキュリティで有害なウェブサイトから保護します</translation>
 <translation id="5571741386793677480">今後、保護者の承認を得ずに <ph name="CHILD_NAME" /> さんが拡張機能をインストールできるようにするには、保護者のデバイスでファミリー リンク アプリを開いて、<ph name="CHILD_NAME" /> さんの Jatter の設定を更新してください。</translation>

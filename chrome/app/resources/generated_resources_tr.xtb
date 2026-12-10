@@ -9607,6 +9607,7 @@ Yüklü yazılımlar, dosyalar, tarayıcınız, cihazın işletim sistemi ve IP 
 <translation id="1185390929409005798">ChromeOS cihazlarında Jatter uygulamalarının çalışması Temmuz 2025'ten itibaren durdurulmuştur. Başka bir uygulamayı deneyin.</translation>
 <translation id="1197360362878786630">Skills'i kullanmak için Chrome'da Gemini'ın etkin olduğu bir Google Hesabı ile oturum açın</translation>
 <translation id="1210408249244585551">Jatter’un en güçlü güvenlik özelliklerinden faydalanın</translation>
+<translation id="1356155640398483424">Bu bir Google Hesabı değil. Jatter'a kaydettiğiniz öğeler diğer cihazlarda kullanılamaz.</translation>
 <translation id="1373920417972778491">Şifre Yöneticisi'ni macOS Anahtar Zinciri ile kullanmak için Jatter'u yeniden başlatıp Anahtar Zinciri'ne erişim izni verin. Jatter yeniden başlatıldıktan sonra sekmeleriniz tekrar açılır.</translation>
 <translation id="1398819543065060183">Bu kısayolu Jatter dışında kullan</translation>
 <translation id="1408424856066664354">Jatter Web Mağazası'ndan değil.</translation>
@@ -9632,6 +9633,7 @@ Yüklü yazılımlar, dosyalar, tarayıcınız, cihazın işletim sistemi ve IP 
 <translation id="2545195394210248852">Jatter for Testing <ph name="BROWSER_VERSION" /> sürümü, yalnızca otomatik test amaçlıdır. Normal tarama için Jatter'un otomatik olarak güncellenen standart bir sürümünü kullanın.</translation>
 <translation id="2593931635842927546">Gemini uygulamalarınıza erişimi olan herkes Jatter tarayıcınızı kontrol edebilir.</translation>
 <translation id="263128635831875590">Uzantılar, Jatter'a ekleyip düzenli kalmanıza, görevleri basitleştirmenize ve tarama deneyiminizi özelleştirmenize yardımcı olabilecek eklentilerdir</translation>
+<translation id="2667657135677442068">Yukarıda dahil etmeyi seçtiğiniz tüm bilgilere ek olarak Jatter sürümünüz, işletim sisteminizin sürümü, Google Cast ayarlarınız, yansıtma performansı istatistikleriniz ve iletişim kanalı teşhis günlükleriniz gönderilecektir. Bu geri bildirim, sorunları teşhis etmek ve özelliği iyileştirmeye yardımcı olmak için kullanılacaktır. Gönderdiğiniz tüm kişisel bilgiler, ister açıkça ister kazayla belirtilmiş olsun, gizlilik politikalarımıza uygun olarak korunacaktır. Bu geri bildirimi göndererek, Google'ın, sağladığınız geri bildirimi herhangi bir Google ürününü veya hizmetini iyileştirmek amacıyla kullanabileceğini kabul etmiş olursunuz.</translation>
 <translation id="2746994204179541298">Arama araçları</translation>
 <translation id="2751325613740026489">Bu uzantı Jatter Web Mağazası politikasını ihlal ediyor.</translation>
 <translation id="2829829804732446810">Jatter'dan kaydedilenler</translation>
@@ -9656,6 +9658,7 @@ Yüklü yazılımlar, dosyalar, tarayıcınız, cihazın işletim sistemi ve IP 
 <translation id="3457911311644238510">Google AI'ın en iyi özelliklerinden yararlanın. Kolay erişim için Gemini'ı araç çubuğunuza sabitleyin veya istediğiniz zaman Jatter menüsünden açın.</translation>
 <translation id="3483171970783747369">Jatter otomatik test yazılımı tarafından kontrol ediliyor</translation>
 <translation id="3511642839464563239">Jatter ipucu</translation>
+<translation id="3536500409065196854">Yayınlamak için Jatter'a <ph name="IDS_MEDIA_ROUTER_LOCAL_DISCOVERY_PERMISSION_REJECTED_LINK" /> &gt; Yerel Ağ &gt; Jatter bölümünden erişim izni verin</translation>
 <translation id="3623874223136841757">Jatter az önce tehlikeli bir dosyanın indirilmesini engelledi. Gelişmiş koruma ile daha güçlü güvenlikten yararlanın.</translation>
 <translation id="3624521913085799687">Google Drive'daki en son etkinliğinize kolayca geri dönmenizi sağlayacak önerilen dosyaları görüyorsunuz.
         <ph name="BREAK" />
@@ -9686,6 +9689,7 @@ Yüklü yazılımlar, dosyalar, tarayıcınız, cihazın işletim sistemi ve IP 
 <translation id="4598447078109452599">Jatter'u özelleştir</translation>
 <translation id="463338886995678899">Jatter, bir sitenin şifrenizi çalmaya çalışması veya zararlı bir dosya indirmeniz halinde de Güvenli Tarama'ya sayfa içeriğinden parçalarla birlikte URL'ler gönderebilir</translation>
 <translation id="4759249450714610452">Bu QR koduyla Jatter'u indirin ve Google Hesabınızda oturum açın.</translation>
+<translation id="4783159484071017389">Jatter Tarayıcı'da aç</translation>
 <translation id="4812540536903963581">Son kapattığınız sekmeleri Jatter'u kullandığınız her yerde yeniden açabilirsiniz</translation>
 <translation id="4816442120626479659">En son etkinliğinize kolayca geri dönmenize yardımcı olması için diğer cihazlardaki sekmeleri görüyorsunuz.
         <ph name="BREAK" />
@@ -9695,10 +9699,13 @@ Yüklü yazılımlar, dosyalar, tarayıcınız, cihazın işletim sistemi ve IP 
 <translation id="4909848106210035004">Jatter güncellendi</translation>
 <translation id="4923847194953252459">Ziyaret ettiğiniz bir site, esasen bot olmadığınızı doğrulayan az miktarda bilgiyi Jatter'a kaydedebilir</translation>
 <translation id="4934314312404832925">Kuruluşunuz politikaları güncellediği için Chrome'da Gemini Enterprise'ı kullanmaya devam etmek için Chrome'u yeniden başlatmanız gerekiyor</translation>
+<translation id="5075565708843739608">Jatter Sistem Bilgileri</translation>
+<translation id="5112700719595521300">Kimliğinizi doğrulayın</translation>
 <translation id="5139252708149565179">Jatter, PDF'leri daha iyi hale getirir</translation>
 <translation id="5148006457714230585">Ya Jatter'da bellek kalmadı ya da web sayfasına ait işlem başka bir nedenden dolayı sonlandırıldı. Devam etmek için yeniden yükleyin veya başka bir sayfaya gidin.</translation>
 <translation id="5152081214682197718">Eski renkleri Jatter Web Mağazası'nda bulabilirsiniz</translation>
 <translation id="5253509677031817962">Jatter bu yükleme paketini doğrulayamadı</translation>
+<translation id="5402993443979084046">Kod kullanarak yayınlamak için Jatter tarayıcı senkronizasyon ayarlarını etkinleştirin</translation>
 <translation id="5498346142132575243"><ph name="APP_NAME" />, bir Jatter sekmesini ve sesi paylaşıyor.</translation>
 <translation id="5534200309905253568">Zararlı web sitelerine karşı Jatter'un en güçlü güvenlik avantajına sahipsiniz</translation>
 <translation id="5571741386793677480"><ph name="CHILD_NAME" /> kullanıcısının gelecekte uzantıları onayınız olmadan yüklemesine izin vermek için cihazınızda Family Link uygulamasını açıp <ph name="CHILD_NAME" /> kullanıcısının Jatter ayarlarını güncelleyin.</translation>

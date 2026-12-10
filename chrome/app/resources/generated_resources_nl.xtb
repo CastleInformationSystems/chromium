@@ -9602,6 +9602,7 @@ Op <ph name="BEGIN_LINK2" />policies.google.com<ph name="END_LINK2" /> vind je m
 <translation id="1185390929409005798">Jatter-apps worden vanaf juli 2025 niet meer uitgevoerd op ChromeOS-apparaten. Overweeg een alternatieve app.</translation>
 <translation id="1197360362878786630">Als je Vaardigheden wilt gebruiken, log je in bij Jatter met een Google-account waarvoor Gemini in Chrome aanstaat</translation>
 <translation id="1210408249244585551">Gebruik het hoogste beveiligingsniveau van Jatter</translation>
+<translation id="1356155640398483424">Dit is geen Google-account. Items die je in Jatter opslaat, zijn niet beschikbaar op andere apparaten.</translation>
 <translation id="1373920417972778491">Als je Wachtwoordmanager wilt gebruiken met macOS-sleutelhanger, herstart je Jatter en sta je sleutelhangertoegang toe. Je tabbladen worden opnieuw geopend na de herstart.</translation>
 <translation id="1398819543065060183">Deze sneltoets buiten Jatter gebruiken</translation>
 <translation id="1408424856066664354">Niet via de Jatter Web Store.</translation>
@@ -9627,6 +9628,7 @@ Op <ph name="BEGIN_LINK2" />policies.google.com<ph name="END_LINK2" /> vind je m
 <translation id="2545195394210248852">Jatter for Testing v<ph name="BROWSER_VERSION" /> is alleen voor geautomatiseerde tests. Gebruik de standaardversie van Jatter die automatisch wordt geüpdatet voor normaal browsen.</translation>
 <translation id="2593931635842927546">Iedereen met toegang tot je Gemini-apps kan je Jatter-browser bedienen.</translation>
 <translation id="263128635831875590">Extensies zijn add-ons voor Jatter waarmee je georganiseerd blijft, taken vereenvoudigt en je browsen kunt aanpassen</translation>
+<translation id="2667657135677442068">De volgende gegevens worden gestuurd: je Jatter-versie, versie van het besturingssysteem, Cast-instellingen, prestatiestatistieken voor mirroring, logboeken met diagnostische gegevens van communicatiekanalen en eventuele informatie die je hierboven opgeeft. Deze feedback wordt gebruikt om een diagnose van problemen te stellen en de functie te verbeteren. Persoonlijke informatie die je stuurt, ongeacht of dit expliciet of per ongeluk gebeurt, wordt beschermd in overeenstemming met ons Privacybeleid. Door deze feedback in te dienen, ga je ermee akkoord dat Google je feedback kan gebruiken om producten of services van Google te verbeteren.</translation>
 <translation id="2746994204179541298">Zoekhulpmiddelen</translation>
 <translation id="2751325613740026489">Deze extensie schendt het beleid voor de Jatter Web Store.</translation>
 <translation id="2829829804732446810">Opgeslagen vanuit Jatter</translation>
@@ -9651,6 +9653,7 @@ Je kunt instellingen beheren via het kaartmenu of meer opties bekijken in het ge
 <translation id="3457911311644238510">Gebruik het beste van de AI van Google. Zet Gemini vast op je werkbalk voor snelle toegang of open het op elk moment via het Jatter-menu.</translation>
 <translation id="3483171970783747369">Jatter wordt beheerd door geautomatiseerde testsoftware.</translation>
 <translation id="3511642839464563239">Jatter-tip</translation>
+<translation id="3536500409065196854">Als je wilt casten, geef je Jatter toegang via <ph name="IDS_MEDIA_ROUTER_LOCAL_DISCOVERY_PERMISSION_REJECTED_LINK" /> &gt; Lokaal netwerk &gt; Jatter</translation>
 <translation id="3623874223136841757">Jatter heeft zojuist het downloaden van een gevaarlijk bestand geblokkeerd. Krijg nog betere bescherming met Geoptimaliseerde beveiliging.</translation>
 <translation id="3624521913085799687">Je ziet voorgestelde bestanden om makkelijk terug te gaan naar je meest recente activiteit in Google Drive.
         <ph name="BREAK" /><ph name="BREAK" />
@@ -9683,6 +9686,7 @@ Je kunt instellingen beheren via het kaartmenu of meer opties bekijken in het ge
 <translation id="4598447078109452599">Jatter aanpassen</translation>
 <translation id="463338886995678899">Als een site je wachtwoord probeert te stelen of als je een schadelijk bestand downloadt, kan Jatter ook URL's, inclusief delen van de paginacontent, naar Google sturen</translation>
 <translation id="4759249450714610452">Download Jatter met deze QR-code en log in op je Google-account.</translation>
+<translation id="4783159484071017389">Openen in de Jatter-browser</translation>
 <translation id="4812540536903963581">Je kunt tabbladen die je onlangs hebt gesloten opnieuw openen vanaf elk apparaat waarop je Jatter gebruikt</translation>
 <translation id="4816442120626479659">Je ziet tabbladen van andere apparaten zodat je makkelijk terug kunt gaan naar je meest recente activiteit.
         <ph name="BREAK" />
@@ -9693,10 +9697,13 @@ Je kunt instellingen beheren via het kaartmenu of meer opties bekijken in het ge
 <translation id="4923847194953252459">Een site die je bezoekt, kan een kleine hoeveelheid informatie opslaan in Jatter, voornamelijk om te bevestigen dat je geen bot bent</translation>
 <translation id="4934314312404832925">Je organisatie heeft beleidsregels aangepast en vereist dat je Jatter herstart om Gemini Enterprise in Chrome te blijven gebruiken</translation>
 <translation id="4949006391524401372">Deze extensie is uitgezet op basis van bedrijfsbeleid omdat de extensie niet meer beschikbaar is in de Web Store.</translation>
+<translation id="5075565708843739608">Jatter-systeeminformatie</translation>
+<translation id="5112700719595521300">Verifiëren dat jij het bent</translation>
 <translation id="5139252708149565179">Jatter maakt pdf's beter</translation>
 <translation id="5148006457714230585">Jatter beschikt over onvoldoende geheugen of het webpaginaproces is om een andere reden beëindigd. Laad de pagina opnieuw of ga naar een andere pagina om door te gaan.</translation>
 <translation id="5152081214682197718">Oudere kleuren vind je in de Jatter Web Store</translation>
 <translation id="5253509677031817962">Jatter kan deze installatiebundel niet verifiëren</translation>
+<translation id="5402993443979084046">Als je wilt casten met een code, zet je de synchronisatie-instellingen van de Jatter-browser aan</translation>
 <translation id="5498346142132575243"><ph name="APP_NAME" /> deelt een Jatter-tabblad en audio.</translation>
 <translation id="5534200309905253568">Je hebt de krachtigste beveiliging van Jatter tegen schadelijke websites</translation>
 <translation id="5571741386793677480">Als je wilt toestaan dat <ph name="CHILD_NAME" /> toekomstige extensies zonder jouw goedkeuring installeert, open je de Family Link-app op je apparaat en update je de Jatter-instellingen van <ph name="CHILD_NAME" />.</translation>

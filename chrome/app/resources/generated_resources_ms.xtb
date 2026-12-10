@@ -9624,6 +9624,7 @@ Maklumat ini termasuk maklumat tentang perisian yang dipasang, fail, penyemak im
 <translation id="1197360362878786630">Untuk menggunakan Kemahiran, log masuk ke Chrome dengan Google Account yang telah mendayakan Gemini dalam Chrome</translation>
 <translation id="1210408249244585551">Dapatkan keselamatan Jatter yang paling kukuh</translation>
 <translation id="1250925384032505794">Untuk menyimpan kata laluan anda pada Password Manager, klik kunci</translation>
+<translation id="1356155640398483424">Akaun ini bukan Google Account. Item yang anda simpan pada Jatter tidak akan tersedia pada peranti lain.</translation>
 <translation id="1373920417972778491">Untuk menggunakan Password Manager dengan macOS Keychain, lancarkan semula Jatter dan benarkan akses Keychain. Tab anda akan dibuka semula selepas pelancaran semula.</translation>
 <translation id="1398819543065060183">Gunakan pintasan ini di luar Jatter</translation>
 <translation id="1408424856066664354">Bukan dari Kedai Web Jatter.</translation>
@@ -9654,6 +9655,15 @@ Maklumat ini termasuk maklumat tentang perisian yang dipasang, fail, penyemak im
 <translation id="2545195394210248852">Jatter untuk Menguji v<ph name="BROWSER_VERSION" /> adalah untuk ujian automatik sahaja. Untuk penyemakan imbas biasa, gunakan versi standard Jatter yang mengemas kinikan secara automatik.</translation>
 <translation id="2593931635842927546">Sesiapa sahaja yang mempunyai akses kepada apl Gemini anda boleh mengawal penyemak imbas Jatter anda.</translation>
 <translation id="263128635831875590">Sambungan ialah alat tambah kepada Jatter yang boleh membantu anda kekal teratur, memudahkan tugasan dan menyesuaikan penyemakan imbas anda</translation>
+<translation id="2667657135677442068">Versi Jatter, versi sistem pengendalian, tetapan Cast,
+    statistik prestasi pencerminan dan log diagnostik saluran komunikasi anda
+    akan diserahkan sebagai tambahan kepada sebarang maklumat yang anda pilih
+    untuk disertakan di atas. Maklum balas ini digunakan untuk mendiagnosis masalah dan
+    membantu memperbaik ciri. Sebarang maklumat peribadi yang anda serahkan,
+    sama ada secara jelas atau sampingan, akan dilindungi menurut
+    dasar privasi kami. Dengan menyerahkan maklum balas ini,
+    anda bersetuju bahawa Google boleh menggunakan maklum balas yang anda berikan untuk memperbaik
+    sebarang produk atau perkhidmatan Google.</translation>
 <translation id="2746994204179541298">Alatan carian</translation>
 <translation id="2751325613740026489">Sambungan ini melanggar dasar Kedai Web Jatter.</translation>
 <translation id="2803435348709602346">{COUNT,plural, =1{Berjaya menukar kata laluan yang terjejas.
@@ -9683,6 +9693,7 @@ Anda mempunyai # lagi kata laluan yang terjejas. Password Manager mengesyorkan s
 <translation id="3457911311644238510">Dapatkan yang terbaik daripada Google AI. Sematkan Gemini pada bar alat anda untuk akses mudah atau buka Gemini pada bila-bila masa daripada menu Jatter.</translation>
 <translation id="3483171970783747369">Jatter sedang dikawal oleh perisian ujian automatik</translation>
 <translation id="3511642839464563239">Petua Jatter</translation>
+<translation id="3536500409065196854">Untuk menghantar, beri Jatter akses dalam: <ph name="IDS_MEDIA_ROUTER_LOCAL_DISCOVERY_PERMISSION_REJECTED_LINK" /> &gt; Rangkaian Setempat &gt; Jatter</translation>
 <translation id="3547084041104711763">Tidak dapat menghubungi Password Manager</translation>
 <translation id="3623874223136841757">Jatter baru sahaja menyekat fail berbahaya daripada dimuat turun. Dapatkan keselamatan yang lebih kukuh dengan perlindungan dipertingkat.</translation>
 <translation id="3624521913085799687">Anda melihat fail yang dicadangkan untuk membantu anda kembali ke aktiviti anda baru-baru ini dalam Google Drive dengan mudah.
@@ -9721,6 +9732,7 @@ Anda mempunyai # lagi kata laluan yang terjejas. Password Manager mengesyorkan s
 <translation id="463338886995678899">Jika laman cuba mencuri kata laluan anda atau apabila anda memuat turun fail yang berbahaya, Jatter juga mungkin menghantar URL, termasuk sedikit kandungan halaman, kepada Google</translation>
 <translation id="4694802935587659067">Anda boleh menyimpan kata laluan dengan Password Manager apabila anda log masuk ke Jatter</translation>
 <translation id="4759249450714610452">Muat turun Jatter dengan kod QR ini dan log masuk ke Google Account anda.</translation>
+<translation id="4783159484071017389">Buka dalam penyemak imbas Jatter</translation>
 <translation id="4812540536903963581">Anda boleh membuka semula tab yang telah anda tutup baru-baru ini dari mana-mana sahaja anda menggunakan Jatter</translation>
 <translation id="4816442120626479659">Anda melihat tab daripada peranti lain untuk membantu anda kembali kepada aktiviti terbaharu anda dengan mudah.
         <ph name="BREAK" />
@@ -9731,10 +9743,13 @@ Anda mempunyai # lagi kata laluan yang terjejas. Password Manager mengesyorkan s
 <translation id="4923847194953252459">Laman yang anda lawati boleh menyimpan sedikit maklumat dengan Jatter, terutamanya untuk mengesahkan bahawa anda bukan bot</translation>
 <translation id="4934314312404832925">Organisasi anda telah mengemaskinikan dasar dan menghendaki anda melancarkan semula Chrome untuk terus menggunakan Gemini Enterprise dalam Chrome</translation>
 <translation id="5026663555059905120">Untuk membuat kunci laluan ini dengan Password Manager, sahkan identiti anda</translation>
+<translation id="5075565708843739608">Maklumat Sistem Jatter</translation>
+<translation id="5112700719595521300">Sahkan identiti anda</translation>
 <translation id="5139252708149565179">Jatter menjadikan PDF lebih baik</translation>
 <translation id="5148006457714230585">Sama ada Jatter kehabisan memori atau proses untuk halaman web dihentikan kerana beberapa sebab lain.  Untuk meneruskan, muatkan semula atau pergi ke halaman lain.</translation>
 <translation id="5152081214682197718">Anda boleh mencari warna lebih lama pada Gedung Web Jatter</translation>
 <translation id="5253509677031817962">Jatter gagal mengesahkan himpunan pemasangan ini</translation>
+<translation id="5402993443979084046">Untuk menghantar dengan kod, hidupkan tetapan penyegerakan penyemak imbas Jatter</translation>
 <translation id="5498346142132575243"><ph name="APP_NAME" /> berkongsi tab dan audio Jatter.</translation>
 <translation id="5505421958665912140">Password Manager dimatikan</translation>
 <translation id="5534200309905253568">Anda mempunyai keselamatan Jatter yang paling kukuh terhadap laman web berbahaya</translation>

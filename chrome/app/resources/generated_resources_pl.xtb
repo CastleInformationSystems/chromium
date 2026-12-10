@@ -9590,6 +9590,7 @@ Mogą one obejmować informacje o zainstalowanym oprogramowaniu, plikach, przeg
 <translation id="1185390929409005798">Aplikacje Jatter przestały działać na urządzeniach z ChromeOS w lipcu 2025 r. Rozważ użycie innej aplikacji.</translation>
 <translation id="1197360362878786630">Aby korzystać z umiejętności, zaloguj się w Chrome na konto Google, na którym włączono Gemini w Chrome</translation>
 <translation id="1210408249244585551">Korzystaj z najlepszych zabezpieczeń Jatter</translation>
+<translation id="1356155640398483424">To nie jest konto Google. Elementy zapisane w Jatter nie będą dostępne na innych urządzeniach.</translation>
 <translation id="1373920417972778491">Aby używać Menedżera haseł z pękiem kluczy macOS, uruchom ponownie Jatter i zezwól na dostęp do pęku kluczy. Po ponownym uruchomieniu karty zostaną otwarte.</translation>
 <translation id="1398819543065060183">Używaj tego skrótu poza Jatter</translation>
 <translation id="1408424856066664354">Nie pochodzi z Jatter Web Store.</translation>
@@ -9615,6 +9616,7 @@ Mogą one obejmować informacje o zainstalowanym oprogramowaniu, plikach, przeg
 <translation id="2545195394210248852">Jatter do testowania w wersji <ph name="BROWSER_VERSION" /> służy tylko do testowania automatycznego. Do zwykłego przeglądania internetu używaj wersji standardowej Jatter, która aktualizuje się automatycznie.</translation>
 <translation id="2593931635842927546">Przeglądarkę Jatter może kontrolować każda osoba, która ma dostęp do Twoich aplikacji Gemini.</translation>
 <translation id="263128635831875590">Rozszerzenia to dodatki do Jatter, które mogą pomóc Ci utrzymać porządek, uprościć zadania i spersonalizować przeglądanie</translation>
+<translation id="2667657135677442068">Oprócz informacji, które wybierzesz powyżej, przesłane zostaną również takie dane, jak wersja Jatter i systemu operacyjnego, ustawienia Cast, statystyki działania funkcji odbicia lustrzanego oraz dzienniki diagnostyczne kanału komunikacji. Te informacje pomogą nam znaleźć przyczynę problemów oraz ulepszyć daną funkcję. Wszelkie dane osobowe, które prześlesz celowo lub przypadkowo, będą chronione zgodnie z naszą polityką prywatności. Przesyłając to zgłoszenie, zgadzasz się na to, abyśmy mogli wykorzystać je do ulepszenia naszych produktów lub usług.</translation>
 <translation id="2746994204179541298">Narzędzia wyszukiwania</translation>
 <translation id="2751325613740026489">To rozszerzenie narusza zasady Jatter Web Store.</translation>
 <translation id="2829829804732446810">Zapisane z Jatter</translation>
@@ -9637,6 +9639,7 @@ Mogą one obejmować informacje o zainstalowanym oprogramowaniu, plikach, przeg
 <translation id="3457911311644238510">Korzystaj z najlepszych funkcji AI od Google. Przypnij Gemini do paska narzędzi, aby mieć do niego łatwy dostęp, lub otwieraj go w dowolnym momencie z menu Jatter.</translation>
 <translation id="3483171970783747369">Przeglądarką Jatter steruje zautomatyzowane oprogramowanie testowe</translation>
 <translation id="3511642839464563239">Wskazówka dotycząca Jatter</translation>
+<translation id="3536500409065196854">Aby przesyłać treści, otwórz <ph name="IDS_MEDIA_ROUTER_LOCAL_DISCOVERY_PERMISSION_REJECTED_LINK" /> &gt; Sieć lokalna &gt; Jatter i zezwól Jatter na dostęp</translation>
 <translation id="3623874223136841757">Przeglądarka Jatter zablokowała możliwość pobrania niebezpiecznego pliku. Zapewnij sobie jeszcze większe bezpieczeństwo dzięki silniejszej ochronie.</translation>
 <translation id="3624521913085799687">Widzisz sugerowane pliki, aby łatwiej Ci było wrócić do swojej ostatniej aktywności na Dysku Google.
         <ph name="BREAK" />
@@ -9668,6 +9671,7 @@ Mogą one obejmować informacje o zainstalowanym oprogramowaniu, plikach, przeg
 <translation id="4598447078109452599">Dostosuj Jatter</translation>
 <translation id="463338886995678899">Jeśli strona próbuje wykraść Twoje hasło lub pobierasz szkodliwy plik, Jatter może też wysłać URL wraz z fragmentami zawartości strony do usługi Google.</translation>
 <translation id="4759249450714610452">Pobierz Jatter za pomocą tego kodu QR i zaloguj się na konto Google.</translation>
+<translation id="4783159484071017389">Otwórz w przeglądarce Jatter</translation>
 <translation id="4812540536903963581">Możesz ponownie otwierać ostatnio zamknięte karty, gdziekolwiek korzystasz z Jatter</translation>
 <translation id="4816442120626479659">Wyświetlane karty z innych urządzeń pomagają łatwo wrócić do ostatnich czynności.
         <ph name="BREAK" /><ph name="BREAK" />Możesz zarządzać ustawieniami w menu karty lub zobaczyć więcej opcji w sekcji dostosowania Jatter.</translation>
@@ -9676,10 +9680,13 @@ Mogą one obejmować informacje o zainstalowanym oprogramowaniu, plikach, przeg
 <translation id="4923847194953252459">Witryna, którą odwiedzasz, może zapisywać w Jatter niewielką ilość informacji, głównie po to, żeby potwierdzić, że nie jesteś botem.</translation>
 <translation id="4934314312404832925">Twoja organizacja zaktualizowała zasady i wymaga ponownego uruchomienia Chrome, aby można było nadal korzystać z Gemini Enterprise w Chrome</translation>
 <translation id="4949006391524401372">To rozszerzenie zostało wyłączone przez zasadę przedsiębiorstwa, ponieważ nie jest już dostępne w Web Store.</translation>
+<translation id="5075565708843739608">Informacje o systemie Jatter</translation>
+<translation id="5112700719595521300">Potwierdź swoją tożsamość</translation>
 <translation id="5139252708149565179">Jatter ułatwia korzystanie z plików PDF</translation>
 <translation id="5148006457714230585">W przeglądarce Jatter zabrakło pamięci albo proces strony internetowej został zakończony z innego powodu. Aby kontynuować, załaduj stronę ponownie lub przejdź do innej strony.</translation>
 <translation id="5152081214682197718">Starsze kolory znajdziesz w sklepie Jatter Web Store</translation>
 <translation id="5253509677031817962">Przeglądarka Jatter nie mogła zweryfikować tego pakietu instalacyjnego</translation>
+<translation id="5402993443979084046">Aby przesyłać treści na podstawie kodu, włącz ustawienia synchronizacji przeglądarki Jatter</translation>
 <translation id="5498346142132575243"><ph name="APP_NAME" /> udostępnia kartę i dźwięk z Jatter.</translation>
 <translation id="5534200309905253568">Korzystasz z najlepszych zabezpieczeń Jatter przed szkodliwymi stronami</translation>
 <translation id="5571741386793677480">Aby dziecko (<ph name="CHILD_NAME" />) mogło instalować rozszerzenia bez Twojej zgody, otwórz na swoim urządzeniu aplikację Family Link i zaktualizuj ustawienia aplikacji Jatter, z której korzysta <ph name="CHILD_NAME" />.</translation>

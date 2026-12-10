@@ -9612,6 +9612,7 @@ To može da obuhvata informacije o instaliranom softveru, fajlovima, pregledaču
 <translation id="1185390929409005798">Jatter aplikacije su prestale da rade na ChromeOS uređajima u julu 2025. Razmislite o alternativnoj aplikaciji.</translation>
 <translation id="1197360362878786630">Da biste koristili veštine, prijavite se u Chrome pomoću Google naloga na kom je omogućen Gemini u Chrome-u</translation>
 <translation id="1210408249244585551">Nabavite najjaču Jatter zaštitu</translation>
+<translation id="1356155640398483424">Ovo nije Google nalog. Stavke koje sačuvate u Jatter-u neće biti dostupne na drugim uređajima.</translation>
 <translation id="1373920417972778491">Da biste koristili Menadžer lozinki sa macOS Keychain-om, ponovo pokrenite Jatter i dozvolite pristup Keychain-u. Kartice će se ponovo otvoriti posle ponovnog pokretanja.</translation>
 <translation id="1398819543065060183">Koristite ovu prečicu izvan Jatter-a</translation>
 <translation id="1408424856066664354">Nije iz Jatter veb-prodavnice.</translation>
@@ -9637,6 +9638,7 @@ To može da obuhvata informacije o instaliranom softveru, fajlovima, pregledaču
 <translation id="2545195394210248852">Jatter za testiranje v<ph name="BROWSER_VERSION" /> služi samo za automatsko testiranje. Za standardno pregledanje koristite standardnu verziju Jatter-a koja se ažurira automatski.</translation>
 <translation id="2593931635842927546">Svako ko ima pristup Gemini aplikacijama može da upravlja Jatter pregledačem.</translation>
 <translation id="263128635831875590">Dodaci su Jatter dodaci koji vam pomažu da budete organizovani, pojednostavite zadatke i prilagodite pregledanje</translation>
+<translation id="2667657135677442068">Pored svih informacija koje ste prethodno izabrali da uvrstite, šalju se i verzija Jatter-a, verzija operativnog sistema, podešavanja Cast-a, statistika o učinku preslikavanja i evidencije o dijagnostici kanala za komunikaciju. Ove povratne informacije se koriste za dijagnostiku problema i da bi se poboljšala funkcija. Svi lični podaci koje pošaljete, bilo neposredno ili posredno, biće zaštićeni u skladu sa politikom privatnosti. Ako pošaljete ove povratne informacije, prihvatate da Google može da ih koristi da bi poboljšao bilo koji Google proizvod ili uslugu.</translation>
 <translation id="2746994204179541298">Alatke za pretragu</translation>
 <translation id="2751325613740026489">Ovaj dodatak krši smernice Jatter veb-prodavnice.</translation>
 <translation id="2829829804732446810">Sačuvano iz Jatter-a</translation>
@@ -9661,6 +9663,7 @@ To može da obuhvata informacije o instaliranom softveru, fajlovima, pregledaču
 <translation id="3457911311644238510">Koristite Google AI na najbolji način. Zakačite Gemini na traku s alatkama radi lakšeg pristupa ili ga otvorite u svakom trenutku iz Jatter menija.</translation>
 <translation id="3483171970783747369">Softver za automatizovano testiranje kontroliše Jatter</translation>
 <translation id="3511642839464563239">Savet za Jatter</translation>
+<translation id="3536500409065196854">Da biste prebacivali, odobrite Jatter-u pristup u: <ph name="IDS_MEDIA_ROUTER_LOCAL_DISCOVERY_PERMISSION_REJECTED_LINK" /> &gt; Lokalna mreža &gt; Jatter</translation>
 <translation id="3623874223136841757">Jatter je upravo blokirao preuzimanje opasnog fajla. Poboljšajte zaštitu pomoću poboljšane zaštite.</translation>
 <translation id="3624521913085799687">Predloženi fajlovi vam se prikazuju da biste lako mogli da se vratite najnovijim aktivnostima na Google disku.
         <ph name="BREAK" />
@@ -9691,6 +9694,7 @@ To može da obuhvata informacije o instaliranom softveru, fajlovima, pregledaču
 <translation id="4598447078109452599">Prilagodite Jatter</translation>
 <translation id="463338886995678899">Jatter može da pošalje URL-ove Google-u, uključujući delove sadržaja stranice, i ako neki sajt pokuša da ukrade vašu lozinku ili probate da preuzmete štetni fajl</translation>
 <translation id="4759249450714610452">Preuzmite Jatter pomoću ovog QR koda i prijavite se na Google nalog.</translation>
+<translation id="4783159484071017389">Otvori u pregledaču Jatter</translation>
 <translation id="4812540536903963581">Možete ponovo da otvorite kartice koje ste nedavno zatvorili na bilo kom uređaju na kom koristite Jatter</translation>
 <translation id="4816442120626479659">Prikazuju vam se kartice sa drugih uređaja da biste se lako vratili najnovijim aktivnostima.
         <ph name="BREAK" />
@@ -9700,10 +9704,13 @@ To može da obuhvata informacije o instaliranom softveru, fajlovima, pregledaču
 <translation id="4909848106210035004">Jatter je ažuriran</translation>
 <translation id="4923847194953252459">Sajt koji posećujete može da sačuva malu količinu informacija u Jatter-u, uglavnom da bi potvrdio da niste bot</translation>
 <translation id="4934314312404832925">Vaša organizacija je ažurirala smernice i zahteva da ponovo pokrenete Chrome da biste nastavili da koristite Gemini Enterprise u Chrome-u</translation>
+<translation id="5075565708843739608">Informacije o sistemu Jatter</translation>
+<translation id="5112700719595521300">Potvrdite da ste to vi</translation>
 <translation id="5139252708149565179">Jatter poboljšava PDF-ove</translation>
 <translation id="5148006457714230585">Jatter pregledaču je ponestalo memorije ili je proces za veb-stranicu prekinut iz nekog drugog razloga. Da biste nastavili, ponovo učitajte stranicu ili idite na neku drugu stranicu.</translation>
 <translation id="5152081214682197718">Stare boje možete da pronađete u Jatter veb-prodavnici</translation>
 <translation id="5253509677031817962">Jatter nije uspeo da verifikuje ovaj paket za instalaciju</translation>
+<translation id="5402993443979084046">Da biste prebacivali pomoću koda, uključite podešavanja sinhronizacije Jatter pregledača</translation>
 <translation id="5498346142132575243"><ph name="APP_NAME" /> deli Jatter karticu i zvuk.</translation>
 <translation id="5534200309905253568">Imate najjaču Jatter zaštitu od štetnih veb-sajtova</translation>
 <translation id="5571741386793677480">Da biste dozvolili da <ph name="CHILD_NAME" /> instalira buduće dodatke bez vašeg odobrenja, otvorite aplikaciju Family Link na uređaju i ažurirajte podešavanja Jatter-a koja <ph name="CHILD_NAME" /> koristi.</translation>

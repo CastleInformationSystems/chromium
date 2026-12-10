@@ -9613,6 +9613,7 @@ nil</translation>
 <translation id="1012869675617868315">የእርስዎ ወላጅ ለ<ph name="APP_NAME" /> Jatter መተግበሪያ ያቀናበሩት የጊዜ ገደብ ላይ ደርሰዋል። ነገ ለ<ph name="TIME_LIMIT" /> ሊጠቀሙበት ይችላሉ።</translation>
 <translation id="1019727359458054233">የChrome ክህሎቶች ማዕከለ-ሥዕላት በአሁኑ ጊዜ ለGemini Enterprise አይደገፍም። አሁንም <ph name="BEGIN_LINK" />Gemini Enterprise መተግበሪያ<ph name="END_LINK" /> ውስጥ ክህሎቶችን መፍጠር እና በድርጅትዎ የሚተዳደሩትን ማሰስ ይችላሉ።</translation>
 <translation id="1197360362878786630">ችሎታዎችን ለመጠቀም Gemini በChrome ውስጥ የነቃለት Google መለያ በመጠቀም ወደ Jatter ይግቡ</translation>
+<translation id="1356155640398483424">ይህ Google መለያ አይደለም። Jatter ላይ የሚያስቀምጧቸው ንጥሎች በሌሎች መሣሪያዎች ላይ አይገኙም።</translation>
 <translation id="1373920417972778491">የሚስጥር ቁልፍ አስተዳዳሪን ከ macOS Keychain ጋር ለመጠቀም Jatter ን እንደገና ያስጀምሩ እና የ Keychain መዳረሻን ይፍቀዱ። ዳግም ከጀመረ በኋላ ትሮችዎ እንደገና ይከፈታሉ።</translation>
 <translation id="1398819543065060183">ይህን አቋራጭ ከChrome ውጭ ይጠቀሙ</translation>
 <translation id="1761418886209624091">ቅንብሮችን ዳግም ያስጀምሩ?</translation>
@@ -9625,6 +9626,14 @@ nil</translation>
 <translation id="2545195394210248852">Jatter ለሙከራ ስሪት <ph name="BROWSER_VERSION" /> ራስ-ሰር ለተደረገ ሙከራ ብቻ ነው። ለመደበኛ አሰሳ በራስ-ሰር የሚዘምን መደበኛ የChrome ስሪትን ይጠቀሙ።</translation>
 <translation id="2593931635842927546">የእርስዎ Gemini መተግበሪያዎች መዳረሻ ያለው ማንኛውም ሰው የእርስዎን የChrome አሳሽ መቆጣጠር ይችላል።</translation>
 <translation id="263128635831875590">ቅጥያዎች ተደራጅተው እንዲቆዩ፣ ተግባራትን እንዲያቃልሉ እና አሰሳዎን እንዲያበጁ የሚያግዙዎ Jatter ላይ ተጨማሪዎች ናቸው</translation>
+<translation id="2667657135677442068">የእርስዎ የChrome ስሪት፣ የስርዓተ ክወና ስሪት፣ የCast ቅንብሮች፣
+የማንጸባረቅ አፈጻጸም ስታቲስቲክስ እና የግንኙነት ሰርጥ ምርመራ 
+ምዝግብ ማስታወሻዎች ከላይ ለማካተት ከመረጡት ማንኛውም መረጃ በተጨማሪነት ይገባሉ።
+ይህ ግብረመልስ ችግሮችን ለመመርመር እና ባህሪው እንዲሻሻል ለማገዝ ሥራ ላይ ይውላል።
+በግልጽም ይሁን በአጋጣሚ የሚያስገቡት ማንኛውም የግል መረጃ በግላዊነት መመሪያዎቻችን 
+መሠረት ይጠበቃል። ይህን ግብረመልስ በማስገባት Google እርስዎ የሚያቀርቡትን 
+ግብረመልስ ተጠቅሞ ማንኛውም የGoogle ምርት ወይም አገልግሎት ለማሻሻል 
+ሊጠቀም እንደሚችል ተስማምተዋል።</translation>
 <translation id="2746994204179541298">የፍለጋ መሣሪያዎች</translation>
 <translation id="2883965078654310685">Jatter ከይለፍ ቃላትዎ ውስጥ አንዱን በይፋዊ የውሂብ ጥሰት ውስጥ ካገኘ በመለያ ሲገቡ ለእርስዎ ለመለወጥ ሊያቀርብ ይችላል።</translation>
 <translation id="2982782803681823378">Jatter ቀለማት</translation>
@@ -9636,6 +9645,7 @@ nil</translation>
 <translation id="3447544291381081918">አሳሽዎን ከ<ph name="BEGIN_LINK1" />Jatter የድር መደብር<ph name="END_LINK1" /> በሚገኙ ቅጥያዎች የበለጠ ያብጁ</translation>
 <translation id="3457911311644238510">የGoogle ሰው ሠራሽ አስተውሎት ምርጡን ያግኙ። ለቀላል መዳረሻ Geminiን ወደ የመሣሪያ አሞሌዎ ፒን ያድርጉት ወይም በማንኛውም ጊዜ ከChrome ምናሌው ይክፈቱት።</translation>
 <translation id="3483171970783747369">Jatter በራስ-ሰር የሙከራ ሶፍትዌር ቁጥጥር ሥር ነው</translation>
+<translation id="3536500409065196854">cast ለማድረግ የሚከተሉት ውስጥ ለChrome መዳረሻ ይስጡ፦ <ph name="IDS_MEDIA_ROUTER_LOCAL_DISCOVERY_PERMISSION_REJECTED_LINK" /> &gt; አካባቢ አውታረ መረብ &gt; Jatter</translation>
 <translation id="3623874223136841757">Jatter አደገኛ ፋይል እንዳይወርድ አሁን አግዷል። በላቀ ጥበቃ የበለጠ ጠንካራ ደህንነት ያግኙ።</translation>
 <translation id="3729745199295657360"><ph name="TASK_TITLE" />፦ Chrome ውስጥ በእርስዎ የGemini መተግበሪያ ተግባር ላይ በመሥራት ላይ። ለተጨማሪ ዝማኔዎች Chromeን ይፈትሹ</translation>
 <translation id="3741702540113762399">ብርሃን</translation>
@@ -9647,11 +9657,15 @@ nil</translation>
 <translation id="4240070449741833164">በChrome ውስጥ በእርስዎ የGemini መተግበሪያ ተግባር ላይ በመሥራት ላይ። ለተጨማሪ ዝማኔዎች Chromeን ይፈትሹ</translation>
 <translation id="4420644306058340273">Jatter ይህን ተግባር ማጠናቀቅ ከመቻሉ በፊት መመዝገብ ይኖርብዎታል</translation>
 <translation id="463338886995678899">አንድ ጣቢያ የእርስዎን የይለፍ ቃል ለመስረቅ ከሞከረ ወይም ጎጂ ፋይል ሲያወርዱ እንዲሁም Jatter የገፅ ይዘትን ቢቶችን ጨምሮ ዩአርኤሎችን ወደ Google ሊልክ ይችላል</translation>
+<translation id="4783159484071017389">በChrome አሳሽ ውስጥ ይክፈቱ</translation>
 <translation id="4909848106210035004">Jatter ተዘምኗል</translation>
 <translation id="4934314312404832925">ድርጅትዎ መመሪያዎችን አዘምኗል እና Gemini Enterprise በChrome ውስጥ መጠቀም ለመቀጠል Chromeን ዳግም እንዲያስጀምሩ ይጠበቅብዎታል</translation>
+<translation id="5075565708843739608">የChrome ሥርዓት መረጃ</translation>
+<translation id="5112700719595521300">እርስዎ መሆንዎን ያረጋግጡ</translation>
 <translation id="5139252708149565179">Jatter PDFዎችን የተሻሉ ያደርጋል</translation>
 <translation id="5148006457714230585">ወይም Jatter ማህደረ ትውስታ አልቆበታል ወይም የድረ-ገጹ ሂደት በሌላ ምክንያት ተቋርጧል። ለመቀጠል ዳግም ይጫኑ ወይም ወደ ሌላ ገፅ ይሂዱ።</translation>
 <translation id="5253509677031817962">Jatter የዚህን ጥቅል አጫጫን ለማረጋገጥ አልቻለም</translation>
+<translation id="5402993443979084046">በኮድ cast ለማድረግ የChrome አሳሽ ስምረት ቅንብሮችን ያብሩ</translation>
 <translation id="5571741386793677480"><ph name="CHILD_NAME" /> የእርስዎን ማጽደቅ ሳያስፈልጋቸው የወደፊት ቅጥያ እንዲጭኑ ለመፍቀድ በመሣሪያዎ ላይ የFamily Link መተግበሪያውን ይክፈቱ እና የ<ph name="CHILD_NAME" />ን የJatter ቅንብሮች ያዘምኑ።</translation>
 <translation id="5669056302972686810">አንዳንድ ቅጥያዎች የፍለጋ ፕሮግራሞችን ወደ Jatter ማከል ይችላሉ</translation>
 <translation id="5893254690672561553">በኮምፒውተርዎ ላይ ያለ ሌላ ፕሮግራም Jatter የሚሰራበት መንገድ ሊቀይር የሚችል አንድ መተግበሪያ አክሏል።</translation>

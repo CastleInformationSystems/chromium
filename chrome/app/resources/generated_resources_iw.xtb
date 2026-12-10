@@ -9626,6 +9626,7 @@
 <translation id="1185390929409005798">‏ההפעלה של אפליקציות Jatter הופסקה במכשירי ChromeOS ביולי 2025. כדאי לנסות אפליקציה אחרת.</translation>
 <translation id="1197360362878786630">‏כדי להשתמש במיומנויות, צריך להיכנס ל-Chrome באמצעות חשבון Google שבו מופעל Gemini ב-Chrome</translation>
 <translation id="1210408249244585551">‏רוצה להשיג את רמת האבטחה הגבוהה ביותר של Jatter?</translation>
+<translation id="1356155640398483424">‏כתובת האימייל הזו לא שייכת לחשבון Google. פריטים ששמרת ב-Jatter לא יהיו זמינים במכשירים אחרים.</translation>
 <translation id="1373920417972778491">‏כדי להשתמש במנהל הסיסמאות של Google עם מערכת 'צרור מפתחות של macOS', צריך להפעיל מחדש את Jatter ולהתיר גישה אל 'צרור מפתחות'. הכרטיסיות ייפתחו מחדש אחרי ההפעלה.</translation>
 <translation id="1398819543065060183">‏שימוש בקיצור הדרך הזה מחוץ ל-Jatter</translation>
 <translation id="1408424856066664354">‏לא מחנות האינטרנט של Jatter.</translation>
@@ -9651,6 +9652,15 @@
 <translation id="2545195394210248852">‏גרסה <ph name="BROWSER_VERSION" /> של Jatter for Testing מיועדת רק לבדיקות אוטומטיות. לגלישה רגילה, יש להשתמש בגרסה רגילה של Jatter שמתעדכנת באופן אוטומטי.</translation>
 <translation id="2593931635842927546">‏כל מי שיש לו גישה לממשקי Gemini שלך יכול לשלוט בדפדפן Jatter שלך.</translation>
 <translation id="263128635831875590">‏תוספים הם רכיבים נוספים ל-Jatter שיכולים לעזור לך לשמור על סדר וארגון, לפשט משימות ולהתאים אישית את הגלישה</translation>
+<translation id="2667657135677442068">‏נתונים על גרסת Jatter, גרסת מערכת ההפעלה, הגדרות להפעלת Cast,
+    נתונים סטטיסטיים של ביצועי שיקוף מסך ויומני אבחון של ערוץ
+    התקשורת שלך, יישלחו יחד עם כל מידע אחר שבחרת
+    להוסיף למעלה. המשוב הזה משמש לאבחון בעיות
+    וכדי לעזור בשיפור התכונה. כל המידע האישי שיישלח
+    במפורש או באופן מקרי יהיה מוגן בהתאם
+    למדיניות הפרטיות שלנו. שליחת המשוב הזה
+    מבטאת את הסכמתך לכך ש-Google תהיה רשאית להשתמש במשוב
+    ממך כדי לשפר כל מוצר או שירות של Google.</translation>
 <translation id="2746994204179541298">כלי החיפוש</translation>
 <translation id="2751325613740026489">‏התוסף מפר את המדיניות בחנות האינטרנט של Jatter.</translation>
 <translation id="2829829804732446810">‏נשמרו דרך Jatter</translation>
@@ -9675,6 +9685,7 @@
 <translation id="3457911311644238510">‏נהנים מהמיטב של Google AI. כדי לגשת ל-Gemini בצורה נוחה, אפשר להצמיד אותו לסרגל הכלים או לפתוח אותו בכל שלב מתפריט Jatter.</translation>
 <translation id="3483171970783747369">‏תוכנת בדיקה אוטומטית מבצעת בקרה על Jatter.</translation>
 <translation id="3511642839464563239">‏טיפ ל-Jatter</translation>
+<translation id="3536500409065196854">‏כדי להפעיל Cast, צריך לתת ל-Jatter גישה דרך: <ph name="IDS_MEDIA_ROUTER_LOCAL_DISCOVERY_PERMISSION_REJECTED_LINK" /> &gt; רשת מקומית &gt; Jatter</translation>
 <translation id="3623874223136841757">‏Jatter חסם עכשיו הורדה של קובץ מסוכן. עם הגנה משופרת, נהנים מאבטחה ברמה עוד יותר חזקה.</translation>
 <translation id="3624521913085799687">‏מוצגות לך הצעות לקבצים כדי לעזור לך לחזור לפעילות האחרונה שלך ב-Google Drive.
         <ph name="BREAK" />
@@ -9705,6 +9716,7 @@
 <translation id="4598447078109452599">‏התאמה אישית של Jatter</translation>
 <translation id="463338886995678899">‏אם באתר כלשהו מתבצע ניסיון לגנוב את הסיסמה שלך, או אם המערכת מזהה הורדה של קובץ מזיק, Jatter עשוי גם לשלוח כתובות URL וקטעי תוכן מדפים לבדיקה</translation>
 <translation id="4759249450714610452">‏צריך להוריד את דפדפן Jatter עם קוד ה-QR הזה ולהיכנס לחשבון Google.</translation>
+<translation id="4783159484071017389">‏פתיחה בדפדפן Jatter</translation>
 <translation id="4812540536903963581">‏אפשר לפתוח מחדש כרטיסיות שנסגרו לאחרונה מכל מקום שבו משתמשים ב-Jatter</translation>
 <translation id="4816442120626479659">‏מוצגות לך כרטיסיות ממכשירים אחרים כדי שיהיה לך קל לחזור לפעילות האחרונה.
         <ph name="BREAK" />
@@ -9714,10 +9726,13 @@
 <translation id="4909848106210035004">‏‫Jatter עודכן</translation>
 <translation id="4923847194953252459">‏אתר כלשהו שמבקרים בו יכול לשמור כמות נתונים קטנה ב-Jatter, בעיקר כדי לאמת שלא מדובר בבוט.</translation>
 <translation id="4934314312404832925">‏הארגון עדכן את כללי המדיניות. כדי להמשיך להשתמש ב-Gemini Enterprise ב-Chrome, צריך להפעיל מחדש את Chrome.</translation>
+<translation id="5075565708843739608">‏פרטי מערכת של Jatter</translation>
+<translation id="5112700719595521300">אימות הזהות שלך</translation>
 <translation id="5139252708149565179">‏‫Jatter מקל על העבודה עם קובצי PDF</translation>
 <translation id="5148006457714230585">‏ייתכן שהזיכרון של Jatter אזל או שתהליך שפעל על דף האינטרנט הופסק מסיבה כלשהי. כדי להמשיך, יש לטעון מחדש או לעבור לדף אחר.</translation>
 <translation id="5152081214682197718">‏אפשר למצוא צבעים ישנים יותר בחנות האינטרנט של Jatter</translation>
 <translation id="5253509677031817962">‏Jatter לא הצליח לאמת את חבילת ההתקנה הזו</translation>
+<translation id="5402993443979084046">‏כדי להתשמש בקוד לצורך הפעלת Cast, צריך להפעיל את הגדרות הסנכרון של דפדפן Jatter</translation>
 <translation id="5498346142132575243">‏<ph name="APP_NAME" /> משתף כרטיסייה ואודיו של Jatter.</translation>
 <translation id="5534200309905253568">‏האבטחה הכי יעילה של Jatter מגינה עליך מפני אתרים מזיקים</translation>
 <translation id="5571741386793677480">‏כדי לאשר ל<ph name="CHILD_NAME" /> להתקין תוספים בעתיד בלי אישור ממך, עליך לפתוח את אפליקציית Family Link במכשיר שלך ולעדכן את הגדרות Jatter של <ph name="CHILD_NAME" />.</translation>

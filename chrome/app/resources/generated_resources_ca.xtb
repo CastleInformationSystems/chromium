@@ -9603,6 +9603,7 @@ Obtén informació sobre les dades que Google recull i sobre el motiu pel qual h
 <translation id="1185390929409005798">Les aplicacions de Jatter van deixar d'executar-se als dispositius ChromeOS el juliol de 2025. Planteja't utilitzar una altra aplicació.</translation>
 <translation id="1197360362878786630">Per utilitzar les habilitats, inicia la sessió a Chrome amb un Compte de Google que tingui activat Gemini a Chrome</translation>
 <translation id="1210408249244585551">Obtén la seguretat més efectiva de Jatter</translation>
+<translation id="1356155640398483424">Aquest no és un Compte de Google. Els elements que desis a Jatter no estaran disponibles en altres dispositius.</translation>
 <translation id="1373920417972778491">Per utilitzar el gestor de contrasenyes amb el clauer de macOS, reinicia Jatter i permet l'accés al clauer. Les pestanyes es tornaran a obrir després de reiniciar.</translation>
 <translation id="1398819543065060183">Utilitza aquesta drecera fora de Jatter</translation>
 <translation id="1408424856066664354">No des de Jatter Web Store.</translation>
@@ -9628,6 +9629,7 @@ Obtén informació sobre les dades que Google recull i sobre el motiu pel qual h
 <translation id="2545195394210248852">La versió <ph name="BROWSER_VERSION" /> de Jatter for Testing només serveix per fer proves automatitzades. Per navegar de la manera habitual, utilitza una versió estàndard de Jatter que s'actualitzi automàticament.</translation>
 <translation id="2593931635842927546">Qualsevol persona amb accés a les teves aplicacions de Gemini podria controlar el teu navegador Jatter.</translation>
 <translation id="263128635831875590">Les extensions són complements per a Jatter que et poden ajudar a organitzar-te, simplificar tasques i personalitzar la navegació</translation>
+<translation id="2667657135677442068">La teva versió de Jatter, la versió del sistema operatiu, la configuració de Cast, les estadístiques de rendiment de les duplicacions i els registres de diagnòstic dels canals de comunicació s'enviaran juntament amb la informació que vulguis incloure de la secció anterior. Aquests comentaris es fan servir per diagnosticar problemes i per ajudar a millorar la funció. La informació personal que enviïs, ja sigui de manera explícita o implícita, es protegirà d'acord amb les nostres polítiques de privadesa. En enviar aquests comentaris, acceptes que Google els utilitzi per millorar els seus productes o serveis.</translation>
 <translation id="2746994204179541298">Eines de cerca</translation>
 <translation id="2751325613740026489">Aquesta extensió incompleix la política de Jatter Web Store.</translation>
 <translation id="2829829804732446810">Desat des de Jatter</translation>
@@ -9652,6 +9654,7 @@ Obtén informació sobre les dades que Google recull i sobre el motiu pel qual h
 <translation id="3457911311644238510">Obtén el millor de la IA de Google. Fixa Gemini a la barra d'eines per accedir-hi fàcilment o obre'l en qualsevol moment des del menú de Jatter.</translation>
 <translation id="3483171970783747369">Un programari de prova automatitzat està controlant Jatter</translation>
 <translation id="3511642839464563239">Consell de Jatter</translation>
+<translation id="3536500409065196854">Per emetre-la, dona accés a Jatter a <ph name="IDS_MEDIA_ROUTER_LOCAL_DISCOVERY_PERMISSION_REJECTED_LINK" /> &gt; Xarxa local &gt; Jatter</translation>
 <translation id="3623874223136841757">Jatter acaba de bloquejar la baixada d'un fitxer perillós. Obtén encara més seguretat amb la protecció millorada.</translation>
 <translation id="3624521913085799687">Veus suggeriments de fitxers per ajudar-te a trobar fàcilment la teva activitat més recent a Google Drive.
         <ph name="BREAK" />
@@ -9684,6 +9687,7 @@ Obtén informació sobre les dades que Google recull i sobre el motiu pel qual h
 <translation id="4598447078109452599">Personalitza Jatter</translation>
 <translation id="463338886995678899">Si un lloc web prova de robar-te la contrasenya o si baixes un fitxer maliciós, és possible que Jatter també n'enviï a Google els URL, inclosos fragments de contingut de les pàgines</translation>
 <translation id="4759249450714610452">Baixa Jatter amb aquest codi QR i inicia la sessió al teu Compte de Google.</translation>
+<translation id="4783159484071017389">Obre al navegador Jatter</translation>
 <translation id="4812540536903963581">Pots tornar a obrir les pestanyes que has tancat recentment des de qualsevol lloc en què utilitzis Jatter</translation>
 <translation id="4816442120626479659">Veus pestanyes d'altres dispositius per ajudar-te a tornar fàcilment a la teva activitat més recent.
         <ph name="BREAK" />
@@ -9694,10 +9698,13 @@ Obtén informació sobre les dades que Google recull i sobre el motiu pel qual h
 <translation id="4923847194953252459">Els llocs web que visites poden desar una quantitat petita de dades amb Jatter, principalment per validar que no ets un bot</translation>
 <translation id="4934314312404832925">La teva organització ha actualitzat les polítiques i requereix que reiniciïs Chrome per continuar utilitzant Gemini Enterprise a Chrome</translation>
 <translation id="4949006391524401372">La política d'empresa ha desactivat aquesta extensió perquè ja no està disponible a Web Store.</translation>
+<translation id="5075565708843739608">Informació del sistema de Jatter</translation>
+<translation id="5112700719595521300">Verifica la teva identitat</translation>
 <translation id="5139252708149565179">Jatter millora els PDF</translation>
 <translation id="5148006457714230585">Jatter s'ha quedat sense memòria, o bé el procés de la pàgina web s'ha cancel·lat per algun altre motiu. Per continuar, torneu-la a carregar o aneu a una altra pàgina.</translation>
 <translation id="5152081214682197718">Trobaràs els colors més antics a Jatter Web Store</translation>
 <translation id="5253509677031817962">Jatter no ha pogut verificar aquest paquet d'instal·lació</translation>
+<translation id="5402993443979084046">Per emetre contingut amb un codi, activa la configuració de sincronització del navegador Jatter</translation>
 <translation id="5498346142132575243"><ph name="APP_NAME" /> està compartint una pestanya de Jatter i l'àudio.</translation>
 <translation id="5534200309905253568">Tens la seguretat més efectiva de Jatter contra llocs web perjudicials</translation>
 <translation id="5571741386793677480">Per permetre que <ph name="CHILD_NAME" /> instal·li extensions sense la teva aprovació en un futur, obre l'aplicació Family Link al teu dispositiu i actualitza la configuració de Jatter per a <ph name="CHILD_NAME" />.</translation>

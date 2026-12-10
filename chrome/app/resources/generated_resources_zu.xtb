@@ -9616,6 +9616,7 @@ Lokhu kungabandakanya ulwazi mayelana nesofthiwe efakiwe, amafayela, ibhrawuza y
 <translation id="1135514386633190357">Yenza ngokwezifiso i-Jatter ukuze unikeze ibhrawuza sakho ukubukeka okusha</translation>
 <translation id="1197360362878786630">Ukuze usebenzise Amakhono, ngena ngemvume kuChrome ngeGoogle account eneGemini kuChrome evuliwe</translation>
 <translation id="1210408249244585551">Thola isivikelo esinamandla kakhulu se-Jatter</translation>
+<translation id="1356155640398483424">Lena akuyona iGoogle Account. Izinto ozilondoloza kuChrome ngeke zitholakale kwamanye amadivayisi.</translation>
 <translation id="1373920417972778491">Ukuze usebenzise i-Password Manager yakho nge-macOS Keychain, qalisa kabusha i-Chrome futhi uvumele ukufinyelela kwe-Keychain. Amathebhu akho azovuleka kabusha ngemva qalisa kabusha.</translation>
 <translation id="1398819543065060183">Sebenzisa lesi sinqamuleli ngaphandle kweChrome</translation>
 <translation id="1408424856066664354">Akuveli kusuka kusitolo sewebhu se-Jatter</translation>
@@ -9640,6 +9641,15 @@ Lokhu kungabandakanya ulwazi mayelana nesofthiwe efakiwe, amafayela, ibhrawuza y
 <translation id="2485776874686424322">Ukuvikeleka okuqine kakhulu kwe-Jatter kwenza okwengeziwe ukukuvikela kumawebhusayithi ayingozi, ukudawuniloda, nezandiso</translation>
 <translation id="2545195394210248852">I-Jatter Yokuhlola v<ph name="BROWSER_VERSION" /> eyokuhlola okuzenzakalelayo kuphela. Ngokubhrawuza okuvamile, sebenzisa uhlobo oluvamile lwe-Jatter ebuyekeza ngokuzenzakalelayo.</translation>
 <translation id="2593931635842927546">Noma ubani ofinyelela kuma-app akho eGemini angalawula ibhrawuza yakho yeChrome.</translation>
+<translation id="2667657135677442068">Uhlobo lwe-Jatter yakho, uhlobo lwesistimu yokusebenza, amasethingi Wokusakaza,
+    izibalo zokusebenza kokufanisela, namalogu weshaneli yokuxhumana
+    kuzothunyelwa ngaphezu kwanoma yiluphi ulwazi okhetha
+    ukulihlanganisa ngenhla. Le mpendulo isetshenziselwa ukuxazulula izinkinga kanye
+    nokusiza ukuthuthukisa isakhi. Noma yiluphi ulwazi lomuntu olithumelayo,
+    kungaba ngokubekela obala noma ngokuyiphutha, luzovikelwa
+    ngokuvumelana nezinqubomgomo zethu zobumfihlo. Ngokuthumela le mpendulo,
+   uvumela ukuthi i-Google isebenzise impendulo oyihlinzekayo ukuthuthukisa
+    noma yimuphi umkhiqizo noma isevisi ye-Google.</translation>
 <translation id="2746994204179541298">Amathuluzi okusesha</translation>
 <translation id="2751325613740026489">Lesi sandiso siphula inqubomgomo yesitolo sewebhu se-Jatter.</translation>
 <translation id="2883965078654310685">Uma iJatter ithola enye yamaphasiwedi akho ekuphulweni kwedatha yomphakathi, Umphathi Wephasiwedi YeGoogle angakushintshela yona uma ungene ngemvume.</translation>
@@ -9656,6 +9666,7 @@ Lokhu kungabandakanya ulwazi mayelana nesofthiwe efakiwe, amafayela, ibhrawuza y
 <translation id="3447544291381081918">Enza ngendlela oyifisayo ibhrawuza yakho nakakhulu ngezandiso ezivela <ph name="BEGIN_LINK1" />ku-Jatter Web Store<ph name="END_LINK1" /></translation>
 <translation id="3457911311644238510">Thola okuhamba phambili kweGoogle AI. Phina iGemini kubha yakho yamathuluzi ukuze ufinyelele kalula, noma uyivule noma nini kumenyu yeChrome.</translation>
 <translation id="3511642839464563239">Ithiphu le-Jatter</translation>
+<translation id="3536500409065196854">Ukuze usakaze, nikeza iChrome ukufinyelela kokuthi: <ph name="IDS_MEDIA_ROUTER_LOCAL_DISCOVERY_PERMISSION_REJECTED_LINK" /> &gt; Inethiwekhi Yasendaweni &gt; IChrome</translation>
 <translation id="3623874223136841757">I-Jatter isanda kuvimbela ifayela eliyingozi ukuthi lingadawunilodwa. Thola ukuvikeleka okuqine nakakhulu ngokuvikela okuthuthukisiwe.</translation>
 <translation id="3624521913085799687">Ubona amafayela aphakanyisiwe ukuze akusize ubuyele kalula kumsebenzi wakho wakamuva kakhulu ku-Google Drive.
         <ph name="BREAK" />
@@ -9681,6 +9692,7 @@ Lokhu kungabandakanya ulwazi mayelana nesofthiwe efakiwe, amafayela, ibhrawuza y
 <translation id="4598447078109452599">Yenza i-Jatter ngokwezifiso</translation>
 <translation id="463338886995678899">Uma isayithi izama ukweba iphasiwedi yakho, noma uma udawuniloda ifayela eliyingozi, i-Jatter ingase ithumele ama-URL, kuhlanganise nokuthile okuqukethwe kulelo khasi, ku-Google</translation>
 <translation id="4759249450714610452">Dawuniloda i-Jatter ngale khodi ye-QR, bese ungena ngemvume ku-Google Account yakho.</translation>
+<translation id="4783159484071017389">Yivule kusiphequluli se-hrome</translation>
 <translation id="4816442120626479659">Ubona amathebhu asuka kwamanye amadivayisi angakusiza ukuthi ubuyele kalula kumsebenzi wakho wakamuva.
         <ph name="BREAK" />
         <ph name="BREAK" />
@@ -9688,9 +9700,12 @@ Lokhu kungabandakanya ulwazi mayelana nesofthiwe efakiwe, amafayela, ibhrawuza y
 <translation id="4823922329987868285">Landa amafayela e-PDF esikhundleni sokuwavula ngokuzenzakalela ku-Jatter</translation>
 <translation id="4923847194953252459">Isayithi olivakashelayo lingalondoloza inani elincane lolwazi nge-Jatter, ikakhulukazi ukuze kuqinisekiswe ukuthi awuyona i-bot</translation>
 <translation id="4934314312404832925">Inhlangano yakho ibuyekeze izinqubomgomo futhi idinga ukuthi uqalise kabusha iChrome ukuze uqhubeke usebenzisa iGemini Enterprise kuChrome</translation>
+<translation id="5075565708843739608">Ulwazi Lwesistimu ye-Jatter</translation>
+<translation id="5112700719595521300">Qinisekisa ukuthi nguwe</translation>
 <translation id="5148006457714230585">Kungenzeka i-Jatter iphelelwe yimemori noma inqubo yekhasi lewebhu iye yanqanyulwa ngenxa yesinye isizathu esithile. Ukuze uqhubeke, phinda ulayishe noma hamba kwelinye ikhasi.</translation>
 <translation id="5152081214682197718">Ungathola imibala emidala Esitolo Sewebhu Se-Jatter</translation>
 <translation id="5253509677031817962">I-Jatter yehlulekile ukuqinisekisa le nqwaba yokufaka</translation>
+<translation id="5402993443979084046">Ukuze usakaze ngekhodi, vula amasethingi okuvumelanisa ibhrawuza ye-Jatter</translation>
 <translation id="5498346142132575243"><ph name="APP_NAME" /> yabelana ngethebhu ye-Jatter nomsindo.</translation>
 <translation id="5534200309905253568">Unokuvikeleka okuqine kakhulu kwe-Jatter kumawebhusayithi ayingozi</translation>
 <translation id="5571741386793677480">Ukuvumela ukuthi u-<ph name="CHILD_NAME" /> ukuze ufake izandiso zesikhathi esizayo ngaphandle kwemvume yakho, vula i-app ye-Family Link kudivayisi yakho futhi ubuyekeze amasethingi ka<ph name="CHILD_NAME" /> we-Jatter.</translation>

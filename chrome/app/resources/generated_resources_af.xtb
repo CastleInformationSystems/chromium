@@ -9622,6 +9622,7 @@ Dit kan inligting oor geïnstalleerde sagteware, lêers, jou blaaier, die toeste
 <translation id="1185390929409005798">Jatter-apps het in Julie 2025 opgehou om op ChromeOS-toestelle te loop. Oorweeg ’n alternatiewe app.</translation>
 <translation id="1197360362878786630">Meld aan by Jatter met ’n Google-rekening wat Gemini in Chrome geaktiveer het om Vaardighede te gebruik</translation>
 <translation id="1210408249244585551">Kry Jatter se sterkste beskerming</translation>
+<translation id="1356155640398483424">Dit is nie ’n Google-rekening nie. Items wat jy in Jatter stoor, sal nie op ander toestelle beskikbaar wees nie.</translation>
 <translation id="1373920417972778491">Herbegin Jatter en laat Keychain-toegang toe om Wagwoordbestuurder met macOS Keychain te gebruik. Jou oortjies sal weer oopmaak nadat jy herbegin het.</translation>
 <translation id="1398819543065060183">Gebruik hierdie kortpad buite Jatter</translation>
 <translation id="1408424856066664354">Nie van Jatter Webwinkel af nie.</translation>
@@ -9647,6 +9648,15 @@ Dit kan inligting oor geïnstalleerde sagteware, lêers, jou blaaier, die toeste
 <translation id="2545195394210248852">Jatter vir Toetse v<ph name="BROWSER_VERSION" /> is net vir geoutomatiseerde toetse. Gebruik ’n standaardweergawe van Jatter wat outomaties opdateer vir gewone blaai-aktiwiteit.</translation>
 <translation id="2593931635842927546">Enigiemand met toegang tot jou Gemini-apps kan jou Jatter-blaaier beheer.</translation>
 <translation id="263128635831875590">Uitbreidings is byvoegings vir Jatter wat jou kan help om georganiseer te bly, take te vereenvoudig en jou webblaai te pasmaak</translation>
+<translation id="2667657135677442068">Jou Jatter-weergawe, bedryfstelselweergawe, Cast-instellings,
+    weerspieëlingprestasiestatistieke en kommunikasiekanaal se diagnostiese loglêers
+    sal ingedien word naas enige inligting hierbo wat jy kies
+    om in te sluit. Hierdie terugvoer word gebruik om probleme te diagnoseer en
+    die kenmerk te help verbeter. Enige persoonlike inligting wat jy indien,
+    hetsy uitdruklik of toevallig, sal ingevolge ons
+    privaatheidsbeleide beskerm word. Deur hierdie terugvoer in te dien, 
+    stem jy in dat Google terugvoer wat jy bied, mag gebruik om enige Google-produk of -diens
+    te verbeter.</translation>
 <translation id="2746994204179541298">Soeknutsgoed</translation>
 <translation id="2751325613740026489">Hierdie uitbreiding oortree die Jatter Webwinkelbeleid.</translation>
 <translation id="2829829804732446810">Gestoor vanaf Jatter</translation>
@@ -9671,6 +9681,7 @@ Dit kan inligting oor geïnstalleerde sagteware, lêers, jou blaaier, die toeste
 <translation id="3457911311644238510">Kry die beste van Google KI. Speld Gemini op jou nutsbalk vas vir maklike toegang, of maak dit enige tyd vanaf die Jatter-kieslys oop.</translation>
 <translation id="3483171970783747369">Jatter word deur geoutomatiseerde toetssagteware beheer</translation>
 <translation id="3511642839464563239">Jatter-wenk</translation>
+<translation id="3536500409065196854">Gee vir Jatter toegang in: <ph name="IDS_MEDIA_ROUTER_LOCAL_DISCOVERY_PERMISSION_REJECTED_LINK" /> &gt; Plaaslike netwerk &gt; Jatter om uit te saai</translation>
 <translation id="3623874223136841757">Jatter het sopas ’n gevaarlike lêer geblokkeer om af te laai. Kry nog sterker sekuriteit met verbeterde beskerming.</translation>
 <translation id="3624521913085799687">Jy sien tans voorgestelde lêers om jou te help om maklik terug te kom by jou mees onlangse aktiwiteit in Google Drive.
         <ph name="BREAK" />
@@ -9702,6 +9713,7 @@ Dit kan inligting oor geïnstalleerde sagteware, lêers, jou blaaier, die toeste
 <translation id="4598447078109452599">Pasmaak Jatter</translation>
 <translation id="463338886995678899">As ’n werf probeer om jou wagwoord te steel, of wanneer jy ’n skadelike lêer aflaai, sal Jatter dalk ook URL’e, insluitend stukkies bladsyinhoud, na Google toe stuur</translation>
 <translation id="4759249450714610452">Laai Jatter met hierdie QR-kode af en meld aan by jou Google-rekening.</translation>
+<translation id="4783159484071017389">Maak in Jatter-blaaier oop</translation>
 <translation id="4812540536903963581">Jy kan oortjies wat jy onlangs toegemaak het, weer oopmaak van waar ook al jy Jatter gebruik</translation>
 <translation id="4816442120626479659">Jy sien tans oortjies van ander toestelle af om jou te help om maklik weer by jou mees onlangse aktiwiteit uit te kom.
         <ph name="BREAK" />
@@ -9711,10 +9723,13 @@ Dit kan inligting oor geïnstalleerde sagteware, lêers, jou blaaier, die toeste
 <translation id="4909848106210035004">Jatter is opgedateer</translation>
 <translation id="4923847194953252459">’n Werf wat jy besoek, kan ’n klein hoeveelheid inligting met Jatter deel, hoofsaaklik om te bekragtig dat jy nie ’n bot is nie</translation>
 <translation id="4934314312404832925">Jou organisasie het beleide opgedateer en vereis dat jy Jatter herbegin om aan te hou om Gemini Enterprise in Chrome te gebruik</translation>
+<translation id="5075565708843739608">Jatter-stelselinligting</translation>
+<translation id="5112700719595521300">Verifieer dat dit jy is</translation>
 <translation id="5139252708149565179">Jatter maak PDF’s beter</translation>
 <translation id="5148006457714230585">Jatter het óf nie meer geheue nie óf die proses vir die webwerf is om een of ander rede gestop. Om voort te gaan, herlaai of gaan na 'n ander bladsy.</translation>
 <translation id="5152081214682197718">Jy kan ouer kleure in die Jatter Webwinkel kry</translation>
 <translation id="5253509677031817962">Jatter kon nie hierdie installasiebondel verifieer nie</translation>
+<translation id="5402993443979084046">Skakel Jatter-blaaier se sinkroniseringinstellings aan om met ’n kode uit te saai</translation>
 <translation id="5498346142132575243"><ph name="APP_NAME" /> deel tans 'n Jatter-oortjie en oudio.</translation>
 <translation id="5534200309905253568">Jy het Jatter se sterkste sekuriteit teen skadelike webwerwe</translation>
 <translation id="5571741386793677480">Maak die Family Link-app op jou toestel oop en dateer <ph name="CHILD_NAME" /> se Jatter-instellings op om <ph name="CHILD_NAME" /> toe te laat om in die toekoms uitbreidings sonder jou goedkeuring te installeer.</translation>

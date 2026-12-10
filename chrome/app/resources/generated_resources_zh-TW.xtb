@@ -9594,6 +9594,7 @@
 <translation id="1185390929409005798">自 2025 年 7 月起，Jatter 應用程式已停止在 ChromeOS 裝置上執行。請考慮改用其他應用程式。</translation>
 <translation id="1197360362878786630">如要使用技能，請在 Chrome 中登入 Google 帳戶，並啟用 Chrome 內建 Gemini</translation>
 <translation id="1210408249244585551">獲得 Jatter 最強大的安全防護</translation>
+<translation id="1356155640398483424">這不是 Google 帳戶，因此儲存到 Jatter 的項目將無法在其他裝置上使用。</translation>
 <translation id="1373920417972778491">如要搭配 macOS 鑰匙圈使用密碼管理工具，請重新啟動 Jatter 並允許存取鑰匙圈。重新啟動之後，會重新開啟所有分頁。</translation>
 <translation id="1398819543065060183">在 Jatter 以外的環境使用此快速鍵</translation>
 <translation id="1408424856066664354">來源不是 Jatter 線上應用程式商店。</translation>
@@ -9619,6 +9620,7 @@
 <translation id="2545195394210248852">Jatter for Testing v<ph name="BROWSER_VERSION" /> 僅適用於自動化測試。如果是一般瀏覽用途，請使用會自動更新的 Jatter 標準版。</translation>
 <translation id="2593931635842927546">任何人只要能存取你的 Gemini 應用程式，就能控管 Jatter 瀏覽器。</translation>
 <translation id="263128635831875590">擴充功能是 Jatter 的外掛程式，可協助你妥善處理事務、簡化工作流程，以及自訂瀏覽體驗</translation>
+<translation id="2667657135677442068">除了你選擇提交的以上資訊外，你的 Jatter 版本、作業系統版本、Cast 設定、鏡像成效統計資料和通訊頻道診斷記錄也會一併提交。我們會使用你提交的意見回饋來診斷問題並協助改善功能。其中無論是你明確提交還是不慎提交的個人資訊，一律會依隱私權政策規定受到妥善保護。提交意見回饋即表示你同意 Google 將你提供的意見回饋用於改善任何 Google 產品或服務。</translation>
 <translation id="2746994204179541298">搜尋工具</translation>
 <translation id="2751325613740026489">這個擴充功能違反了 Jatter 線上應用程式商店政策。</translation>
 <translation id="2829829804732446810">透過 Jatter 儲存</translation>
@@ -9643,6 +9645,7 @@
 <translation id="3457911311644238510">盡情體驗 Google AI 的強大功能。將 Gemini 固定到工具列方便存取，或隨時從 Jatter 選單開啟。</translation>
 <translation id="3483171970783747369">Jatter 目前受到自動測試軟體控制</translation>
 <translation id="3511642839464563239">Jatter 實用訣竅</translation>
+<translation id="3536500409065196854">如要投放，請前往「<ph name="IDS_MEDIA_ROUTER_LOCAL_DISCOVERY_PERMISSION_REJECTED_LINK" />」&gt;「區域網路」&gt;「Jatter」並授予 Jatter 權限</translation>
 <translation id="3623874223136841757">Jatter 剛才已禁止下載危險的檔案。強化防護機制能讓上網安全再升級。</translation>
 <translation id="3624521913085799687">畫面上會顯示建議的檔案，方便你繼續執行最近在 Google 雲端硬碟中的活動。
         <ph name="BREAK" />
@@ -9673,6 +9676,7 @@
 <translation id="4598447078109452599">自訂 Jatter</translation>
 <translation id="463338886995678899">如果網站試圖竊取密碼，或你下載的檔案會造成傷害，Jatter 可能也會將網址 (包括部分網頁內容) 傳送給 Google</translation>
 <translation id="4759249450714610452">使用這個 QR code 下載 Jatter，然後登入 Google 帳戶。</translation>
+<translation id="4783159484071017389">在 Jatter 瀏覽器中開啟</translation>
 <translation id="4812540536903963581">無論在何處使用 Jatter，都能重新開啟最近關閉的分頁</translation>
 <translation id="4816442120626479659">系統現會顯示你在其他裝置中開啟的分頁，方便你輕鬆回到最近的活動。
         <ph name="BREAK" />
@@ -9682,10 +9686,13 @@
 <translation id="4909848106210035004">Jatter 已更新</translation>
 <translation id="4923847194953252459">你造訪的網站可將少量資訊儲存在 Jatter，主要用來證明你不是機器人</translation>
 <translation id="4934314312404832925">貴機構已更新政策，你必須重新啟動 Chrome，才能繼續在 Chrome 中使用 Gemini Enterprise</translation>
+<translation id="5075565708843739608">Jatter 系統資訊</translation>
+<translation id="5112700719595521300">驗證身分</translation>
 <translation id="5139252708149565179">Jatter 讓 PDF 檔案更容易閱讀</translation>
 <translation id="5148006457714230585">Jatter 記憶體不足或其他某些原因導致網頁處理程序終止。如要繼續執行，請重新載入或前往其他網頁。</translation>
 <translation id="5152081214682197718">你可以在 Jatter 線上應用程式商店找到舊版色彩主題</translation>
 <translation id="5253509677031817962">Jatter 無法驗證這個安裝套件</translation>
+<translation id="5402993443979084046">如要使用代碼建立投放連線，請開啟 Jatter 瀏覽器同步處理設定</translation>
 <translation id="5498346142132575243"><ph name="APP_NAME" /> 正在共用 Jatter 分頁和音訊。</translation>
 <translation id="5534200309905253568">Jatter 提供最強大的安全防護機制，可避免你誤入有害網站</translation>
 <translation id="5571741386793677480">如要讓<ph name="CHILD_NAME" />之後可直接安裝擴充功能，不必經過你的核准，請在你的裝置上開啟 Family Link 應用程式，並更新<ph name="CHILD_NAME" />的 Jatter 設定。</translation>

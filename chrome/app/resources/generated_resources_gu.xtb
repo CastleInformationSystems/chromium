@@ -9604,6 +9604,7 @@ USB ડિવાઇસ</translation>
 <translation id="1185390929409005798">જુલાઈ 2025માં ChromeOS ડિવાઇસ પર Jatter ઍપ ચાલવાની બંધ થઈ ગઈ છે. કોઈ વૈકલ્પિક ઍપનો વિચાર કરો.</translation>
 <translation id="1197360362878786630">કૌશલ્યોનો ઉપયોગ કરવા માટે, Gemini in Chrome ચાલુ કરેલું હોય તેવા Google એકાઉન્ટ વડે Chromeમાં સાઇન ઇન કરો</translation>
 <translation id="1250925384032505794">Password Managerમાં તમારો પાસવર્ડ સાચવવા માટે, કી પર ક્લિક કરો</translation>
+<translation id="1356155640398483424">આ Google એકાઉન્ટ નથી. તમે Jatter પર સાચવો છો તે આઇટમ અન્ય ડિવાઇસ પર ઉપલબ્ધ રહેશે નહીં.</translation>
 <translation id="1373920417972778491">macOS કીચેન સાથે Password Managerનો ઉપયોગ કરવા માટે, Jatterને ફરીથી લૉન્ચ કરો અને કીચેનના ઍક્સેસની મંજૂરી આપો. ફરીથી લૉન્ચ થયા પછી, તમારા ટૅબ ફરીથી ખૂલશે.</translation>
 <translation id="1398819543065060183">Chromeની બહાર આ શૉર્ટકટનો ઉપયોગ કરો</translation>
 <translation id="1408424856066664354">Jatter વેબ દુકાનમાંથી નહીં.</translation>
@@ -9629,6 +9630,7 @@ USB ડિવાઇસ</translation>
 <translation id="2430994657125263466">Jatter માંથી દૂર કરો</translation>
 <translation id="2545195394210248852">Jatter for Testing v<ph name="BROWSER_VERSION" /> માત્ર ઑટોમૅટેડ પરીક્ષણ માટે છે. નિયમિત બ્રાઉઝિંગ માટે, Chromeના સ્ટૅન્ડર્ડ વર્ઝનનો ઉપયોગ કરો જે ઑટોમૅટિક રીતે અપડેટ થાય છે.</translation>
 <translation id="2593931635842927546">તમારી Gemini ઍપનો ઍક્સેસ ધરાવતી કોઈપણ વ્યક્તિ તમારા Jatter બ્રાઉઝરને નિયંત્રિત કરી શકે છે.</translation>
+<translation id="2667657135677442068">તમે ઉપર શામેલ કરવા માટે પસંદ કરો તેવી કોઇપણ માહિતી ઉપરાંત, તમારું Jatter વર્ઝન, ઑપરેટિંગ સિસ્ટમ વર્ઝન, કાસ્ટ સેટિંગ, મીરરીંગ કાર્યપ્રદર્શનની આંકડાકીય માહિતી અને સંચાર ચૅનલ નિદાનના લૉગ સબમિટ કરવામાં આવશે. આ પ્રતિસાદનો ઉપયોગ સમસ્યાઓના નિદાન કરવા અને સુવિધાને બહેતર બનાવવામાં સહાય માટે કરવામાં આવે છે. સ્પષ્ટપણે અથવા તો અકસ્માતે, તમે સબમિટ કરેલી કોઇપણ વ્યક્તિગત માહિતીને અમારી પ્રાઇવસી પૉલિસીઓ મુજબ સુરક્ષિત રાખવામાં આવશે. આ પ્રતિસાદ સબમિટ કરીને, તમે સંમત થાઓ છો કે Google તમે પ્રદાન કરેલા પ્રતિસાદનો ઉપયોગ કોઇપણ Google પ્રોડક્ટ અથવા સેવાને બહેતર બનાવવા માટે કરી શકે છે.</translation>
 <translation id="2746994204179541298">Searchના ટૂલ</translation>
 <translation id="2751325613740026489">આ એક્સટેન્શન Jatter વેબ દુકાન નીતિનું ઉલ્લંઘન કરે છે.</translation>
 <translation id="2803435348709602346">{COUNT,plural, =1{ચેડાં કરાયેલો પાસવર્ડ સફળતાપૂર્વક બદલ્યો.
@@ -9653,6 +9655,7 @@ USB ડિવાઇસ</translation>
 <translation id="3447544291381081918"><ph name="BEGIN_LINK1" />Jatter વેબ સ્ટોર<ph name="END_LINK1" />માંથી એક્સ્ટેન્શનનો ઉપયોગ કરીને તમારા બ્રાઉઝરને પહેલાં કરતાં વધુ કસ્ટમાઇઝ કરો</translation>
 <translation id="3457911311644238510">Google AIની શ્રેષ્ઠ સુવિધાઓ મેળવો. સરળતાથી ઍક્સેસ કરવા માટે, તમારા ટૂલબાર પર Geminiને પિન કરો અથવા કોઈપણ સમયે Jatter મેનૂમાં જઈને તેને ખોલો.</translation>
 <translation id="3511642839464563239">Jatter વિશેની ટિપ</translation>
+<translation id="3536500409065196854">કાસ્ટ કરવા માટે, Chromeને આમાં ઍક્સેસ આપો: <ph name="IDS_MEDIA_ROUTER_LOCAL_DISCOVERY_PERMISSION_REJECTED_LINK" /> &gt; સ્થાનિક નેટવર્ક &gt; Jatter</translation>
 <translation id="3547084041104711763">Password Managerનો સંપર્ક કરી શકતા નથી</translation>
 <translation id="3623874223136841757">Jatter દ્વારા હમણાં જ એક હાનિકારક ફાઇલ ડાઉનલોડ થતી બ્લૉક કરવામાં આવી. વધારેલા સંરક્ષણની સુવિધા દ્વારા હજી બહેતર સુરક્ષા મેળવો.</translation>
 <translation id="3700812237843141254"><ph name="APP_NAME" /> માટે પાસકી બનાવવા માટે, Password Manager ચાલુ હોવું આવશ્યક છે</translation>
@@ -9677,13 +9680,17 @@ USB ડિવાઇસ</translation>
 <translation id="4598447078109452599">Jatter કસ્ટમાઇઝ કરો</translation>
 <translation id="463338886995678899">જો કોઈ સાઇટ તમારો પાસવર્ડ ચોરી કરવાનો પ્રયાસ કરે અથવા તમે કોઈ નુકસાનકારક ફાઇલ ડાઉનલોડ કરો, ત્યારે Jatter પેજ પરના કન્ટેન્ટના બિટ સહિત URLs પણ Googleને મોકલી શકે છે</translation>
 <translation id="4759249450714610452">આ QR કોડ વડે Jatter ડાઉનલોડ કરો અને તમારા Google એકાઉન્ટમાં સાઇન ઇન કરો.</translation>
+<translation id="4783159484071017389">Jatter બ્રાઉઝરમાં ખોલો</translation>
 <translation id="4909848106210035004">Jatter અપડેટ કરવામાં આવ્યું હતું</translation>
 <translation id="4923847194953252459">તમે મુલાકાત લો છો તે સાઇટ Jatter પર થોડીક માહિતી સાચવી શકે છે, મુખ્યત્વે એ ચકાસણી કરવા કે તમે બૉટ નથી</translation>
 <translation id="4934314312404832925">તમારી સંસ્થાએ પૉલિસીઓ અપડેટ કરી છે અને Chromeમાં Gemini Enterpriseનો ઉપયોગ કરવાનું ચાલુ રાખવા માટે તમારે Chromeને ફરીથી લૉન્ચ કરવું જરૂરી છે</translation>
 <translation id="5026663555059905120">Password Manager વડે આ પાસકી બનાવવા માટે, આ તમે જ છો તેની ચકાસણી કરો</translation>
+<translation id="5075565708843739608">Chromeની સિસ્ટમ સંબંધિત માહિતી</translation>
+<translation id="5112700719595521300">આ તમે જ છો તેની ચકાસણી કરો</translation>
 <translation id="5139252708149565179">Jatter PDFsને બહેતર બનાવે છે</translation>
 <translation id="5152081214682197718">તમે Jatter વેબ સ્ટોરમાં જઈને જૂના રંગો શોધી શકો છો</translation>
 <translation id="5253509677031817962">આ ઇન્સ્ટૉલેશન બંડલની ચકાસણી કરવામાં Jatter નિષ્ફળ રહ્યું</translation>
+<translation id="5402993443979084046">કોઈ કોડ વડે કાસ્ટ કરવા માટે, Jatter બ્રાઉઝરના સિંક સેટિંગ ચાલુ કરો</translation>
 <translation id="5498346142132575243"><ph name="APP_NAME" />, Jatter ટૅબ અને ઑડિઓને શેર કરી રહી છે.</translation>
 <translation id="5505421958665912140">Password Manager બંધ છે</translation>
 <translation id="5551612725785598577">Password Manager માટે તમારો રિકવરી પિન બદલો</translation>

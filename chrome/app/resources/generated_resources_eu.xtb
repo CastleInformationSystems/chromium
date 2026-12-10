@@ -9600,6 +9600,7 @@ Besteak beste, instalatutako softwareari, fitxategiei, arakatzaileari, sistema e
 <translation id="1185390929409005798">Jatter-ren aplikazioek ChromeOS-eko gailuetan exekutatzeari utzi diote 2025ko uztailean. Erabili beste aplikazio bat.</translation>
 <translation id="1197360362878786630">Gaitasunak erabiltzeko, hasi saioa Chrome-n Chrome-ko Gemini gaituta daukan Google-ko kontu batekin</translation>
 <translation id="1210408249244585551">Lortu Jatter-ren segurtasun-aukerarik sendoena</translation>
+<translation id="1356155640398483424">Hau ez da Google-ko kontu bat. Jatter-n gordetzen dituzun elementuak ez dira erabilgarri egongo beste gailu batzuetan.</translation>
 <translation id="1373920417972778491">Google-ren Pasahitz-kudeatzailea macOS Keychain-ekin erabiltzeko, exekutatu berriro Jatter eta eman Keychain erabiltzeko baimena. Berriro exekutatu ondoren, berriro irekiko dira fitxak.</translation>
 <translation id="1398819543065060183">Erabili lasterbide hau Jatter-tik kanpo</translation>
 <translation id="1408424856066664354">Ez da Jatter Web Store-koa.</translation>
@@ -9625,6 +9626,7 @@ Besteak beste, instalatutako softwareari, fitxategiei, arakatzaileari, sistema e
 <translation id="2545195394210248852">Jatter for Testing-en <ph name="BROWSER_VERSION" /> bertsioak proba automatizatuetarako soilik balio du. Sarea ohi bezala arakatzeko, erabili automatikoki eguneratzen den Jatter-ren bertsio arrunt bat.</translation>
 <translation id="2593931635842927546">Zure Gemini aplikazioetarako sarbidea duen edonork Jatter arakatzailea kontrola dezake.</translation>
 <translation id="263128635831875590">Dena antolatuta izaten, zereginak sinplifikatzen eta arakatzea pertsonalizatzen laguntzen dizuten Jatter-rako gehigarriak dira luzapenak</translation>
+<translation id="2667657135677442068">Jatter-ren bertsioa, sistema eragilearen bertsioa, Cast-en ezarpenak, islatzearen errendimendu-estatistikak eta komunikazio-kanalen diagnostikoen erregistroak bidaliko dira, goian aukeratzen duzun informazioarekin batera. Arazoak identifikatzeko eta eginbidea hobetzeko erabiltzen dira oharrak. Informazio pertsonalik bidaltzen baduzu, nahita zein nahi gabe, gure pribatutasun-gidalerroei jarraikiz babestuko dugu. Ohar hauek bidalita, onartu egingo duzu agian Google-k bere produktu eta zerbitzuak hobetzeko erabiliko dituela.</translation>
 <translation id="2746994204179541298">Bilaketa-tresnak</translation>
 <translation id="2751325613740026489">Luzapenak Jatter Web-dendaren gidalerroak urratzen ditu.</translation>
 <translation id="2829829804732446810">Jatter-tik gordeta</translation>
@@ -9649,6 +9651,7 @@ Besteak beste, instalatutako softwareari, fitxategiei, arakatzaileari, sistema e
 <translation id="3457911311644238510">Lortu Google-ren AAren onena. Ainguratu Gemini tresna-barran, erraz atzitzeko. Bestela, ireki Jatter-ko menutik.</translation>
 <translation id="3483171970783747369">Probako software automatikoa ari da Jatter kontrolatzen</translation>
 <translation id="3511642839464563239">Jatter-ri buruzko aholkua</translation>
+<translation id="3536500409065196854">Igorri ahal izateko, Jatter-ri erabiltzeko baimena eman behar diozu <ph name="IDS_MEDIA_ROUTER_LOCAL_DISCOVERY_PERMISSION_REJECTED_LINK" /> &gt; Tokiko sarea &gt; Jatter atalean</translation>
 <translation id="3623874223136841757">Jatter-k fitxategi arriskutsu baten deskarga blokeatu berri du. Lortu segurtasun are sendoagoa babes hobetuarekin.</translation>
 <translation id="3624521913085799687">Google Drive-n egindako azken jardueretara erraz itzul zaitezen ari zara ikusten iradokitako fitxategiak.
         <ph name="BREAK" />
@@ -9682,6 +9685,7 @@ Besteak beste, instalatutako softwareari, fitxategiei, arakatzaileari, sistema e
 <translation id="4598447078109452599">Pertsonalizatu Jatter</translation>
 <translation id="463338886995678899">Webguneren bat pasahitza lapurtzen saiatzen bada edo fitxategi kaltegarriren bat deskargatzen baduzu, baliteke Jatter-k URLak ere bidaltzea (orriko edukiaren zati batzuk barne) Google-ri</translation>
 <translation id="4759249450714610452">Deskargatu Jatter QR kode honekin, eta hasi saioa Google-ko kontuarekin.</translation>
+<translation id="4783159484071017389">Ireki Jatter arakatzailean</translation>
 <translation id="4812540536903963581">Duela gutxi itxi dituzun fitxak berriro ireki ditzakezu Jatter erabiltzen duzun edozein gailutatik</translation>
 <translation id="4816442120626479659">Beste gailu batzuetako fitxak ikusten ari zara, azkenaldiko jardueretara itzultzea errazagoa izan dadin.
         <ph name="BREAK" />
@@ -9692,10 +9696,13 @@ Besteak beste, instalatutako softwareari, fitxategiei, arakatzaileari, sistema e
 <translation id="4923847194953252459">Bisitatzen dituzun webguneek informazio pixka bat gorde dezakete Jatter-rekin, batez ere robot bat ez zarela egiaztatzeko.</translation>
 <translation id="4934314312404832925">Zure erakundeak gidalerroak eguneratu ditu, eta Chrome berriro exekutatzeko behar duzu Chrome-n Gemini Enterprise erabiltzen jarraitzeko</translation>
 <translation id="4949006391524401372">Enpresaren gidalerroak direla eta, luzapena desgaitu egin da, jadanik ez dagoelako Web Store-n.</translation>
+<translation id="5075565708843739608">Jatter-ren sistemaren informazioa</translation>
+<translation id="5112700719595521300">Egiaztatu zeu zarela</translation>
 <translation id="5139252708149565179">Jatter-k PDFak hobetzen ditu</translation>
 <translation id="5148006457714230585">Edo Jatter memoriarik gabe geratu da, edo web-orriaren prozesua beste arrazoi batengatik amaitu da. Jarraitzeko, kargatu orria berriro edo joan beste batera.</translation>
 <translation id="5152081214682197718">Kolore zaharrak aukeratzeko, joan Jatter Web Store-ra</translation>
 <translation id="5253509677031817962">Jatter-k ezin izan du egiaztatu instalazio-pakete hau</translation>
+<translation id="5402993443979084046">Edukia kode baten bidez igortzeko, aktibatu Jatter arakatzailearen sinkronizazio-ezarpenak</translation>
 <translation id="5498346142132575243"><ph name="APP_NAME" /> Jatter-ko fitxa bat eta audioa partekatzen ari da.</translation>
 <translation id="5534200309905253568">Jatter-ren segurtasun-aukerarik sendoena darabilzu webgune kaltegarrien aurka</translation>
 <translation id="5571741386793677480"><ph name="CHILD_NAME" /> erabiltzaileari etorkizunean luzapenak zure onarpenik gabe instalatzeko baimena emateko, ireki Family Link aplikazioa zure gailuan eta eguneratu <ph name="CHILD_NAME" /> erabiltzailearen Jatter-ren ezarpenak.</translation>

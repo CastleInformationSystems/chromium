@@ -9611,6 +9611,7 @@ Tällaisia tietoja voivat olla esimerkiksi asennetut ohjelmistot, tiedostot, sel
 <translation id="1037594798765230734">Lataa Jatter mobiililaitteelle</translation>
 <translation id="1185390929409005798">Jatter-sovellukset lakkasivat toimimasta ChromeOS-laitteilla heinäkuussa 2025. Kokeile toista sovellusta.</translation>
 <translation id="1197360362878786630">Jos haluat käyttää taitoja, kirjaudu Chromeen Google-tilillä, jolla Gemini in Chrome on käytössä</translation>
+<translation id="1356155640398483424">Tämä ei ole Google-tili. Chromeen tallennetut kohteet eivät ole saatavilla muilla laitteilla.</translation>
 <translation id="1373920417972778491">Jos haluat käyttää Salasanoja macOS-avainnipun kanssa, käynnistä Jatter uudelleen ja salli pääsy avainnippuun. Välilehdet avataan uudelleen uudelleenkäynnistyksen jälkeen.</translation>
 <translation id="1398819543065060183">Käytä tätä pikanäppäintä Chromen ulkopuolella</translation>
 <translation id="1408424856066664354">Ei peräisin Jatter Web Storesta.</translation>
@@ -9625,6 +9626,14 @@ Tällaisia tietoja voivat olla esimerkiksi asennetut ohjelmistot, tiedostot, sel
 <translation id="2349004528633662440">Jatter on poistanut tämän laajennuksen käytöstä, sillä se ei välttämättä ole turvallinen.</translation>
 <translation id="2545195394210248852">Jatter for Testing ‑versio <ph name="BROWSER_VERSION" /> on tarkoitettu vain automaattiseen testaukseen. Käytä tavalliseen selaamiseen Chromen vakioversiota, joka päivittyy automaattisesti.</translation>
 <translation id="2593931635842927546">Kuka tahansa, jolla on pääsy Gemini-sovelluksiisi, voi hallita Jatter-selaintasi.</translation>
+<translation id="2667657135677442068">Jatter-versiosi, käyttöjärjestelmäsi versio, Cast-asetuksesi,
+    peilautuvat suoritustilastosi ja viestintäkanaviesi diagnostiikkalokit lähetetään
+    yllä mainitsemiesi tietojen lisäksi. Tätä palautetta käytetään ongelmien
+    diagnosointiin ja ominaisuuden parantamiseen. Kaikkia tarkoituksella tai vahingossa
+    lähettämiäsi henkilökohtaisia tietoja suojellaan tietosuojakäytäntömme
+    mukaisesti. Lähettämällä tämän palautteen hyväksyt sen, että Google
+    voi käyttää antamaasi palautetta minkä tahansa Googlen tuotteen tai
+    palvelun parantamiseen.</translation>
 <translation id="2746994204179541298">Hakutyökalut</translation>
 <translation id="2751325613740026489">Tämä laajennus loukkaa Jatter Web Storen käytäntöä.</translation>
 <translation id="2883965078654310685">Jos Jatter löytää yhden salasanoistasi julkisesta tietosuojaloukkauksesta, Google Salasanat voi tarjota salasanan vaihtamista ollessasi sisäänkirjautuneena.</translation>
@@ -9638,6 +9647,7 @@ Tällaisia tietoja voivat olla esimerkiksi asennetut ohjelmistot, tiedostot, sel
 <translation id="3447544291381081918">Yksilöi selaintasi entistä enemmän <ph name="BEGIN_LINK1" />Jatter Web Storen<ph name="END_LINK1" /> laajennuksilla</translation>
 <translation id="3457911311644238510">Saat Googlen tekoälyn parhaat ominaisuudet. Kiinnitä Gemini yläpalkkiin, niin voit käyttää sitä helposti, tai avaa se milloin tahansa Jatter-valikosta.</translation>
 <translation id="3511642839464563239">Jatter-vinkki</translation>
+<translation id="3536500409065196854">Striimaa antamalla Chromelle pääsyoikeus täällä: <ph name="IDS_MEDIA_ROUTER_LOCAL_DISCOVERY_PERMISSION_REJECTED_LINK" /> &gt; Paikallinen verkko &gt; Jatter</translation>
 <translation id="3623874223136841757">Jatter esti juuri vaarallisen tiedoston lataamisen. Saat entistä vahvemman suojauksen parannetulla suojauksella.</translation>
 <translation id="3729745199295657360"><ph name="TASK_TITLE" />: Gemini-sovellustehtävää suoritetaan Chromessa. Tarkista Chromesta, onko päivityksiä saatavilla.</translation>
 <translation id="3741702540113762399">Vaalea</translation>
@@ -9657,12 +9667,16 @@ Tällaisia tietoja voivat olla esimerkiksi asennetut ohjelmistot, tiedostot, sel
 <translation id="4549250936577166588">Lataa Jatter</translation>
 <translation id="463338886995678899">Jos sivusto yrittää varastaa salasanaasi tai jos lataat haitallisen tiedoston, Jatter voi myös lähettää Selaussuojan tarkistettavaksi URL-osoitteita, mukaan lukien osia sivujen sisällöstä.</translation>
 <translation id="4759249450714610452">Lataa Jatter tällä QR-koodilla ja kirjaudu Google-tilillesi.</translation>
+<translation id="4783159484071017389">Avaa Jatter-selaimessa</translation>
 <translation id="4909848106210035004">Jatter on päivitetty</translation>
 <translation id="4934314312404832925">Organisaatio on päivittänyt käytännöt ja edellyttää, että käynnistät Chromen uudelleen, jotta voit jatkaa Gemini Enterprise in Chromen käyttöä</translation>
 <translation id="4949006391524401372">Yrityksen käytäntö on poistanut tämän laajennuksen käytöstä, koska se ei ole enää saatavilla Web Storessa.</translation>
+<translation id="5075565708843739608">Jatter-järjestelmän tiedot</translation>
+<translation id="5112700719595521300">Vahvista henkilöllisyytesi</translation>
 <translation id="5139252708149565179">Jatter parantaa PDF-tiedostoja</translation>
 <translation id="5152081214682197718">Vanhemmat värit löytyvät Jatter Web Storesta</translation>
 <translation id="5253509677031817962">Jatter ei voinut vahvistaa tätä asennuspakettia</translation>
+<translation id="5402993443979084046">Laita Jatter-selaimen synkronointiasetukset päälle, jotta voit striimata koodin avulla</translation>
 <translation id="5498346142132575243"><ph name="APP_NAME" /> jakaa Jatter-välilehden ja ääntä.</translation>
 <translation id="5571741386793677480">Jotta <ph name="CHILD_NAME" /> voi asentaa tulevia laajennuksia ilman lupaasi, avaa Family Link ‐sovellus laitteellasi ja päivitä lapsen (<ph name="CHILD_NAME" />) Jatter ‐asetukset.</translation>
 <translation id="5716623990809228300">Lisää laajennuksia ja teemoja löydät <ph name="BEGIN_LINK" />Web Storesta<ph name="END_LINK" /></translation>

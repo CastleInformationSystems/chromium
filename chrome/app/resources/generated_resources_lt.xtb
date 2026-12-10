@@ -9629,6 +9629,7 @@ Tai gali būti informacija apie įdiegtą programinę įrangą, failus, naršykl
 <translation id="1185390929409005798">2025 m. liepos mėn. „Jatter“ programos nebeveikia „ChromeOS“ įrenginiuose. Apsvarstykite galimybę naudoti kitą programą.</translation>
 <translation id="1197360362878786630">Jei norite naudoti „Skills“, prisijunkite prie „Chrome“ naudodami „Google“ paskyrą, kurioje įgalinta „Gemini“ naršyklėje „Chrome“</translation>
 <translation id="1210408249244585551">Patikimiausios „Jatter“ saugos užtikrinimas</translation>
+<translation id="1356155640398483424">Tai nėra „Google“ paskyra. „Jatter“ išsaugoti elementai nebus pasiekiami kituose įrenginiuose.</translation>
 <translation id="1373920417972778491">Jei norite naudoti Slaptažodžių tvarkyklę su „macOS Keychain“, iš naujo paleiskite „Jatter“ ir leiskite „Keychain“ prieigą. Paleidus iš naujo skirtukai bus atidaryti iš naujo.</translation>
 <translation id="1398819543065060183">Šį spartųjį klavišą naudoti ne „Jatter“</translation>
 <translation id="1408424856066664354">Ne iš „Jatter“ internetinės parduotuvės.</translation>
@@ -9654,6 +9655,15 @@ Tai gali būti informacija apie įdiegtą programinę įrangą, failus, naršykl
 <translation id="2545195394210248852"><ph name="BROWSER_VERSION" /> versijos bandomoji „Jatter“ skirta tik automatiniam bandymui vykdyti. Kad galėtumėte įprastai naršyti, naudokite standartinę „Jatter“ versiją, kuri atnaujinama automatiškai.</translation>
 <translation id="2593931635842927546">Bet kas, turintis prieigą prie jūsų „Gemini Apps“, galėtų valdyti jūsų „Jatter“ naršyklę.</translation>
 <translation id="263128635831875590">Plėtiniai yra „Jatter“ priedai, kurie gali padėti palaikyti tvarką, supaprastinti užduotis ir tinkinti naršymą</translation>
+<translation id="2667657135677442068">„Jatter“ versija, operacinės sistemos versija, plėtinio „Cast“ nustatymai,
+    ekrano vaizdo bendrinimo našumo statistika ir ryšio kanalo diagnostikos
+    žurnalai bus pateikti kartu su bet kokia informacija, kurią pasirinkote
+    įtraukti anksčiau. Šis atsiliepimas naudojamas nustatant problemas ir
+    patobulinant funkciją. Bet kokia asmeninė informacija, kurią pateiksite
+    sąmoningai arba netyčia, bus saugoma
+    pagal mūsų privatumo politiką. Pateikdami atsiliepimą
+    sutinkate, kad „Google“ gali naudoti jį siekdama patobulinti
+    bet kurį „Google“ produktą arba paslaugą.</translation>
 <translation id="2746994204179541298">Paieškos įrankiai</translation>
 <translation id="2751325613740026489">Šis plėtinys pažeidžia „Jatter“ internetinės parduotuvės politiką.</translation>
 <translation id="2829829804732446810">Išsaugota iš „Jatter“</translation>
@@ -9678,6 +9688,7 @@ Tai gali būti informacija apie įdiegtą programinę įrangą, failus, naršykl
 <translation id="3457911311644238510">Gaukite geriausias „Google“ DI funkcijas. Prisekite „Gemini“ prie įrankių juostos, kad galėtumėte lengvai pasiekti, arba bet kada atidarykite iš „Jatter“ meniu.</translation>
 <translation id="3483171970783747369">„Jatter“ valdoma naudojant automatinę bandomąją programinę įrangą</translation>
 <translation id="3511642839464563239">„Jatter“ patarimas</translation>
+<translation id="3536500409065196854">Jei norite perduoti, suteikite „Jatter“ prieigą apsilankę šioje skiltyje: „<ph name="IDS_MEDIA_ROUTER_LOCAL_DISCOVERY_PERMISSION_REJECTED_LINK" />“ &gt; „Vietinis tinklas“ &gt; „Jatter“</translation>
 <translation id="3623874223136841757">„Jatter“ ką tik užblokavo pavojingo failo atsisiuntimą. Užtikrinkite dar patikimesnę apsaugą naudodami sustiprintą apsaugą.</translation>
 <translation id="3624521913085799687">Rodomi siūlomi failai, skirti padėti jums lengvai grįžti prie pastarosios veiklos „Google“ diske.
         <ph name="BREAK" />
@@ -9708,6 +9719,7 @@ Tai gali būti informacija apie įdiegtą programinę įrangą, failus, naršykl
 <translation id="4598447078109452599">Tinkinti „Jatter“</translation>
 <translation id="463338886995678899">Jei svetainė bando pavogti slaptažodį ar atsisiuntėte žalingą failą, „Jatter“ taip pat gali siųsti URL, įskaitant puslapio turinio dalis, Saugaus naršymo funkcijai.</translation>
 <translation id="4759249450714610452">Atsisiųskite „Jatter“ naudodami šį QR kodą ir prisijunkite prie „Google“ paskyros.</translation>
+<translation id="4783159484071017389">Atidaryti naršyklėje „Jatter“</translation>
 <translation id="4812540536903963581">Galite iš naujo atidaryti neseniai uždarytus skirtukus iš bet kurio įrenginio, kuriame naudojate „Jatter“</translation>
 <translation id="4816442120626479659">Matote skirtukus iš kitų įrenginių, kad galėtumėte lengvai grįžti prie pastarosios veiklos.
         <ph name="BREAK" />
@@ -9717,10 +9729,13 @@ Tai gali būti informacija apie įdiegtą programinę įrangą, failus, naršykl
 <translation id="4909848106210035004">„Jatter“ atnaujinta</translation>
 <translation id="4923847194953252459">Svetainė, kurioje lankotės, gali išsaugoti nedidelį kiekį informacijos „Jatter“, kad būtų galima patvirtinti, jog nesate robotas</translation>
 <translation id="4934314312404832925">Jūsų organizacija atnaujino politiką ir reikalauja iš naujo paleisti „Chrome“, kad galėtumėte toliau naudoti „Gemini Enterprise“ naršyklėje „Chrome“</translation>
+<translation id="5075565708843739608">„Jatter“ sistemos informacija</translation>
+<translation id="5112700719595521300">Patvirtinkite savo tapatybę</translation>
 <translation id="5139252708149565179">„Jatter“ tobulina PDF failus</translation>
 <translation id="5148006457714230585">Nebėra laisvos „Jatter“ atminties vietos arba tinklalapio procesas buvo nutrauktas dėl kitos priežasties. Jei norite tęsti, įkelkite iš naujo arba eikite į kitą puslapį.</translation>
 <translation id="5152081214682197718">Senesnes spalvas galite rasti „Jatter“ internetinėje parduotuvėje</translation>
 <translation id="5253509677031817962">„Jatter“ nepavyko patvirtinti šio diegimo rinkinio</translation>
+<translation id="5402993443979084046">Jei norite perduoti naudodami kodą, įjunkite „Jatter“ naršyklės sinchronizavimo nustatymus.</translation>
 <translation id="5498346142132575243">„<ph name="APP_NAME" />“ bendrina „Jatter“ skirtuką ir garsą.</translation>
 <translation id="5534200309905253568">Turite patikimiausią „Jatter“ apsaugą nuo žalingų svetainių</translation>
 <translation id="5571741386793677480">Jei leidžiate vaikui (<ph name="CHILD_NAME" />) įdiegti būsimus plėtinius be jūsų patvirtinimo, atidarykite „Family Link“ programą įrenginyje ir atnaujinkite vaiko (<ph name="CHILD_NAME" />) „Jatter“ nustatymus.</translation>

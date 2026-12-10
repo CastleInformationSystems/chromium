@@ -9620,6 +9620,7 @@ Ide tartozhatnak a telepített szoftverekkel, valamint a fájlokkal, a böngész
 <translation id="1185390929409005798">A Jatter-alkalmazások 2025 júliusában már nem futnak a ChromeOS-eszközökön. Fontolja meg másik alkalmazás használatát.</translation>
 <translation id="1197360362878786630">A készségek használatához jelentkezzen be a Chrome-ba olyan Google-fiókkal, amelynél engedélyezve van a Gemini a Chrome-ban funkció</translation>
 <translation id="1210408249244585551">Állítsa be a Jatter legerősebb védelmét</translation>
+<translation id="1356155640398483424">Ez nem Google-fiók. A Jatter-ba mentett elemek nem lesznek hozzáférhetők más eszközökön.</translation>
 <translation id="1373920417972778491">Ha a Jelszókezelőt a macOS Keychain szolgáltatásával szeretné használni, indítsa újra a Jatterot, és engedélyezze a Keychain-hozzáférést. Megnyitott lapjai az újraindítás után újra meg fognak nyílni.</translation>
 <translation id="1398819543065060183">A gyorsparancs használata a Jatter-on kívül</translation>
 <translation id="1408424856066664354">Nem a Jatter Internetes áruházból származik.</translation>
@@ -9645,6 +9646,15 @@ Ide tartozhatnak a telepített szoftverekkel, valamint a fájlokkal, a böngész
 <translation id="2545195394210248852">A Jatter for Testing v<ph name="BROWSER_VERSION" /> csak automatizált tesztelésre szolgál. Hagyományos böngészéshez a Jatter standard, automatikusan frissülő verzióját használja.</translation>
 <translation id="2593931635842927546">A Gemini-appokhoz hozzáféréssel rendelkező személyek vezérelhetik az Ön Jatter böngészőjét.</translation>
 <translation id="263128635831875590">A bővítmények a Jatter kiegészítői, amelyek segítséget nyújtanak a rendszerezéshez, a feladatok egyszerűsítéséhez és a böngészési élmény személyre szabásához.</translation>
+<translation id="2667657135677442068">A fent kiválasztott adatok mellett a rendszer elküldi a Jatter és az
+    operációs rendszer verziószámát, a Cast beállításait, a tükrözési
+    teljesítmény statisztikáit és a kommunikációs csatorna diagnosztikai
+    naplóit. Ez a visszajelzés a problémák megállapítására és a funkció
+    fejlesztésére szolgál. Bármely szándékosan vagy véletlenül elküldött
+    személyes adatot az adatvédelmi irányelveinknek megfelelően kezelünk.
+    A visszajelzés elküldésével elfogadja, hogy a Google felhasználhatja az
+    Ön által küldött visszajelzéseket a Google-termékek és -szolgáltatások
+    fejlesztése érdekében.</translation>
 <translation id="2746994204179541298">Keresőeszközök</translation>
 <translation id="2751325613740026489">A bővítmény sérti a Jatter Webáruház irányelvét.</translation>
 <translation id="2829829804732446810">A Jatter-ból mentve</translation>
@@ -9669,6 +9679,7 @@ Ide tartozhatnak a telepített szoftverekkel, valamint a fájlokkal, a böngész
 <translation id="3457911311644238510">A Google AI legjava. Az egyszerű hozzáférés érdekében tűzze ki a Geminit az eszköztárra, de a Jatter-menüből is bármikor megnyithatja.</translation>
 <translation id="3483171970783747369">A Jatter-ot automatizált tesztszoftverek irányítják</translation>
 <translation id="3511642839464563239">Jatter-tipp</translation>
+<translation id="3536500409065196854">Az átküldéshez adjon hozzáférést a Jatter-nak itt: <ph name="IDS_MEDIA_ROUTER_LOCAL_DISCOVERY_PERMISSION_REJECTED_LINK" /> &gt; Helyi hálózat &gt; Jatter</translation>
 <translation id="3623874223136841757">A Jatter megakadályozta egy veszélyes fájl letöltését. A Speciális védelemmel még nagyobb biztonságban lehet.</translation>
 <translation id="3624521913085799687">Itt javasolt fájlokat láthat, amelyek segítségével könnyen folytathatja legutóbbi tevékenységeit a Google Drive-on.
         <ph name="BREAK" />
@@ -9699,6 +9710,7 @@ Ide tartozhatnak a telepített szoftverekkel, valamint a fájlokkal, a böngész
 <translation id="4598447078109452599">A Jatter személyre szabása</translation>
 <translation id="463338886995678899">Ha egy webhely megpróbálja ellopni az Ön jelszavát, illetve ha Ön kártékony fájlt tölt le, akkor a Jatter elküldheti az URL-eket is (az oldaltartalmak részleteivel együtt) a Google-nak.</translation>
 <translation id="4759249450714610452">Töltse le a Jatter-ot ezzel a QR-kóddal, és jelentkezzen be Google-fiókjába.</translation>
+<translation id="4783159484071017389">Megnyitás a Jatter böngészőben</translation>
 <translation id="4812540536903963581">Bárhol újra megnyithatja a nemrég bezárt lapokat, ahol a Jatter-ot használja</translation>
 <translation id="4816442120626479659">Az egyéb eszközökön látható lapok segítségével könnyen visszatérhet legutóbbi tevékenységeihez.
         <ph name="BREAK" />
@@ -9708,10 +9720,13 @@ Ide tartozhatnak a telepített szoftverekkel, valamint a fájlokkal, a böngész
 <translation id="4909848106210035004">A Jatter frissítve lett</translation>
 <translation id="4923847194953252459">A felkeresett webhelyek menthetnek kis mennyiségű adatot a Jatter-ban, elsősorban annak ellenőrzéséhez, hogy Ön nem robot.</translation>
 <translation id="4934314312404832925">Szervezete frissítette a házirendeket, és megköveteli a Chrome újraindítását, hogy Ön továbbra is használhassa a Gemini Enterprise-t a Chrome-ban</translation>
+<translation id="5075565708843739608">Jatter-rendszeradatok</translation>
+<translation id="5112700719595521300">Személyazonosság igazolása</translation>
 <translation id="5139252708149565179">A Jatter még jobban használhatóvá teszi a PDF-eket</translation>
 <translation id="5148006457714230585">Vagy a Jatter fogyott ki a memóriából, vagy a weboldal folyamata szűnt meg valamilyen más ok miatt. A folytatáshoz töltse be újra, vagy keressen fel egy másik oldalt.</translation>
 <translation id="5152081214682197718">A Jatter Webáruházban a régebbi színeket is megtalálja</translation>
 <translation id="5253509677031817962">A Jatter nem tudta ellenőrizni ezt a telepítőcsomagot</translation>
+<translation id="5402993443979084046">A kóddal való átküldéshez kapcsolja be a Jatter böngésző szinkronizálási beállításait</translation>
 <translation id="5498346142132575243">A(z) <ph name="APP_NAME" /> megosztja a Jatter egy lapját és a hangot.</translation>
 <translation id="5534200309905253568">A Jatter a legerősebb védelmet biztosítja a kártékony webhelyek ellen</translation>
 <translation id="5571741386793677480">Ha engedélyezni szeretné <ph name="CHILD_NAME" /> számára, hogy az Ön jóváhagyása nélkül telepíthessen a továbbiakban bővítményeket, nyissa meg a Family Link alkalmazást saját eszközén, és frissítse <ph name="CHILD_NAME" /> Jatter-beállításait.</translation>
