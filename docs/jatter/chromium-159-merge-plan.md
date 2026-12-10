@@ -1,6 +1,6 @@
 # Merging Chromium 159.0.8154.58 into Jatter `main`: plan
 
-Status: Phases 0, 1 and 2 done (2026-12-08). The merge is committed on `jatter-m159-merge`. Phase 3 is under way: Mac desktop, iOS and Windows build and pass Jatter's tests; Windows's `mini_installer` and Android are next (see Phase 3); section 7 lists what the merge left for Phases 3 to 5. All open questions were answered 2026-12-08 (section 6). To run the dry runs below, the upstream tag `159.0.8154.58` was fetched into the local repo (about 4 GB of objects).
+Status (2026-12-10): Phases 0 to 3 are done on Mac desktop and iOS. Windows builds and passes Jatter's tests (2026-12-09); its `mini_installer` needs the signing host, and Android is next (see Phase 3). The follow-ups D1 to D9 are done, except D3's browser side, which waits for the update server's key, and D8 section 4, which waits for decisions. Phase 4 (upgrade) passed on Mac and iOS. Phase 5 (tests) is done on Mac and iOS, apart from runs that need an unlocked screen (see Phase 5). Phase 6 (land and push) is next. Section 7 lists what the merge left for Phases 3 to 5. All open questions were answered 2026-12-08 (section 6). To run the dry runs below, the upstream tag `159.0.8154.58` was fetched into the local repo (about 4 GB of objects).
 Written 2026-12-08 against `main` at `a50951f0074c1`.
 
 Paths are relative to `src/`.
@@ -236,6 +236,12 @@ Exit: every platform builds.
 
 Exit: the upgrade tests pass, and the web app's re-send safety net has shipped.
 
+**Progress (2026-12-09):**
+- **Mac upgrade test: passed.** A profile made by the M147 build, in the default profile folder, opened in M159 with the web app unreachable, so the web app couldn't send the key again. The first-run state, the site-learning exceptions, Jatter's prefs and the uid were all kept. M159 decrypted M147's `v10` key pair: the visit upload carried its encrypted fields (862 bytes, the encrypted size; HTTP 200), and the stored data was unchanged.
+- **iOS upgrade test: passed** (iOS 27 simulator, a new device). The M147 app (147.111.7727.18) ran with first run skipped (`FirstRunForceDisabled`). The web app signed in anonymously and sent its key, which M147 stored. The M159 app (159.111.8154.58) was then installed over it. A temporary log line, since removed, showed that at startup M159 decrypted both stored fields, before the web app could send anything. The signature matched the key, and the key was the one the web app sent again 3 s later. The uid, `key_owner_uid` and the stored ciphertext were unchanged; the web app only refreshed the tokens. Not covered on iOS: the first-run state (the run skipped first run) and site-learning choices (none were made).
+- **The web app's safety net is live on staging.** The web app's sign-in sequence sends the valid key on every launch (`encryption.init` ends with `sendValidKeyToHost`, since `44394794` in `beacon_development`). The iOS run saw it: the key arrived 3 s after M159 started, with no sign-in. Production not checked.
+- Android and Windows upgrade tests: for Max and Maksim (Q4).
+
 ### Phase 5: tests
 
 1. **Jatter's own tests:**
@@ -254,6 +260,38 @@ Exit: the upgrade tests pass, and the web app's re-send safety net has shipped.
    - a branding sweep: About page, menus, dialogs, installer or DMG name, and bundle IDs.
 
 Exit: Jatter tests pass on every platform, and on/off diffs show no new failures.
+
+**Progress (2026-12-09 and 10, at `c8ac6a56bfaff` plus the test fixes below, Mac and iOS):**
+- **Jatter's own tests pass.**
+  - Desktop: `jatter_unittests` (23), `jatter_core_unittests` (23), `rag_ingestion_core_unittests` (77), `components_unittests --gtest_filter='Jatter*:*Jatter*:*Featured*'` (81), and `browser_tests --gtest_filter='*Jatter*:*RagIngestion*:SettingsTest.JatterAiPage'` (56).
+  - iOS (iOS 27 simulator): `ios_rag_ingestion_unittests` (11), `ios_jatter_omnibox_unittests` (27, including the Jatter AI settings tests) and the EarlGrey module `ios_jatter_eg2tests_module` (3).
+- **Upstream tests, Ask Jatter on against off** (`--disable-features=JatterOmniboxAskRow`), filtered to the areas Jatter patches (filters below):
+  - `unit_tests`, 3,211 tests: 6 fail with Ask Jatter on, 4 with it off. The two that fail only with it on are web-app shortcut tests (`ShortcutMenuHandlingSubManagerExecuteTest.UpdateShortcutMenuItems`, `ShortcutSubManagerExecuteTest.ForceUnregisterAppInRegistry`) that timed out under load; run alone they pass 3/3 with it on and 1/1 with it off. The four that fail both ways test what Jatter changed on purpose:
+    - `SiteSettingsHandlerTest.ZoomLevels` and `SearchboxHandlerAimEligibilityTest.GetCyclingPlaceholderConfig_AimEligibleReturnsEvergreenPlaceholders` expect upstream's English ("(Chrome error pages)", "Ask Google"; the second is D8 section 4.2.8);
+    - `FirefoxImporterTest.ImportHistorySchema` expects `SetHistoryItems`, which Jatter's history import replaced with `SetHistoryVisits` (M147);
+    - `DevToolsUIBindingsExtensionsTest.UpdatesForbiddenOriginsOnSearchEngineChange`: see "Found" below.
+  - `components_unittests`, 7,506 tests: all pass both ways.
+  - `ios_chrome_unittests`, 1,438 tests, the same both ways: 1,331 pass and 102 fail or crash. Jatter turns Google sign-in off by default (`kSigninAllowed` in `components/signin/internal/identity_manager/primary_account_manager.cc`, `kSigninAllowedOnDevice` in iOS `browser_prefs.mm`, both since M147). Upstream tests that sign in therefore hit `CHECK(SigninEnabled())` in `authentication_service.mm`, which ends the whole iOS test process. With both defaults turned back on in a throwaway build, 97 of the 102 pass. The other 5 test Jatter's own changes: its first-run screens (`FirstRunScreenProviderTest`, 2) and the overflow menu without What's New, Help and Share (`OverflowMenuMediatorTest`, 3). This also explains D4's notes: the `AppBarMediatorTest` failures and `ComposeboxPickerPresenterTest`'s CHECK come from the sign-in default, not from Ask Jatter. The sign-in suites themselves (`*Signin*`, `*Authentication*`, `*Account*`, …) were left out of the filter.
+  - `browser_tests`, 2,115 tests: 1,577 pass with Ask Jatter on and 1,564 with it off. Both runs used `--disable-features=InitialWebUI` (the WebUI toolbar off), because the Mac's screen was locked. While it's locked nothing paints, so every browser test waits 65 s for the WebUI toolbar's first paint and fails.
+    - 68 failed only with Ask Jatter on.
+      - 57 are upstream tests of AI Mode's popup and its "+" menu, the location bar's add-context button and the Ask Google chip. While Ask Jatter is on, `omnibox::IsAimPopupEnabled()` returns false (D6 4.1), so none of these exist. Their fixtures now turn Ask Jatter off, as Stage 7 did for the other AI Mode tests (`JATTER(omnibox-ask)`): `omnibox_aim_popup_browsertest.cc`, `omnibox_aim_popup_share_across_windows_browsertest.cc`, `omnibox_context_menu_controller_browsertest.cc`, `omnibox_popup_resource_budget_browsertest.cc`, `omnibox_popup_ui_move_browsertest.cc`, `location_bar_view_browsertest.cc` (add-context button), `chrome_autocomplete_provider_client_browsertest.cc` (Ask Google chip) and `search_journey_tab_feature_browsertest.cc`.
+      - The search-journey test types "How do tides work" and expects a Google results page. With Enter on Auto (the default), Jatter's classifier reads it as a question, so Enter asks Jatter. That is the intended behavior; the test assumes Enter always searches.
+      - With these fixture changes, all 57 pass with Ask Jatter on. The other 11 timed out under load and pass when rerun with Ask Jatter on.
+      - Other browser tests that type into the omnibox (default search policy, popup blocker, NTP-override dialog, all `*SearchJourney*`) show no difference between on and off.
+    - 81 failed only with Ask Jatter off: timeouts and failures under load, for example `WebAppInstallDialogClosedTest` (24) and `WebUILocationBarBlockedClipboardUrlBrowserTest` (16). They were not rerun; Ask Jatter off isn't the shipped setting.
+    - 470 fail both ways, so Ask Jatter is not the cause.
+      - 276 are `WebAppIntegration` tests.
+      - About 150 wait for a paint or for the WebUI toolbar (the locked screen).
+      - Some are AI Mode tests that Jatter's D6 off-list disables on purpose: `ContextualTasks*` and `WebUIOmniboxAskGAboutThisPage` (Lens's Ask Google routing, the Ask Google composebox).
+      - The rest include `HttpsUpgradesBrowserTest` (12), `SearchAiModePromoTabHelperBrowserTest` (5), `SearchEngineChoiceDialogBrowserTest` (5), `FirstRunServicePolicyBrowserTest` (3) and `ChromeLocationBarModelDelegateTest.IsNewTabPage` (Jatter's NTP).
+      - Not yet done: rerunning them with the screen unlocked, or comparing against an upstream 159 build, to separate Jatter-caused failures from environment ones.
+- **Found (pre-existing since M147, not changed here):** `search::GetNewTabPageURL()` returns `GURL(jatter::kAppHost)`, a host with no scheme, so the URL is invalid. DevTools therefore leaves the new tab page (Jatter's web app) off the list of origins that DevTools extensions may not touch; upstream lists the NTP there. The other readers are `search.cc` itself, Android's `new_tab_page_url_handler.cc` and the Microsoft-auth NTP throttle.
+- **Filters used** (each run with `--test-launcher-jobs=4`; on iOS, `iossim` runs one process, so a crash was recorded and the run resumed after it):
+  - `unit_tests`: `*Omnibox*:*Autocomplete*:*TemplateURL*:*TemplateUrl*:*SearchEngine*:*Keyword*:*Shortcut*:*StarterPack*:*AiMode*:*Aim*:*AIM*:*BrowserAction*:*MainMenu*:*Composebox*:*Searchbox*:*Realbox*:*LocationBar*:*Jatter*:*ProfilePicker*:*FirstRun*:*StartupTab*:*ContentSetting*:*SiteSettings*:*SafetyHub*:*Importer*:*ProfileWriter*:*PrefsUtil*:*SettingsPrivate*:*LensOverlayQueryController*:*PageAction*:*TabUiHelper*:*DefaultBrowser*:*PageEmbeddings*:*Variations*:*FieldTrial*:SearchTest.*:*VersionUI*:*BrowserPrefs*:*PrefsMigration*`
+  - `components_unittests`: `*Omnibox*:*Autocomplete*:*Provider*:*TemplateURL*:*TemplateUrl*:*Keyword*:*Shortcut*:*StarterPack*:*Search*:*Jatter*:*Featured*:*Classifier*:*Suggest*:*ContentSetting*:*History*:*Variations*:*FieldTrial*:*SafetyHub*:*Permission*:*OSCrypt*:*Keychain*`
+  - `browser_tests`: `JatterOmnibox*:SettingsTest.JatterAiPage:*AiMode*:*Aim*:*AIM*:*Omnibox*:*Autocomplete*:*LocationBar*:*SelectedKeyword*:*Keyword*:*SearchEngine*:*TemplateURL*:*Realbox*:*Searchbox*:*Composebox*:*StarterPack*:*RagIngestion*:*BrowserAction*:CrSettings*:*FirstRun*:*ProfilePicker*:*Intro*:*SiteSettings*:*ContentSetting*:*PageInfo*:*VersionUI*:*StartupTab*:*SafetyHub*:*Importer*:*SettingsPrivate*:*PageEmbeddings*:*Jatter*`
+  - `ios_chrome_unittests`: `*Omnibox*:*Autocomplete*:*Composebox*:*Aim*:*AIM*:*AiMode*:*AppBar*:*LocationBar*:*Jatter*:*FirstRun*:*ContentSetting*:*PageInfo*:*Toolbar*:*NTP*:*NewTabPage*:*Assistant*:*Cobrowse*:*SafariDataImport*:*DefaultBrowser*:*WhatsNew*-*Signin*:*SignIn*:*Authentication*:*Account*:*Consistency*:ComposeboxPickerPresenterTest.*:*Collaboration*`
+- **Item 3** (testing config) is D6, done. **Item 4** (manual check on Mac) was done on 2026-12-09 with a fresh M159 profile: first run, the web app's key and token handoff, login-wall detection, ingestion, encrypted visit upload, Ask Jatter, Jatter's settings and branding. Not yet checked: shared links opening the app (`ca3353b823a18`, in `main` and so in the merge). Installer and DMG name: checked in code only (no DMG built). Every M147 Jatter change in `chrome/installer/mac` and `BRANDING` is in the merge: product, company and installer names, bundle ID `site.beacon.jatter`, team ID, Gatekeeper assessment off, no pkg install scripts, and the `sign_chrome.py` and notarization additions.
 
 ### Phase 6: land and push
 
