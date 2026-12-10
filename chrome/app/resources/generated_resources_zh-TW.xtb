@@ -9592,9 +9592,11 @@
 <translation id="1135514386633190357">根據自己的需求更新 Jatter 瀏覽器外觀</translation>
 <translation id="1185390929409005798">自 2025 年 7 月起，Jatter 應用程式已停止在 ChromeOS 裝置上執行。請考慮改用其他應用程式。</translation>
 <translation id="1210408249244585551">獲得 Jatter 最強大的安全防護</translation>
+<translation id="1373920417972778491">如要搭配 macOS 鑰匙圈使用密碼管理工具，請重新啟動 Jatter 並允許存取鑰匙圈。重新啟動之後，會重新開啟所有分頁。</translation>
 <translation id="1408424856066664354">來源不是 Jatter 線上應用程式商店。</translation>
 <translation id="1434576597265838244">系統已將所選資料從 Jatter 和其他同步的裝置中移除。你的 Google 帳戶仍可能保留了其他類型的瀏覽記錄，例如其他 Google 服務中的搜尋和活動記錄 (可前往 <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" /> 查詢)。</translation>
 <translation id="1761418886209624091">要重設設定嗎？</translation>
+<translation id="1771175125230136310">如果 Jatter 發現你的密碼曾在公開的資料侵害事件中外洩，可能會在你登入時建議變更密碼</translation>
 <translation id="1819699729013008287">在 Jatter 中開啟</translation>
 <translation id="1866533250536539252">Jatter 認為你不想收到這個網站的通知，因此會隱藏要求，減少干擾。</translation>
 <translation id="1867938717300283166">有新版 Jatter 可安裝</translation>
@@ -9616,6 +9618,7 @@
 <translation id="2751325613740026489">這個擴充功能違反了 Jatter 線上應用程式商店政策。</translation>
 <translation id="2829829804732446810">透過 Jatter 儲存</translation>
 <translation id="2847084288701455806">點選「自訂 Jatter」</translation>
+<translation id="2883965078654310685">如果 Jatter 發現你的密碼曾在公開資料侵害事件中外洩，Google 密碼管理工具可能會在你登入時建議變更密碼。</translation>
 <translation id="2941522079064297393">使用畫面上的日曆即可輕鬆瀏覽 Google 日曆中的下一個活動。
         <ph name="BREAK" />
         <ph name="BREAK" />
@@ -9623,11 +9626,14 @@
 <translation id="2982782803681823378">Jatter 顏色</translation>
 <translation id="3039715849035491440">2022 年 12 月之後，舊版 Jatter 應用程式將無法在 Mac 裝置上開啟。你可以自行檢查是否有可用的新版本。</translation>
 <translation id="3077316435285478889">Jatter 即時字幕可能無法運作</translation>
+<translation id="3092727893774780353">允許 Jatter 自動變更「<ph name="WEBSITE" />」的密碼</translation>
 <translation id="3168041084425150881">Jatter 應用程式 &gt; <ph name="APP_NAME" /></translation>
+<translation id="3199654330086972381">如果 Jatter 發現你的密碼曾在公開資料侵害事件中外洩，Google 密碼管理工具可能會在你登入時建議變更密碼。<ph name="BEGIN_LINK" />進一步瞭解自動變更密碼的功能<ph name="END_LINK" /></translation>
 <translation id="3200162405353637699">電腦中其他程式所新增的擴充功能可能會變更 Jatter 的運作方式。</translation>
 <translation id="3316937828778470596">(Jatter 錯誤頁面)</translation>
 <translation id="3357027883684822673">2022 年 12 月之後，舊版 Jatter 應用程式將無法在 Windows 裝置上開啟。如要更新至新版本或移除這個應用程式，請與系統管理員聯絡。</translation>
 <translation id="3369448265379599209">探索強化防護，享有 Jatter 最強大的下載項目安全防護機制</translation>
+<translation id="3378444662135202059">Jatter 需要協助才能變更密碼</translation>
 <translation id="3447544291381081918">如要進一步自訂瀏覽器，可以使用 <ph name="BEGIN_LINK1" />Jatter 線上應用程式商店<ph name="END_LINK1" />中的擴充功能</translation>
 <translation id="3483171970783747369">Jatter 目前受到自動測試軟體控制</translation>
 <translation id="3511642839464563239">Jatter 實用訣竅</translation>
@@ -9651,6 +9657,7 @@
         <ph name="BREAK" />
         <ph name="BREAK" />
         你可以透過資訊卡選單管理設定，也可以前往「自訂 Jatter」查看更多選項。</translation>
+<translation id="4420644306058340273">必須先登入帳戶，Jatter 才能完成這項工作</translation>
 <translation id="4457411816901796685">Jatter 應用程式即將遷移至漸進式網頁應用程式。這個 Jatter 應用程式是由貴機構安裝在你的瀏覽器中。如要從「應用程式」清單中開啟漸進式網頁應用程式，請先與系統管理員聯絡，要求對方解除安裝 Jatter 應用程式。於此期間，你可以前往 <ph name="EXTENSION_LAUNCH_URL" />，在網頁上開啟 <ph name="EXTENSION_NAME" />。</translation>
 <translation id="4549138705794736325">要從 Jatter 自動填入功能中移除這項資訊嗎？</translation>
 <translation id="4549250936577166588">下載 Jatter</translation>
@@ -9712,6 +9719,7 @@
 <translation id="7772022194752379308">已刪除 Jatter 資料</translation>
 <translation id="7807391472119003224">目前採用 Jatter 最強大的安全防護機制</translation>
 <translation id="7870508151999878913">Jatter 面板</translation>
+<translation id="7969585368843629592">重新啟動 Jatter</translation>
 <translation id="7978464354593862733">Jatter 正在驗證安裝套件</translation>
 <translation id="8067641145951735763">使用你的<ph name="BEGIN_LINK" />同步通關密語<ph name="END_LINK" />加密同步的資料。系統將不會加密你在 Google Pay 中的付款方式和地址，也不會同步 Jatter 中的瀏覽記錄。</translation>
 <translation id="8219950517453934779">2022 年 12 月之後，舊版 Jatter 應用程式將無法在 Linux 裝置上開啟。你可以自行檢查是否有可用的新版本。</translation>

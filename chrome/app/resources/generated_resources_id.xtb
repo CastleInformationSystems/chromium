@@ -9619,15 +9619,18 @@ Informasi ini dapat mencakup informasi tentang software yang diinstal, file, bro
 <translation id="1135514386633190357">Sesuaikan Jatter untuk memberikan tampilan baru ke browser Anda</translation>
 <translation id="1185390929409005798">Aplikasi Jatter berhenti berjalan di perangkat ChromeOS pada Juli 2025. Pertimbangkan untuk menggunakan aplikasi alternatif.</translation>
 <translation id="1210408249244585551">Dapatkan keamanan terkuat Jatter</translation>
+<translation id="1373920417972778491">Untuk menggunakan Pengelola Sandi dengan Rantai Kunci macOS, luncurkan kembali Jatter dan izinkan akses Rantai Kunci. Tab Anda akan dibuka lagi setelah peluncuran kembali.</translation>
 <translation id="1408424856066664354">Bukan dari Jatter Webstore.</translation>
 <translation id="1434576597265838244">Data yang dipilih telah dihapus dari Jatter dan perangkat yang disinkronkan. Akun Google Anda mungkin memiliki bentuk histori penjelajahan lain seperti penelusuran dan aktivitas dari layanan Google lainnya di <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" />.</translation>
 <translation id="1761418886209624091">Reset setelan?</translation>
+<translation id="1771175125230136310">Jika Jatter menemukan salah satu sandi Anda dalam pelanggaran data publik, Jatter dapat menawarkan untuk mengubah sandi Anda jika Anda sedang login</translation>
 <translation id="1819699729013008287">Buka di Jatter</translation>
 <translation id="1866533250536539252">Jatter menganggap Anda tidak ingin menerima notifikasi dari situs ini. Jadi, permintaan disembunyikan untuk mengurangi gangguan.</translation>
 <translation id="1867938717300283166">Jatter baru tersedia</translation>
 <translation id="1879194217568312051">Setelan Jatter</translation>
 <translation id="1975326099361859235">Aplikasi Jatter versi lama tidak dapat dibuka di perangkat Linux setelah Desember 2022. Hubungi administrator untuk mengupdate ke versi baru atau hapus aplikasi ini.</translation>
 <translation id="200444598065620644">Anda mendapatkan perlindungan keamanan standar. Untuk mendapatkan perlindungan lebih terhadap situs, download, dan ekstensi berbahaya, aktifkan Safe Browsing yang Disempurnakan di setelan Jatter.</translation>
+<translation id="2026063491153255134">Untuk menggunakan Pengelola Sandi dengan sistem operasi Anda, luncurkan kembali Jatter dan izinkan akses ke pengelola sandi komputer. Tab Anda akan dibuka lagi setelah peluncuran kembali.</translation>
 <translation id="2035382819176397302">Jatter &amp;Labs...</translation>
 <translation id="2046069170407349412">Update Jatter secara otomatis untuk semua pengguna</translation>
 <translation id="2152851456585511541">Data yang dikirim ke Google mungkin dilihat oleh petugas peninjau untuk meningkatkan kualitas teknologi AI Jatter</translation>
@@ -9643,6 +9646,7 @@ Informasi ini dapat mencakup informasi tentang software yang diinstal, file, bro
 <translation id="2751325613740026489">Ekstensi ini melanggar kebijakan Jatter Webstore.</translation>
 <translation id="2829829804732446810">Disimpan dari Jatter</translation>
 <translation id="2847084288701455806">Klik "Sesuaikan Jatter"</translation>
+<translation id="2883965078654310685">Jika Jatter menemukan salah satu sandi Anda dalam pelanggaran data publik, Pengelola Sandi Google dapat menawarkan untuk mengubahnya jika Anda sedang login.</translation>
 <translation id="2941522079064297393">Anda melihat kalender untuk memudahkan Anda membuka acara berikutnya di Google Kalender.
         <ph name="BREAK" />
         <ph name="BREAK" />
@@ -9650,11 +9654,14 @@ Informasi ini dapat mencakup informasi tentang software yang diinstal, file, bro
 <translation id="2982782803681823378">Warna Jatter</translation>
 <translation id="3039715849035491440">Aplikasi Jatter versi lama tidak dapat dibuka di perangkat Mac setelah Desember 2022. Anda dapat memeriksa apakah versi baru telah tersedia.</translation>
 <translation id="3077316435285478889">Teks Otomatis Jatter mungkin tidak berfungsi</translation>
+<translation id="3092727893774780353">Izinkan Jatter mengubah otomatis sandi untuk <ph name="WEBSITE" /></translation>
 <translation id="3168041084425150881">Aplikasi Jatter &gt; <ph name="APP_NAME" /></translation>
+<translation id="3199654330086972381">Jika Jatter menemukan salah satu sandi Anda dalam pelanggaran data publik, Pengelola Sandi Google dapat menawarkan untuk mengubah sandi Anda jika Anda sedang login. <ph name="BEGIN_LINK" />Selengkapnya tentang perubahan otomatis sandi<ph name="END_LINK" /></translation>
 <translation id="3200162405353637699">Program lain di komputer Anda menambahkan ekstensi yang dapat mengubah cara kerja Jatter.</translation>
 <translation id="3316937828778470596">(Halaman kesalahan Jatter)</translation>
 <translation id="3357027883684822673">Aplikasi Jatter versi lama tidak dapat dibuka di perangkat Windows setelah Desember 2022. Hubungi administrator untuk mengupdate ke versi baru atau hapus aplikasi ini.</translation>
 <translation id="3369448265379599209">Temukan perlindungan yang ditingkatkan untuk mendapatkan tingkat keamanan tertinggi Jatter untuk hasil download</translation>
+<translation id="3378444662135202059">Jatter perlu bantuan untuk mengubah sandi Anda</translation>
 <translation id="3447544291381081918">Sesuaikan browser Anda lebih lanjut dengan ekstensi dari <ph name="BEGIN_LINK1" />Jatter Web Store<ph name="END_LINK1" /></translation>
 <translation id="3483171970783747369">Jatter sedang dikontrol oleh software uji otomatis</translation>
 <translation id="3511642839464563239">Tips Jatter</translation>
@@ -9681,6 +9688,7 @@ Informasi ini dapat mencakup informasi tentang software yang diinstal, file, bro
         <ph name="BREAK" />
         <ph name="BREAK" />
         Anda dapat mengelola setelan dari menu kartu atau melihat opsi lainnya di Sesuaikan Jatter.</translation>
+<translation id="4420644306058340273">Anda harus login sebelum Jatter dapat menyelesaikan tugas ini</translation>
 <translation id="4457411816901796685">Aplikasi Jatter dimigrasikan ke Progressive Web App. Aplikasi Jatter ini diinstal di browser oleh organisasi Anda. Untuk membuka Progressive Web App dari Daftar aplikasi, hubungi administrator terlebih dahulu dan minta mereka untuk meng-uninstal Aplikasi Jatter. Sementara itu, Anda dapat mengunjungi <ph name="EXTENSION_LAUNCH_URL" /> untuk membuka <ph name="EXTENSION_NAME" /> di web.</translation>
 <translation id="4549138705794736325">Hapus info ini dari isi otomatis Jatter?</translation>
 <translation id="4549250936577166588">Download Jatter</translation>
@@ -9746,6 +9754,7 @@ Informasi ini dapat mencakup informasi tentang software yang diinstal, file, bro
 <translation id="7772022194752379308">Data Jatter berhasil dihapus</translation>
 <translation id="7807391472119003224">Anda memiliki keamanan terkuat Jatter</translation>
 <translation id="7870508151999878913">Panel Jatter</translation>
+<translation id="7969585368843629592">Luncurkan ulang Jatter</translation>
 <translation id="7970407206985139925">{NUM_EXTENSIONS,plural, =1{Hapus atau ganti dengan ekstensi serupa dari <ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" />.}other{Hapus atau ganti dengan ekstensi serupa dari <ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" />}}</translation>
 <translation id="7978464354593862733">Jatter sedang memverifikasi paket penginstalan</translation>
 <translation id="8067641145951735763">Enkripsikan data yang disinkronkan dengan <ph name="BEGIN_LINK" />frasa sandi sinkronisasi<ph name="END_LINK" /> Anda sendiri. Metode pembayaran dan alamat dari Google Pay tidak akan dienkripsi. Histori penjelajahan dari Jatter tidak akan disinkronkan.</translation>

@@ -9602,6 +9602,7 @@ Potrebbero essere incluse informazioni su software installati, file, browser, si
 <translation id="1135514386633190357">Personalizza Jatter per dare un nuovo look al tuo browser</translation>
 <translation id="1185390929409005798">Le app di Jatter non sono più disponibili sui dispositivi ChromeOS da luglio 2025. Prova un'app alternativa.</translation>
 <translation id="1210408249244585551">Usa la funzionalità di sicurezza più efficace di Jatter</translation>
+<translation id="1373920417972778491">Per usare Gestore delle password con il Portachiavi di macOS, riavvia Jatter e consenti l'accesso al Portachiavi. Le schede verranno riaperte dopo il riavvio.</translation>
 <translation id="1408424856066664354">Non dal Jatter Web Store.</translation>
 <translation id="1434576597265838244">I dati selezionati sono stati rimossi da Jatter e dai dispositivi sincronizzati. Il tuo Account Google potrebbe avere altre forme di cronologia di navigazione, ad esempio ricerche e attività, di altri servizi Google all'indirizzo <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" />.</translation>
 <translation id="1761418886209624091">Ripristinare le impostazioni?</translation>
@@ -9611,6 +9612,7 @@ Potrebbero essere incluse informazioni su software installati, file, browser, si
 <translation id="1879194217568312051">Impostazioni di Jatter</translation>
 <translation id="1975326099361859235">Le versioni precedenti delle app di Jatter non si apriranno più sui dispositivi Linux dopo dicembre 2022. Contatta l'amministratore per eseguire l'aggiornamento a una nuova versione o per rimuovere questa app.</translation>
 <translation id="200444598065620644">È attiva la protezione standard. Per aumentare la protezione da estensioni, download e siti web pericolosi, attiva Navigazione sicura avanzata nelle impostazioni di Jatter.</translation>
+<translation id="2026063491153255134">Per usare Gestore delle password con il tuo sistema operativo, riavvia Jatter e consenti l'accesso al gestore delle password del tuo computer. Le schede verranno riaperte dopo il riavvio.</translation>
 <translation id="2035382819176397302">Jatter &amp; Labs...</translation>
 <translation id="2046069170407349412">Aggiorna automaticamente Jatter per tutti gli utenti</translation>
 <translation id="2152851456585511541">I dati inviati a Google potrebbero essere esaminati da revisori per migliorare la tecnologia AI di Jatter</translation>
@@ -9626,6 +9628,7 @@ Potrebbero essere incluse informazioni su software installati, file, browser, si
 <translation id="2751325613740026489">Questa estensione vìola le norme del Jatter Web Store.</translation>
 <translation id="2829829804732446810">Contenuti salvati da Jatter</translation>
 <translation id="2847084288701455806">Fai clic su "Personalizza Jatter"</translation>
+<translation id="2883965078654310685">Se Jatter rileva che una delle tue password è stata compromessa nell'ambito di una violazione dei dati pubblici, Gestore delle password di Google può offrirti di cambiarla automaticamente non appena accedi.</translation>
 <translation id="2941522079064297393">Stai visualizzando il calendario per passare facilmente al prossimo evento in Google Calendar.
         <ph name="BREAK" />
         <ph name="BREAK" />
@@ -9633,11 +9636,14 @@ Potrebbero essere incluse informazioni su software installati, file, browser, si
 <translation id="2982782803681823378">Colori di Jatter</translation>
 <translation id="3039715849035491440">Le versioni precedenti delle app di Jatter non si apriranno più sui dispositivi Mac dopo dicembre 2022. Puoi verificare se è disponibile una nuova versione.</translation>
 <translation id="3077316435285478889">Sottotitoli in tempo reale di Jatter potrebbe non funzionare</translation>
+<translation id="3092727893774780353">Consenti a Jatter di cambiare automaticamente la password per <ph name="WEBSITE" /></translation>
 <translation id="3168041084425150881">App di Jatter &gt; <ph name="APP_NAME" /></translation>
+<translation id="3199654330086972381">Se Jatter rileva che una delle tue password è stata compromessa nell'ambito di una violazione dei dati pubblici, Gestore delle password di Google può offrirti di cambiarla automaticamente se hai eseguito l'accesso. <ph name="BEGIN_LINK" />Scopri di più sulla modifica automatica delle password<ph name="END_LINK" /></translation>
 <translation id="3200162405353637699">Un altro programma sul computer ha aggiunto un'estensione che potrebbe modificare il funzionamento di Jatter.</translation>
 <translation id="3316937828778470596">(pagine di errore Jatter)</translation>
 <translation id="3357027883684822673">Le versioni precedenti delle app di Jatter non si apriranno più sui dispositivi Windows dopo dicembre 2022. Contatta l'amministratore per eseguire l'aggiornamento a una nuova versione o per rimuovere questa app.</translation>
 <translation id="3369448265379599209">Scopri la Protezione avanzata per ottenere il massimo livello di sicurezza di Jatter per i download</translation>
+<translation id="3378444662135202059">Jatter ha bisogno di aiuto per cambiare la password</translation>
 <translation id="3447544291381081918">Personalizza ancora di più il tuo browser con le estensioni del <ph name="BEGIN_LINK1" />Jatter Web Store<ph name="END_LINK1" /></translation>
 <translation id="3483171970783747369">Jatter è controllato da software di test automatizzato</translation>
 <translation id="3511642839464563239">Suggerimento per Jatter</translation>
@@ -9664,6 +9670,7 @@ Potrebbero essere incluse informazioni su software installati, file, browser, si
         <ph name="BREAK" />
         <ph name="BREAK" />
         Puoi gestire le impostazioni dal menu della scheda o visualizzare altre opzioni in Personalizza Jatter.</translation>
+<translation id="4420644306058340273">Devi accedere per consentire a Jatter di completare questa attività</translation>
 <translation id="4457411816901796685">È in corso la migrazione delle app di Jatter alle app web progressive. Questa app di Jatter è stata installata sul tuo browser dalla tua organizzazione. Per aprire l'app web progressiva dall'elenco App, contatta innanzitutto l'amministratore e chiedigli di disinstallare l'app Jatter. Nel frattempo, puoi visitare <ph name="EXTENSION_LAUNCH_URL" /> per aprire <ph name="EXTENSION_NAME" /> sul Web.</translation>
 <translation id="4549138705794736325">Rimuovere queste informazioni dalla compilazione automatica di Jatter?</translation>
 <translation id="4549250936577166588">Scarica Jatter</translation>
@@ -9729,6 +9736,7 @@ Potrebbero essere incluse informazioni su software installati, file, browser, si
 <translation id="7772022194752379308">Dati di Jatter eliminati</translation>
 <translation id="7807391472119003224">Disponi della funzionalità di sicurezza più efficace di Jatter</translation>
 <translation id="7870508151999878913">Riquadri di Jatter</translation>
+<translation id="7969585368843629592">Riavvia Jatter</translation>
 <translation id="7970407206985139925">{NUM_EXTENSIONS,plural, =1{Rimuovila o sostituiscila con estensioni simili dal <ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" />.}other{Rimuovile o sostituiscile con estensioni simili dal <ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" />}}</translation>
 <translation id="7978464354593862733">Jatter sta verificando il bundle di installazione</translation>
 <translation id="8067641145951735763">Cripta i dati sincronizzati con la tua <ph name="BEGIN_LINK" />passphrase di sincronizzazione<ph name="END_LINK" />. I metodi di pagamento e gli indirizzi memorizzati su Google Pay non verranno criptati. La cronologia di navigazione di Jatter non verrà sincronizzata.</translation>

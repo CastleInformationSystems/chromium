@@ -9600,15 +9600,18 @@ Informationen dazu, welche Daten von Google erhoben werden und warum, findest du
 <translation id="1135514386633190357">Personalisiere Jatter nach deinen Vorlieben</translation>
 <translation id="1185390929409005798">Jatter-Apps werden seit Juli 2025 nicht mehr auf ChromeOS-Geräten ausgeführt. Du solltest eine andere App verwenden.</translation>
 <translation id="1210408249244585551">Mehr Sicherheit in Jatter erhalten</translation>
+<translation id="1373920417972778491">Wenn du den Passwortmanager mit dem macOS-Schlüsselbund verwenden möchtest, starte Jatter neu und erlaube den Zugriff auf den Schlüsselbund. Deine Tabs werden nach dem Neustart wieder geöffnet.</translation>
 <translation id="1408424856066664354">Nicht aus dem Jatter Web Store</translation>
 <translation id="1434576597265838244">Die ausgewählten Daten wurden aus Jatter und von synchronisierten Geräten entfernt. Dein Google-Konto weist möglicherweise andere Formen von Browserverläufen wie Suchanfragen und Aktivitäten von anderen Google-Diensten unter <ph name="BEGIN_LINK" />history.google.com<ph name="END_LINK" /> auf.</translation>
 <translation id="1761418886209624091">Einstellungen zurücksetzen?</translation>
+<translation id="1771175125230136310">Sollte Jatter eines deiner Passwörter bei einer öffentlichen Datenpanne finden, wird dir angeboten, dein Passwort zu ändern, sofern du in deinem Konto angemeldet bist</translation>
 <translation id="1819699729013008287">In Jatter öffnen</translation>
 <translation id="1866533250536539252">Jatter geht davon aus, dass du von dieser Website keine Benachrichtigungen erhalten möchtest. Entsprechende Anfragen werden daher nicht angezeigt, um Unterbrechungen zu reduzieren.</translation>
 <translation id="1867938717300283166">Neue Jatter-Version verfügbar</translation>
 <translation id="1879194217568312051">Jatter-Einstellungen</translation>
 <translation id="1975326099361859235">Ältere Versionen von Jatter-Apps können nach Dezember 2022 auf Linux-Geräten nicht mehr geöffnet werden. Du kannst dich an deinen Administrator wenden, um ein Update auf eine neue Version durchführen oder diese App entfernen zu lassen.</translation>
 <translation id="200444598065620644">Du wirst durch die standardmäßigen Sicherheitsfunktionen geschützt. Wenn du das erweiterte Safe Browsing in den Jatter-Einstellungen aktivierst, profitierst du von noch umfangreicherem Schutz gegen schädliche Websites, Downloads und Erweiterungen.</translation>
+<translation id="2026063491153255134">Wenn du den Passwortmanager mit deinem Betriebssystem verwenden möchtest, starte Jatter neu und erlaube den Zugriff auf den Passwortmanager deines Computers. Deine Tabs werden nach dem Neustart wieder geöffnet.</translation>
 <translation id="2035382819176397302">Jatter-&amp;Labs…</translation>
 <translation id="2046069170407349412">Jatter automatisch für alle Nutzer aktualisieren</translation>
 <translation id="2152851456585511541">An Google gesendete Daten können von Prüfern eingesehen werden, um die Technologie der Jatter-KI zu verbessern</translation>
@@ -9624,6 +9627,7 @@ Informationen dazu, welche Daten von Google erhoben werden und warum, findest du
 <translation id="2751325613740026489">Diese Erweiterung verletzt die Jatter Web Store-Richtlinien.</translation>
 <translation id="2829829804732446810">Aus Jatter gespeichert</translation>
 <translation id="2847084288701455806">Klicke auf „Jatter anpassen“</translation>
+<translation id="2883965078654310685">Wenn Jatter eines deiner Passwörter bei einer öffentlichen Datenpanne findet, kann der Google Passwortmanager dir bei der Anmeldung anbieten, es zu ändern.</translation>
 <translation id="2941522079064297393">Du siehst deinen Kalender, damit du leichter deinen nächsten Termin in Google Kalender finden kannst.
         <ph name="BREAK" />
         <ph name="BREAK" />
@@ -9631,11 +9635,14 @@ Informationen dazu, welche Daten von Google erhoben werden und warum, findest du
 <translation id="2982782803681823378">Jatter-Farben</translation>
 <translation id="3039715849035491440">Ältere Versionen von Jatter-Apps können nach Dezember 2022 auf Apple-Geräten nicht mehr geöffnet werden. Du kannst nachsehen, ob eine neue Version verfügbar ist.</translation>
 <translation id="3077316435285478889">Die Jatter-Funktion „Automatische Untertitel“ funktioniert eventuell nicht</translation>
+<translation id="3092727893774780353">Jatter das Passwort für <ph name="WEBSITE" /> automatisch ändern lassen</translation>
 <translation id="3168041084425150881">Jatter-Apps &gt; <ph name="APP_NAME" /></translation>
+<translation id="3199654330086972381">Wenn Jatter eines deiner Passwörter bei einer öffentlichen Datenpanne findet, kann der Google Passwortmanager dir bei der Anmeldung anbieten, dein Passwort zu ändern. <ph name="BEGIN_LINK" />Weitere Informationen zur automatisierten Passwortänderung<ph name="END_LINK" /></translation>
 <translation id="3200162405353637699">Ein anderes Programm auf deinem Computer hat eine Erweiterung hinzugefügt, die sich möglicherweise auf die Funktionsweise von Jatter auswirkt.</translation>
 <translation id="3316937828778470596">(Jatter-Fehlerseiten)</translation>
 <translation id="3357027883684822673">Ältere Versionen von Jatter-Apps können nach Dezember 2022 auf Windows-Geräten nicht mehr geöffnet werden. Du kannst dich an deinen Administrator wenden, um ein Update auf eine neue Version durchführen oder diese App entfernen zu lassen.</translation>
 <translation id="3369448265379599209">Aktiviere den erweiterten Schutz, um bei Downloads in Jatter von einem Höchstmaß an Sicherheit zu profitieren</translation>
+<translation id="3378444662135202059">Jatter benötigt Hilfe beim Ändern deines Passworts</translation>
 <translation id="3447544291381081918">Mit Erweiterungen aus dem <ph name="BEGIN_LINK1" />Jatter Web Store<ph name="END_LINK1" /> kannst du deinen Browser noch weiter personalisieren.</translation>
 <translation id="3483171970783747369">Jatter wird von automatisierter Testsoftware gesteuert</translation>
 <translation id="3511642839464563239">Jatter-Tipp</translation>
@@ -9662,6 +9669,7 @@ Informationen dazu, welche Daten von Google erhoben werden und warum, findest du
         <ph name="BREAK" />
         <ph name="BREAK" />
         Du kannst Einstellungen über das Kartenmenü verwalten oder weitere Optionen unter „Jatter anpassen“ aufrufen.</translation>
+<translation id="4420644306058340273">Du musst dich anmelden, bevor Jatter diese Aufgabe abschließen kann</translation>
 <translation id="4457411816901796685">Jatter-Apps werden zu progressiven Web-Apps migriert. Diese Jatter-App wurde von deiner Organisation in deinem Browser installiert. Wenn du die progressive Web-App über die App-Liste öffnen möchtest, wende dich zuerst an deinen Administrator und bitte ihn, die Jatter-App zu deinstallieren. In der Zwischenzeit kannst du <ph name="EXTENSION_LAUNCH_URL" /> aufrufen, um <ph name="EXTENSION_NAME" /> im Web zu öffnen.</translation>
 <translation id="4549138705794736325">Diese Informationen aus Jatter Autofill entfernen?</translation>
 <translation id="4549250936577166588">Jatter herunterladen</translation>
@@ -9727,6 +9735,7 @@ Informationen dazu, welche Daten von Google erhoben werden und warum, findest du
 <translation id="7772022194752379308">Jatter-Daten gelöscht</translation>
 <translation id="7807391472119003224">Du nutzt den umfangreichen Schutz von Jatter</translation>
 <translation id="7870508151999878913">Jatter-Steuerfelder</translation>
+<translation id="7969585368843629592">Jatter neu starten</translation>
 <translation id="7970407206985139925">{NUM_EXTENSIONS,plural, =1{Entferne sie oder ersetze sie durch ähnliche Erweiterungen aus dem <ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" />.}other{Entferne sie oder ersetze sie durch ähnliche Erweiterungen aus dem <ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" />}}</translation>
 <translation id="7978464354593862733">Jatter prüft das Installationspaket</translation>
 <translation id="8067641145951735763">Alle synchronisierten Daten werden mit meiner eigenen <ph name="BEGIN_LINK" />Passphrase für die Synchronisierung verschlüsselt<ph name="END_LINK" />. Zahlungsmethoden und Adressen bei Google Pay werden nicht verschlüsselt. Der Jatter-Browserverlauf wird nicht synchronisiert.</translation>

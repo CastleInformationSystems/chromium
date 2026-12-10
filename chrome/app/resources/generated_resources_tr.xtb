@@ -9605,15 +9605,18 @@ Yüklü yazılımlar, dosyalar, tarayıcınız, cihazın işletim sistemi ve IP 
 <translation id="1135514386633190357">Tarayıcınıza yeni bir görünüm kazandırmak için Jatter'u özelleştirin</translation>
 <translation id="1185390929409005798">ChromeOS cihazlarında Jatter uygulamalarının çalışması Temmuz 2025'ten itibaren durdurulmuştur. Başka bir uygulamayı deneyin.</translation>
 <translation id="1210408249244585551">Jatter’un en güçlü güvenlik özelliklerinden faydalanın</translation>
+<translation id="1373920417972778491">Şifre Yöneticisi'ni macOS Anahtar Zinciri ile kullanmak için Jatter'u yeniden başlatıp Anahtar Zinciri'ne erişim izni verin. Jatter yeniden başlatıldıktan sonra sekmeleriniz tekrar açılır.</translation>
 <translation id="1408424856066664354">Jatter Web Mağazası'ndan değil.</translation>
 <translation id="1434576597265838244">Seçilen veriler Jatter'dan ve senkronize edilen cihazlardan kaldırıldı. <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" /> adresinde, diğer Google hizmetlerinden yapılan aramalar ve etkinlikler gibi Google Hesabınızla ilişkili başka biçimlerde tarama geçmişi bulunabilir.</translation>
 <translation id="1761418886209624091">Ayarlar sıfırlansın mı?</translation>
+<translation id="1771175125230136310">Jatter, şifrelerinizden birinin herkese açık bir veri ihlalinde yer aldığını tespit ederse ve oturumunuz açıksa şifrenizi sizin için değiştirmeyi önerebilir</translation>
 <translation id="1819699729013008287">Jatter'da aç</translation>
 <translation id="1866533250536539252">Jatter, bu siteden bildirim almak istemediğinizi düşünüyor. Bu nedenle, dikkatinizi dağıtmamak için istekler gizleniyor.</translation>
 <translation id="1867938717300283166">Yeni Jatter kullanılabilir</translation>
 <translation id="1879194217568312051">Jatter ayarları</translation>
 <translation id="1975326099361859235">Jatter Uygulamalarının eski sürümleri Aralık 2022'den sonra Linux cihazlarda açılmayacaktır. Yeni sürüme güncellemek veya bu uygulamayı kaldırmak için yöneticinizle iletişime geçin.</translation>
 <translation id="200444598065620644">Standart güvenlik korumasına sahipsiniz. Tehlikeli web siteleri, indirmeler ve uzantılara karşı daha fazla koruma elde etmek için Jatter ayarlarında Gelişmiş Güvenli Tarama'yı etkinleştirin.</translation>
+<translation id="2026063491153255134">Şifre Yöneticisi'ni işletim sisteminizle kullanmak için Jatter'u yeniden başlatıp bilgisayarınızın şifre yöneticisine erişim izni verin. Jatter yeniden başlatıldıktan sonra sekmeleriniz tekrar açılır.</translation>
 <translation id="2035382819176397302">Jatter &amp;Labs...</translation>
 <translation id="2046069170407349412">Tüm kullanıcılar için Jatter'u otomatik olarak güncelle</translation>
 <translation id="2152851456585511541">Google'a gönderilen veriler, Jatter yapay zeka teknolojisinin geliştirilmesi için inceleme uzmanları tarafından görüntülenebilir.</translation>
@@ -9629,6 +9632,7 @@ Yüklü yazılımlar, dosyalar, tarayıcınız, cihazın işletim sistemi ve IP 
 <translation id="2751325613740026489">Bu uzantı Jatter Web Mağazası politikasını ihlal ediyor.</translation>
 <translation id="2829829804732446810">Jatter'dan kaydedilenler</translation>
 <translation id="2847084288701455806">"Jatter'u Özelleştir"i tıklayın</translation>
+<translation id="2883965078654310685">Jatter, şifrelerinizden birinin herkese açık veri ihlalinde yer aldığını tespit ederse ve oturumunuz açıksa Google Şifre Yöneticisi şifrenizi sizin için değiştirmeyi önerebilir.</translation>
 <translation id="2941522079064297393">Takviminiz, Google Takvim'de bir sonraki etkinliğinize kolayca gitmenize yardımcı olmak için gösteriliyor.
         <ph name="BREAK" />
         <ph name="BREAK" />
@@ -9636,11 +9640,14 @@ Yüklü yazılımlar, dosyalar, tarayıcınız, cihazın işletim sistemi ve IP 
 <translation id="2982782803681823378">Jatter Renkleri</translation>
 <translation id="3039715849035491440">Jatter Uygulamalarının eski sürümleri Aralık 2022'den sonra Mac cihazlarda açılmayacaktır. Yeni bir sürümün olup olmadığını kontrol edebilirsiniz.</translation>
 <translation id="3077316435285478889">Jatter Canlı Altyazı işlevi çalışmayabilir</translation>
+<translation id="3092727893774780353">Jatter'un <ph name="WEBSITE" /> web sitesinin şifresini otomatik olarak değiştirmesine izin verir</translation>
 <translation id="3168041084425150881">Jatter Uygulamaları &gt; <ph name="APP_NAME" /></translation>
+<translation id="3199654330086972381">Jatter, şifrelerinizden birinin herkese açık veri ihlalinde yer aldığını tespit ederse ve oturumunuz açıksa Google Şifre Yöneticisi şifrenizi sizin için değiştirmeyi önerebilir. <ph name="BEGIN_LINK" />Otomatik şifre değişikliği hakkında daha fazla bilgi edinin<ph name="END_LINK" />.</translation>
 <translation id="3200162405353637699">Bilgisayarınızdaki başka bir program, Jatter'un çalışma şeklini değiştirebilecek bir uzantı ekledi.</translation>
 <translation id="3316937828778470596">(Jatter hata sayfaları)</translation>
 <translation id="3357027883684822673">Jatter Uygulamalarının eski sürümleri Aralık 2022'den sonra Windows cihazlarda açılmayacaktır. Yeni sürüme güncellemek veya bu uygulamayı kaldırmak için yöneticinizle iletişime geçin.</translation>
 <translation id="3369448265379599209">İndirme işlemlerinde Jatter'un en yüksek güvenlik düzeyinden yararlanmak için gelişmiş korumayı keşfedin</translation>
+<translation id="3378444662135202059">Jatter'un şifrenizi değiştirmesi için yardıma ihtiyacı var</translation>
 <translation id="3447544291381081918"><ph name="BEGIN_LINK1" />Jatter Web Mağazası<ph name="END_LINK1" />'ndaki uzantıları kullanarak tarayıcınızı daha fazla özelleştirin</translation>
 <translation id="3483171970783747369">Jatter otomatik test yazılımı tarafından kontrol ediliyor</translation>
 <translation id="3511642839464563239">Jatter ipucu</translation>
@@ -9664,6 +9671,7 @@ Yüklü yazılımlar, dosyalar, tarayıcınız, cihazın işletim sistemi ve IP 
         <ph name="BREAK" />
         <ph name="BREAK" />
         Ayarları kart menüsünden yönetebilir veya Jatter'u Özelleştir bölümünden daha fazla seçeneğe erişebilirsiniz.</translation>
+<translation id="4420644306058340273">Jatter'un bu görevi tamamlayabilmesi için oturum açmanız gerekir</translation>
 <translation id="4457411816901796685">Jatter uygulamaları, progresif web uygulamalarına (pwa) taşınıyor. Bu Jatter uygulaması, kuruluşunuz tarafından tarayıcınıza yüklenmiş. Uygulamalar listesinden progresif web uygulamasını (pwa) açmak için öncelikle yöneticinizle iletişime geçip Jatter uygulamasını kaldırmasını isteyin. Dilerseniz <ph name="EXTENSION_NAME" /> uzantısını web'de açmak için <ph name="EXTENSION_LAUNCH_URL" /> adresini ziyaret edebilirsiniz.</translation>
 <translation id="4549138705794736325">Bu bilgiler, Jatter otomatik doldurma özelliğinden kaldırılsın mı?</translation>
 <translation id="4549250936577166588">Jatter'u indir</translation>
@@ -9725,6 +9733,7 @@ Yüklü yazılımlar, dosyalar, tarayıcınız, cihazın işletim sistemi ve IP 
 <translation id="7772022194752379308">Jatter verileri silindi</translation>
 <translation id="7807391472119003224">Jatter'un en güçlü güvenlik avantajına sahipsiniz</translation>
 <translation id="7870508151999878913">Jatter Panelleri</translation>
+<translation id="7969585368843629592">Jatter'u Yeniden Başlat</translation>
 <translation id="7978464354593862733">Jatter, yükleme paketini doğruluyor</translation>
 <translation id="8067641145951735763">Senkronize edilen verileri kendi <ph name="BEGIN_LINK" />senkronizasyon parolanızla<ph name="END_LINK" /> şifreleyin. Google Pay'deki ödeme yöntemleri ve adresler şifrelenmez. Jatter'daki tarama geçmişi senkronize edilmez.</translation>
 <translation id="8219950517453934779">Jatter Uygulamalarının eski sürümleri Aralık 2022'den sonra Linux cihazlarda açılmayacaktır. Yeni bir sürümün olup olmadığını kontrol edebilirsiniz.</translation>

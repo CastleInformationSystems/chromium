@@ -9626,12 +9626,14 @@ Isso pode incluir informações sobre softwares instalados, arquivos, seu navega
 <translation id="1408424856066664354">Não foi feita a partir da Jatter Web Store.</translation>
 <translation id="1434576597265838244">Os dados selecionados foram removidos do Jatter e dos dispositivos sincronizados. É possível que sua Conta do Google tenha outras formas de histórico de navegação, como pesquisas e atividades de outros serviços do Google em <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" />.</translation>
 <translation id="1761418886209624091">Redefinir configurações?</translation>
+<translation id="1771175125230136310">Se o Jatter encontrar uma das suas senhas em um vazamento de dados público, ele poderá oferecer a opção de mudar a senha se você estiver com a conta conectada</translation>
 <translation id="1819699729013008287">Abrir no Jatter</translation>
 <translation id="1866533250536539252">O Jatter acredita que você não quer receber notificações deste site. Por isso, as solicitações foram ocultadas para reduzir as interrupções.</translation>
 <translation id="1867938717300283166">Novo Jatter disponível</translation>
 <translation id="1879194217568312051">Configurações do Jatter</translation>
 <translation id="1975326099361859235">Depois de dezembro de 2022, não vai mais ser possível abrir as versões antigas dos apps do Jatter em dispositivos Linux. Entre em contato com seu administrador para instalar uma nova versão ou remover esse app.</translation>
 <translation id="200444598065620644">Você está usando a segurança padrão. Para ter mais proteção contra sites, extensões e downloads perigosos, ative o recurso Navegação segura com proteção reforçada nas configurações do Jatter.</translation>
+<translation id="2026063491153255134">Para usar o Gerenciador de senhas com seu sistema operacional, reinicie o Jatter e permita o acesso ao gerenciador de senhas do computador. Suas guias serão reabertas após a reinicialização.</translation>
 <translation id="2035382819176397302">Jatter e Labs…</translation>
 <translation id="2046069170407349412">Atualizar automaticamente o Jatter para todos os usuários</translation>
 <translation id="2152851456585511541">Os dados enviados ao Google podem ser conferidos por revisores humanos para melhorar a tecnologia de IA do Jatter</translation>
@@ -9647,6 +9649,7 @@ Isso pode incluir informações sobre softwares instalados, arquivos, seu navega
 <translation id="2751325613740026489">Esta extensão viola a política da Jatter Web Store.</translation>
 <translation id="2829829804732446810">Salvo do Jatter</translation>
 <translation id="2847084288701455806">Clique em "Personalizar o Jatter"</translation>
+<translation id="2883965078654310685">Se o Jatter encontrar uma das suas senhas em um vazamento de dados público, o Gerenciador de Senhas do Google poderá oferecer a opção de mudá-la se você estiver com a conta conectada.</translation>
 <translation id="2941522079064297393">Você está vendo sua agenda para navegar com facilidade até o próximo evento no Google Agenda.
         <ph name="BREAK" />
         <ph name="BREAK" />
@@ -9654,11 +9657,14 @@ Isso pode incluir informações sobre softwares instalados, arquivos, seu navega
 <translation id="2982782803681823378">Cores do Jatter</translation>
 <translation id="3039715849035491440">Depois de dezembro de 2022, não vai mais ser possível abrir as versões antigas dos apps do Jatter em dispositivos Mac. Verifique se há uma nova versão disponível.</translation>
 <translation id="3077316435285478889">A legenda instantânea do Jatter pode não funcionar</translation>
+<translation id="3092727893774780353">Permita que o Jatter mude a senha de <ph name="WEBSITE" /> de forma automática</translation>
 <translation id="3168041084425150881">Apps do Jatter &gt; <ph name="APP_NAME" /></translation>
+<translation id="3199654330086972381">Se o Jatter encontrar uma das suas senhas em uma violação de dados pública, o Gerenciador de Senhas do Google poderá oferecer a opção de mudar a senha se você estiver com a conta conectada. <ph name="BEGIN_LINK" />Mais informações sobre a mudança automatizada de senha<ph name="END_LINK" /></translation>
 <translation id="3200162405353637699">Outro programa em seu computador adicionou uma extensão que pode mudar a forma como o Jatter funciona.</translation>
 <translation id="3316937828778470596">Páginas de erro do Jatter</translation>
 <translation id="3357027883684822673">Depois de dezembro de 2022, não vai mais ser possível abrir as versões antigas dos apps do Jatter em dispositivos Windows. Entre em contato com seu administrador para instalar uma nova versão ou remover esse app.</translation>
 <translation id="3369448265379599209">Conheça a proteção reforçada e tenha o nível mais alto de segurança para downloads do Jatter</translation>
+<translation id="3378444662135202059">O Jatter precisa de ajuda para mudar sua senha</translation>
 <translation id="3447544291381081918">Personalize ainda mais seu navegador com extensões da <ph name="BEGIN_LINK1" />Jatter Web Store<ph name="END_LINK1" /></translation>
 <translation id="3483171970783747369">O Jatter está sendo controlado por um software de teste automatizado</translation>
 <translation id="3511642839464563239">Dica do Jatter</translation>
@@ -9685,6 +9691,7 @@ Isso pode incluir informações sobre softwares instalados, arquivos, seu navega
         <ph name="BREAK" />
         <ph name="BREAK" />
         É possível gerenciar as configurações no menu do card ou ver mais opções em "Personalizar o Jatter".</translation>
+<translation id="4420644306058340273">Você precisa fazer login para que o Jatter conclua esta tarefa</translation>
 <translation id="4457411816901796685">Os apps do Jatter estão migrando para App Web Progressivos. Este app do Jatter foi instalado no navegador pela sua organização. Para abrir o App Web Progressivo na página "Detalhes do app", primeiro entre em contato com o administrador e peça para desinstalar o app do Jatter. Enquanto isso, você pode acessar <ph name="EXTENSION_LAUNCH_URL" /> para abrir a extensão <ph name="EXTENSION_NAME" /> na Web.</translation>
 <translation id="4549138705794736325">Remover essas informações do preenchimento automático do Jatter?</translation>
 <translation id="4549250936577166588">Baixe o Jatter</translation>
@@ -9749,6 +9756,7 @@ Isso pode incluir informações sobre softwares instalados, arquivos, seu navega
 <translation id="7772022194752379308">Dados do Jatter excluídos</translation>
 <translation id="7807391472119003224">Você tem o nível mais alto de segurança do Jatter</translation>
 <translation id="7870508151999878913">Painéis do Jatter</translation>
+<translation id="7969585368843629592">Reiniciar Jatter</translation>
 <translation id="7970407206985139925">{NUM_EXTENSIONS,plural, =1{Remova ou substitua por extensões semelhantes da <ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" />}one{Remova ou substitua por extensões semelhantes da <ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" />}other{Remova ou substitua por extensões semelhantes da <ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" />}}</translation>
 <translation id="7978464354593862733">O Jatter está verificando o pacote de instalação</translation>
 <translation id="8067641145951735763">Criptografar dados sincronizados com a <ph name="BEGIN_LINK" />senha longa de sincronização<ph name="END_LINK" />. As formas de pagamento e os endereços do Google Pay não vão ser criptografados. O histórico de navegação do Jatter não será sincronizado.</translation>

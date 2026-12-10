@@ -9606,15 +9606,18 @@ Consulta máis información sobre os datos que recompila Google e por que o fai 
 <translation id="1135514386633190357">Personaliza Jatter para darlle outro aire ao navegador</translation>
 <translation id="1185390929409005798">As aplicacións de Jatter deixaron de funcionar en dispositivos ChromeOS en xullo de 2025. Recomendámosche usar unha aplicación alternativa.</translation>
 <translation id="1210408249244585551">Goza da máxima seguranza de Jatter</translation>
+<translation id="1373920417972778491">Para poder usar o xestor de contrasinais con MacOS Keychain, reinicia Jatter e dálle acceso a Keychain. Despois do reinicio volverán abrirse as pestanas.</translation>
 <translation id="1408424856066664354">Non procede de Jatter Web Store.</translation>
 <translation id="1434576597265838244">Os datos seleccionados elimináronse de Jatter e dos dispositivos sincronizados. É posible que a túa conta de Google teña outras formas do historial de navegación, como buscas e actividade doutros servizos de Google, en <ph name="BEGIN_LINK" />history.google.com<ph name="END_LINK" />.</translation>
 <translation id="1761418886209624091">Queres restablecer a configuración?</translation>
+<translation id="1771175125230136310">Se Jatter detecta que un dos teus contrasinais se fixo público debido a unha violación da seguranza dos datos, pódeche ofrecer cambialo se tes a sesión iniciada</translation>
 <translation id="1819699729013008287">Abrir en Jatter</translation>
 <translation id="1866533250536539252">Jatter cre que non queres notificacións deste sitio. Polo que as solicitudes se ocultan para reducir as interrupcións.</translation>
 <translation id="1867938717300283166">Nova versión de Jatter dispoñible</translation>
 <translation id="1879194217568312051">Configuración de Jatter</translation>
 <translation id="1975326099361859235">As versións antigas das aplicacións de Jatter non se poderán abrir nos dispositivos Linux despois de decembro de 2022. Ponte en contacto co teu administrador para actualizar esta aplicación a unha versión nova ou quitala.</translation>
 <translation id="200444598065620644">Contas cun sistema de seguranza estándar. Para obter unha maior protección fronte a sitios web, descargas e extensións perigosos, activa Navegación segura mellorada na configuración de Jatter.</translation>
+<translation id="2026063491153255134">Para poder usar o xestor de contrasinais co teu sistema operativo, reinicia Jatter e permite o acceso ao xestor de contrasinais do teu ordenador. Despois do reinicio volverán abrirse as pestanas.</translation>
 <translation id="2035382819176397302">Jatter &amp;Labs...</translation>
 <translation id="2046069170407349412">Actualizar Jatter para todos os usuarios automaticamente</translation>
 <translation id="2152851456585511541">Co fin de mellorar a tecnoloxía de IA de Jatter, os datos que se envíen a Google poden someterse a un proceso de revisión por parte do noso equipo</translation>
@@ -9630,6 +9633,7 @@ Consulta máis información sobre os datos que recompila Google e por que o fai 
 <translation id="2751325613740026489">Esta extensión infrinxe a política de Jatter Web Store.</translation>
 <translation id="2829829804732446810">Gardado desde Jatter</translation>
 <translation id="2847084288701455806">Fai clic en Personalizar Jatter</translation>
+<translation id="2883965078654310685">Se Jatter detecta un dos teus contrasinais nunha violación da seguranza dos datos, o xestor de contrasinais de Google pode ofrecerche a opción de cambialo por ti se tes a sesión iniciada.</translation>
 <translation id="2941522079064297393">Estáseche mostrando o teu calendario para que poidas navegar facilmente ao seguinte evento en Google Calendar.
         <ph name="BREAK" />
         <ph name="BREAK" />
@@ -9637,11 +9641,14 @@ Consulta máis información sobre os datos que recompila Google e por que o fai 
 <translation id="2982782803681823378">Cores de Jatter</translation>
 <translation id="3039715849035491440">As versións antigas das aplicacións de Jatter non se poderán abrir nos dispositivos Mac despois de decembro de 2022. Podes comprobar se hai unha nova versión dispoñible.</translation>
 <translation id="3077316435285478889">É posible que os Subtítulos instantáneos de Jatter non funcionen</translation>
+<translation id="3092727893774780353">Permite que Jatter cambie automaticamente o contrasinal de <ph name="WEBSITE" /></translation>
 <translation id="3168041084425150881">Aplicacións de Jatter &gt; <ph name="APP_NAME" /></translation>
+<translation id="3199654330086972381">Se Jatter detecta un dos teus contrasinais nunha violación da seguranza dos datos, o xestor de contrasinais de Google pode ofrecerche a opción de cambialo por ti se tes a sesión iniciada. <ph name="BEGIN_LINK" />Máis información sobre o cambio de contrasinal automatizado<ph name="END_LINK" /></translation>
 <translation id="3200162405353637699">Outro programa do teu ordenador engadiu unha extensión que pode cambiar o funcionamento de Jatter.</translation>
 <translation id="3316937828778470596">(Páxinas de erro de Jatter)</translation>
 <translation id="3357027883684822673">As versións antigas das aplicacións de Jatter non se poderán abrir nos dispositivos Windows despois de decembro de 2022. Ponte en contacto co teu administrador para actualizar esta aplicación a unha versión nova ou quitala.</translation>
 <translation id="3369448265379599209">Descubre a protección mellorada para dispor do máximo nivel de seguranza de Jatter nas descargas</translation>
+<translation id="3378444662135202059">Jatter necesita axuda para cambiar o contrasinal</translation>
 <translation id="3447544291381081918">Personaliza o navegador máis con extensións de <ph name="BEGIN_LINK1" />Jatter Web Store<ph name="END_LINK1" /></translation>
 <translation id="3483171970783747369">Un software de probas automatizadas está controlando Jatter</translation>
 <translation id="3511642839464563239">Consello de Jatter</translation>
@@ -9668,6 +9675,7 @@ Podes xestionar a configuración desde o menú da tarxeta ou ver máis opcións 
         <ph name="BREAK" />
 <ph name="BREAK" />
 Podes xestionar a configuración desde o menú da tarxeta ou ver máis opcións en Personalizar Jatter.</translation>
+<translation id="4420644306058340273">Cómpre que inicies sesión para que Jatter poida rematar esta tarefa</translation>
 <translation id="4457411816901796685">As aplicacións de Jatter pasarán a ser aplicacións web progresivas. A túa organización instalou esta aplicación de Jatter no teu navegador. Para abrir a aplicación web progresiva desde a lista de aplicacións, primeiro ponte en contacto co teu administrador e pídelle que desinstale a aplicación de Jatter. Mentres, podes acceder a <ph name="EXTENSION_LAUNCH_URL" /> para abrir <ph name="EXTENSION_NAME" /> na Web.</translation>
 <translation id="4549138705794736325">Queres quitar esta información da función de autocompletar de Jatter?</translation>
 <translation id="4549250936577166588">Descargar Jatter</translation>
@@ -9733,6 +9741,7 @@ Podes xestionar a configuración desde o menú da tarxeta ou ver máis opcións 
 <translation id="7772022194752379308">Datos de Jatter eliminados</translation>
 <translation id="7807391472119003224">Contas coa máxima seguranza de Jatter</translation>
 <translation id="7870508151999878913">Paneis de Jatter</translation>
+<translation id="7969585368843629592">Reiniciar Jatter</translation>
 <translation id="7970407206985139925">{NUM_EXTENSIONS,plural, =1{Quítaa ou substitúea por outra similar de <ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" />}other{Quítaas ou substitúeas por outras similares de <ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" />.}}</translation>
 <translation id="7978464354593862733">Jatter está verificando o paquete de instalación</translation>
 <translation id="8067641145951735763">Encriptar datos sincronizados coa túa propia <ph name="BEGIN_LINK" />frase de acceso de sincronización<ph name="END_LINK" />. Non se encriptarán os métodos de pago nin os enderezos de Google Pay. Non se sincronizará o historial de navegación de Jatter.</translation>

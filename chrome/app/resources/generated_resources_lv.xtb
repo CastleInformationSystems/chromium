@@ -9605,15 +9605,18 @@ Tā var ietvert informāciju par ierīcē instalēto programmatūru, failiem, p�
 <translation id="1135514386633190357">Pielāgojiet pārlūku Jatter, lai piešķirtu tam jaunu izskatu.</translation>
 <translation id="1185390929409005798">2025. gada jūlijā ChromeOS ierīcēs tika pārtraukta Jatter lietotņu darbība. Ieteicams izmantot citu lietotni.</translation>
 <translation id="1210408249244585551">Visaugstākais Jatter drošības līmenis</translation>
+<translation id="1373920417972778491">Lai izmantotu paroļu pārvaldnieku ar macOS sistēmu Keychain, atkārtoti palaidiet pārlūku Jatter un atļaujiet piekļuvi sistēmai Keychain. Jūsu cilnes tiks atkal atvērtas pēc atkārtotas palaišanas.</translation>
 <translation id="1408424856066664354">Nav iegūts no Jatter interneta veikala.</translation>
 <translation id="1434576597265838244">Atlasītie dati ir noņemti no pārlūka Jatter un sinhronizētajām ierīcēm. Jūsu Google kontam vietnē <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" /> var būt cita veida pārlūkošanas vēstures dati, piemēram, meklēšanas vaicājumi un darbības citos Google pakalpojumos.</translation>
 <translation id="1761418886209624091">Vai atiestatīt iestatījumus?</translation>
+<translation id="1771175125230136310">Ja pārlūkā Jatter tiek konstatēts, ka kāda no jūsu parolēm ir iekļauta publiskā datu aizsardzības pārkāpumā, pierakstoties var tikt piedāvāts nomainīt attiecīgo paroli.</translation>
 <translation id="1819699729013008287">Atvērt pārlūkā Jatter</translation>
 <translation id="1866533250536539252">Jatter uzskata, ka jūs nevēlaties saņemt paziņojumus no šīs vietnes. Tādēļ pieprasījumi tiek paslēpti, lai samazinātu traucējumus.</translation>
 <translation id="1867938717300283166">Pieejama jauna Jatter versija</translation>
 <translation id="1879194217568312051">Jatter iestatījumi</translation>
 <translation id="1975326099361859235">Pēc 2022. gada decembra Jatter lietotņu iepriekšējās versijas netiks atvērtas Linux ierīcēs. Sazinieties ar administratoru, lai atjauninātu šo lietotni uz jaunu versiju vai noņemtu to.</translation>
 <translation id="200444598065620644">Jūs saņemat standarta aizsardzību. Lai uzlabotu aizsardzību pret bīstamām tīmekļa vietnēm, lejupielādēm un paplašinājumiem, Jatter iestatījumos ieslēdziet funkciju “Droša pārlūkošana ar papildu aizsardzību”.</translation>
+<translation id="2026063491153255134">Lai izmantotu paroļu pārvaldnieku ar savu operētājsistēmu, atkārtoti palaidiet pārlūku Jatter un atļaujiet piekļuvi datora paroļu pārvaldniekam. Jūsu cilnes tiks atkal atvērtas pēc atkārtotas palaišanas.</translation>
 <translation id="2035382819176397302">Jatter &amp;laboratorijas…</translation>
 <translation id="2046069170407349412">Automātiski atjaunināt pārlūku Jatter visiem lietotājiem</translation>
 <translation id="2152851456585511541">Google serveriem nosūtītos datus var skatīt pārskatītāji, lai uzlabotu Jatter MI tehnoloģijas.</translation>
@@ -9629,6 +9632,7 @@ Tā var ietvert informāciju par ierīcē instalēto programmatūru, failiem, p�
 <translation id="2751325613740026489">Šis paplašinājums pārkāpj Jatter interneta veikala politiku.</translation>
 <translation id="2829829804732446810">Saglabāti no Jatter</translation>
 <translation id="2847084288701455806">Noklikšķiniet uz “Pielāgot pārlūkprogrammu Jatter”.</translation>
+<translation id="2883965078654310685">Ja pārlūkā Jatter tiek konstatēts, ka kāda no jūsu parolēm ir atklāta publiska datu aizsardzības pārkāpuma dēļ, un ja ir veikta pierakstīšanās, Google paroļu pārvaldnieks var piedāvāt nomainīt attiecīgo paroli.</translation>
 <translation id="2941522079064297393">Kalendārs tiek rādīts, lai jūs varētu ērti pāriet uz nākamo pasākumu Google kalendārā.
         <ph name="BREAK" />
         <ph name="BREAK" />
@@ -9636,11 +9640,14 @@ Tā var ietvert informāciju par ierīcē instalēto programmatūru, failiem, p�
 <translation id="2982782803681823378">Jatter krāsas</translation>
 <translation id="3039715849035491440">Pēc 2022. gada decembra Jatter lietotņu iepriekšējās versijas netiks atvērtas Mac ierīcēs. Varat pārbaudīt, vai ir pieejama jauna versija.</translation>
 <translation id="3077316435285478889">Iespējams, nedarbosies Jatter subtitri reāllaikā</translation>
+<translation id="3092727893774780353">Ļaujiet pārlūkam Jatter automātiski mainīt paroli vietnei <ph name="WEBSITE" /></translation>
 <translation id="3168041084425150881">Jatter lietotnes &gt; <ph name="APP_NAME" /></translation>
+<translation id="3199654330086972381">Ja pārlūkā Jatter tiek konstatēts, ka kāda no jūsu parolēm ir atklāta publiska datu aizsardzības pārkāpuma dēļ, un ja esat pierakstījies, Google paroļu pārvaldnieks var piedāvāt nomainīt attiecīgo paroli. <ph name="BEGIN_LINK" />Plašāka informācija par automatizētu paroles maiņu<ph name="END_LINK" /></translation>
 <translation id="3200162405353637699">Cita datorā instalēta programma ir izraisījusi tāda paplašinājuma pievienošanu, kas var ietekmēt pārlūkprogrammas Jatter darbību.</translation>
 <translation id="3316937828778470596">(Jatter kļūdu lapas)</translation>
 <translation id="3357027883684822673">Pēc 2022. gada decembra Jatter lietotņu iepriekšējās versijas netiks atvērtas Windows ierīcēs. Sazinieties ar administratoru, lai atjauninātu šo lietotni uz jaunu versiju vai noņemtu to.</translation>
 <translation id="3369448265379599209">Izmantojiet uzlabotu aizsardzību, kas nodrošina augstākā līmeņa drošību lejupielādēm pārlūkā Jatter</translation>
+<translation id="3378444662135202059">Pārlūkam Jatter nepieciešama palīdzība saistībā ar paroles nomaiņu</translation>
 <translation id="3447544291381081918">Pielāgojiet pārlūkprogrammu vēl vairāk, izmantojot veikalā <ph name="BEGIN_LINK1" />Jatter Web Store<ph name="END_LINK1" /> pieejamos paplašinājumus.</translation>
 <translation id="3483171970783747369">Pārlūks Jatter tiek kontrolēts, izmantojot automatizētas pārbaudes programmatūru.</translation>
 <translation id="3511642839464563239">Jatter padoms</translation>
@@ -9664,6 +9671,7 @@ Tā var ietvert informāciju par ierīcē instalēto programmatūru, failiem, p�
         <ph name="BREAK" />
         <ph name="BREAK" />
         Varat pārvaldīt iestatījumus, izmantojot kartītes izvēlni, vai skatīt citas opcijas sadaļā “Jatter pielāgošana”.</translation>
+<translation id="4420644306058340273">Lai pārlūkā Jatter varētu pabeigt šo uzdevumu, jums vispirms ir jāpierakstās.</translation>
 <translation id="4457411816901796685">Jatter lietotnes tiek migrētas uz progresīvajām tīmekļa lietotnēm. Šo Jatter lietotni jūsu pārlūkā instalēja jūsu organizācija. Lai lietotņu sarakstā atvērtu progresīvo tīmekļa lietotni, vispirms sazinieties ar administratoru un lūdziet atinstalēt Jatter lietotni. Tikmēr varat apmeklēt vietni <ph name="EXTENSION_LAUNCH_URL" />, lai paplašinājumu <ph name="EXTENSION_NAME" /> atvērtu tīmeklī.</translation>
 <translation id="4549138705794736325">Vai noņemt šo informāciju no Jatter automātiskās aizpildes?</translation>
 <translation id="4549250936577166588">Lejupielādēt Jatter</translation>
@@ -9725,6 +9733,7 @@ Tā var ietvert informāciju par ierīcē instalēto programmatūru, failiem, p�
 <translation id="7772022194752379308">Jatter dati ir izdzēsti</translation>
 <translation id="7807391472119003224">Jūs izmantojat Jatter visaugstāko drošības līmeni</translation>
 <translation id="7870508151999878913">Jatter paneļi</translation>
+<translation id="7969585368843629592">Restartēt Jatter</translation>
 <translation id="7978464354593862733">Pārlūkā Jatter tiek verificēts instalēšanas komplekts</translation>
 <translation id="8067641145951735763">Šifrējiet sinhronizētos datus, izmantojot savu <ph name="BEGIN_LINK" />sinhronizācijas ieejas frāzi<ph name="END_LINK" />. Maksājuma veidi un adreses no pakalpojuma Google Pay netiks šifrētas. Pārlūkā Jatter saglabātā pārlūkošanas vēsture netiks sinhronizēta.</translation>
 <translation id="8219950517453934779">Pēc 2022. gada decembra Jatter lietotņu iepriekšējās versijas netiks atvērtas Linux ierīcēs. Varat pārbaudīt, vai ir pieejama jauna versija.</translation>

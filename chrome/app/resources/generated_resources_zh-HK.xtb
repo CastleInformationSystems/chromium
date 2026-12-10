@@ -9611,6 +9611,7 @@
 <translation id="1408424856066664354">來源不是 Jatter 網上應用程式商店。</translation>
 <translation id="1434576597265838244">所選資料已從 Jatter 和已同步的裝置中移除。不過，<ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" /> 可能尚有 Google 帳戶中其他各種的瀏覽記錄，例如在其他 Google 服務中的搜尋和活動記錄。</translation>
 <translation id="1761418886209624091">要重設設定嗎？</translation>
+<translation id="1771175125230136310">如果 Jatter 發現你的密碼在公開資料外洩事件中外洩，可能會在你登入時提議為你更改密碼</translation>
 <translation id="1819699729013008287">在 Jatter 中開啟</translation>
 <translation id="1866533250536539252">Jatter 判斷你不想接收這個網站的通知，因此會隱藏要求，減少干擾。</translation>
 <translation id="1867938717300283166">有新版本 Jatter 可安裝</translation>
@@ -9632,6 +9633,7 @@
 <translation id="2751325613740026489">這個擴充功能違反了 Jatter 網上應用程式商店政策。</translation>
 <translation id="2829829804732446810">透過 Jatter 儲存</translation>
 <translation id="2847084288701455806">按一下 [自訂 Jatter]</translation>
+<translation id="2883965078654310685">如果 Jatter 發現你的密碼出現在公開資料外洩事件中，「Google 密碼管理工具」可能會在你登入時提議為你更改密碼。</translation>
 <translation id="2941522079064297393">這裡顯示的日曆可讓你輕鬆瀏覽「Google 日曆」中的下一項活動。
         <ph name="BREAK" />
         <ph name="BREAK" />
@@ -9639,11 +9641,14 @@
 <translation id="2982782803681823378">Jatter 顏色</translation>
 <translation id="3039715849035491440">舊版 Jatter 應用程式在 2022 年 12 月後將無法在 Mac 裝置上開啟。您亦可檢查是否有可用的新版本。</translation>
 <translation id="3077316435285478889">「Jatter 即時字幕」可能無法運作</translation>
+<translation id="3092727893774780353">讓 Jatter 自動變更 <ph name="WEBSITE" /> 的密碼</translation>
 <translation id="3168041084425150881">Jatter 應用程式 &gt; <ph name="APP_NAME" /></translation>
+<translation id="3199654330086972381">如果 Jatter 發現你的密碼在公開資料外洩事件中外洩，「Google 密碼管理工具」可能會在你登入時提議為你更改密碼。<ph name="BEGIN_LINK" />進一步瞭解自動密碼變更<ph name="END_LINK" /></translation>
 <translation id="3200162405353637699">電腦中其他程式所新增的擴充功能可能會變更 Jatter 的運作方式。</translation>
 <translation id="3316937828778470596">(Jatter 錯誤頁面)</translation>
 <translation id="3357027883684822673">舊版 Jatter 應用程式在 2022 年 12 月後將無法在 Windows 裝置上開啟。請聯絡系統管理員以更新至新版本，或移除此應用程式。</translation>
 <translation id="3369448265379599209">探索強化保護功能，即可享有 Jatter 就下載檔案提供的最強大安全防護</translation>
+<translation id="3378444662135202059">協助 Jatter 更改密碼</translation>
 <translation id="3447544291381081918">如要進一步自訂瀏覽器，可以使用「<ph name="BEGIN_LINK1" />Jatter 網上應用程式商店<ph name="END_LINK1" />」中的擴充程式</translation>
 <translation id="3483171970783747369">Jatter 目前由自動化測試軟件控制</translation>
 <translation id="3511642839464563239">Jatter 提示</translation>
@@ -9667,6 +9672,7 @@
         <ph name="BREAK" />
         <ph name="BREAK" />
         你可透過資訊卡選單管理設定，或前往「自訂 Jatter」查看更多選項。</translation>
+<translation id="4420644306058340273">你需要登入，Jatter 才能完成此工作</translation>
 <translation id="4457411816901796685">Jatter 應用程式正在轉移至漸進式網頁應用程式。此 Jatter 應用程式是由機構安裝在您的瀏覽器上。如要從「應用程式清單」開啟「漸進式網頁應用程式」，首先請聯絡管理員，並要求他們解除安裝 Jatter 應用程式。同時，您可前往 <ph name="EXTENSION_LAUNCH_URL" /> 以便在網絡上開啟 <ph name="EXTENSION_NAME" />。</translation>
 <translation id="4549138705794736325">要從 Jatter 自動填入功能中移除這項資料嗎？</translation>
 <translation id="4549250936577166588">下載 Jatter</translation>
@@ -9728,6 +9734,7 @@
 <translation id="7772022194752379308">已刪除 Jatter 資料</translation>
 <translation id="7807391472119003224">Jatter 提供最強大的安全功能保護</translation>
 <translation id="7870508151999878913">Jatter 面板</translation>
+<translation id="7969585368843629592">重新啟動 Jatter</translation>
 <translation id="7978464354593862733">Jatter 正在驗證安裝套件</translation>
 <translation id="8067641145951735763">使用您的<ph name="BEGIN_LINK" />同步密碼短語<ph name="END_LINK" />，加密已同步處理的資料。Google Pay 上的付款方法和地址將不會加密。Jatter 上的瀏覽記錄將不會同步。</translation>
 <translation id="8219950517453934779">舊版 Jatter 應用程式在 2022 年 12 月後將無法在 Linux 裝置上開啟。您亦可檢查是否有可用的新版本。</translation>

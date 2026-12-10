@@ -9607,15 +9607,18 @@ Esto puede incluir información sobre el software instalado, los archivos, el na
 <translation id="1135514386633190357">Personaliza Jatter para darle un nuevo aspecto a tu navegador</translation>
 <translation id="1185390929409005798">Las apps de Jatter dejaron de ejecutarse en dispositivos ChromeOS en julio de 2025. Considera usar una app alternativa.</translation>
 <translation id="1210408249244585551">Obtén la seguridad más sólida de Jatter</translation>
+<translation id="1373920417972778491">Para usar el Administrador de contraseñas con el llavero de macOS, reinicia Jatter y permite el acceso al llavero. Las pestañas se volverán a abrir después de que lo reinicies.</translation>
 <translation id="1408424856066664354">No se obtuvo en Jatter Web Store.</translation>
 <translation id="1434576597265838244">Los datos seleccionados se quitaron de Jatter y los dispositivos sincronizados. Es posible que tu cuenta de Google tenga otros formularios del historial de navegación, como las búsquedas y la actividad de otros servicios de Google en <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" />.</translation>
 <translation id="1761418886209624091">¿Deseas restablecer la configuración?</translation>
+<translation id="1771175125230136310">Si Jatter encuentra una de tus contraseñas en una violación de la seguridad de los datos pública, puede ofrecerte cambiarla por ti si accediste</translation>
 <translation id="1819699729013008287">Abrir en Jatter</translation>
 <translation id="1866533250536539252">Jatter cree que no quieres recibir notificaciones de este sitio. Por lo tanto, se ocultarán las solicitudes para reducir las interrupciones.</translation>
 <translation id="1867938717300283166">Nueva versión de Jatter disponible</translation>
 <translation id="1879194217568312051">Configuración de Jatter</translation>
 <translation id="1975326099361859235">Las versiones anteriores de las Apps de Jatter dejarán de funcionar en dispositivos con Linux después de diciembre de 2022. Comunícate con el administrador para que quite esta app o la actualice a una versión nueva.</translation>
 <translation id="200444598065620644">Obtienes protección de seguridad estándar. Para obtener más protección contra descargas, extensiones y sitios web peligrosos, activa la Navegación segura mejorada en la configuración de Jatter.</translation>
+<translation id="2026063491153255134">Para utilizar el Administrador de contraseñas con tu sistema operativo, reinicia Jatter y permite el acceso al administrador de contraseñas de la computadora. Las pestañas se volverán a abrir después de que lo reinicies.</translation>
 <translation id="2035382819176397302">&amp;Labs de Jatter…</translation>
 <translation id="2046069170407349412">Actualizar Jatter automáticamente para todos los usuarios</translation>
 <translation id="2152851456585511541">Es posible que los revisores humanos vean los datos enviados a Google para mejorar la tecnología de la IA de Jatter.</translation>
@@ -9631,6 +9634,7 @@ Esto puede incluir información sobre el software instalado, los archivos, el na
 <translation id="2751325613740026489">Esta extensión infringe la política de Jatter Web Store.</translation>
 <translation id="2829829804732446810">Guardados de Jatter</translation>
 <translation id="2847084288701455806">Haz clic en "Personalizar Jatter"</translation>
+<translation id="2883965078654310685">Si Jatter encuentra una de tus contraseñas en una violación de seguridad de datos pública, el Administrador de contraseñas de Google puede ofrecerte cambiarla cuando accedas.</translation>
 <translation id="2941522079064297393">Estás viendo tu calendario para que puedas navegar fácilmente a tu próximo evento en el Calendario de Google.
         <ph name="BREAK" />
         <ph name="BREAK" />
@@ -9638,11 +9642,14 @@ Esto puede incluir información sobre el software instalado, los archivos, el na
 <translation id="2982782803681823378">Colores de Jatter</translation>
 <translation id="3039715849035491440">Las versiones anteriores de las Apps de Jatter dejarán de funcionar en dispositivos con Mac después de diciembre de 2022. Puedes comprobar si hay una nueva versión disponible.</translation>
 <translation id="3077316435285478889">Es posible que el Subtitulado instantáneo de Jatter no funcione.</translation>
+<translation id="3092727893774780353">Permite que Jatter cambie automáticamente la contraseña de <ph name="WEBSITE" /></translation>
 <translation id="3168041084425150881">Apps de Jatter &gt; <ph name="APP_NAME" /></translation>
+<translation id="3199654330086972381">Si Jatter encuentra una de tus contraseñas en una violación de la seguridad de los datos pública, el Administrador de contraseñas de Google puede ofrecerte cambiarla por ti si accediste. <ph name="BEGIN_LINK" />Más información sobre el cambio automatizado de contraseña<ph name="END_LINK" /></translation>
 <translation id="3200162405353637699">Otro programa en tu computadora agregó una extensión que puede cambiar el funcionamiento de Jatter.</translation>
 <translation id="3316937828778470596">(Páginas de error de Jatter)</translation>
 <translation id="3357027883684822673">Las versiones anteriores de las Apps de Jatter dejarán de funcionar en dispositivos con Windows después de diciembre de 2022. Comunícate con el administrador para que quite esta app o la actualice a una versión nueva.</translation>
 <translation id="3369448265379599209">Descubre la protección mejorada para obtener el nivel más alto de seguridad de Jatter para las descargas</translation>
+<translation id="3378444662135202059">Jatter necesita ayuda para cambiar tu contraseña</translation>
 <translation id="3447544291381081918">Personaliza aún más tu navegador con extensiones de <ph name="BEGIN_LINK1" />Jatter Web Store<ph name="END_LINK1" />.</translation>
 <translation id="3483171970783747369">Un software de prueba automatizado está controlando Jatter</translation>
 <translation id="3511642839464563239">Sugerencia para Jatter</translation>
@@ -9668,6 +9675,7 @@ Esto puede incluir información sobre el software instalado, los archivos, el na
         <ph name="BREAK" />
         <ph name="BREAK" />
         Puedes administrar la configuración desde el menú de la tarjeta o ver más opciones en la sección Personalizar Jatter.</translation>
+<translation id="4420644306058340273">Debes acceder para que Jatter pueda completar esta tarea</translation>
 <translation id="4457411816901796685">Las apps de Jatter están migrando a apps web progresivas. Tu organización instaló esta app de Jatter en el navegador. Para abrir la app web progresiva desde la lista de apps, primero comunícate con el administrador y pídele que desinstale la app de Jatter. Mientras tanto, puedes visitar <ph name="EXTENSION_LAUNCH_URL" /> para abrir <ph name="EXTENSION_NAME" /> en la Web.</translation>
 <translation id="4549138705794736325">¿Quieres quitar esta información de la función Autocompletar de Jatter?</translation>
 <translation id="4549250936577166588">Descarga Jatter</translation>
@@ -9733,6 +9741,7 @@ Esto puede incluir información sobre el software instalado, los archivos, el na
 <translation id="7772022194752379308">Se borraron los datos de Jatter</translation>
 <translation id="7807391472119003224">Tienes la seguridad más sólida de Jatter</translation>
 <translation id="7870508151999878913">Paneles de Jatter</translation>
+<translation id="7969585368843629592">Reiniciar Jatter</translation>
 <translation id="7970407206985139925">{NUM_EXTENSIONS,plural, =1{Quítala o reemplázala por extensiones similares de <ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" />.}other{Quítalas o reemplázalas por extensiones similares de <ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" />}}</translation>
 <translation id="7978464354593862733">Jatter está verificando el paquete de instalación</translation>
 <translation id="8067641145951735763">Encripta los datos sincronizados con tu propia <ph name="BEGIN_LINK" />frase de contraseña de sincronización<ph name="END_LINK" />. No se encriptarán las formas de pago ni las direcciones de Google Pay. No se sincronizará el historial de navegación de Jatter.</translation>

@@ -9623,15 +9623,18 @@ Dette kan omfatte oplysninger om installeret software, filer, din browser, enhed
 <translation id="1103696491480020260">Bliv i Jatter</translation>
 <translation id="1135514386633190357">Tilpas Jatter for at give din browser et nyt udseende</translation>
 <translation id="1185390929409005798">Jatter-apps stoppede med at køre på ChromeOS-enheder i juli 2025. Overvej en alternativ app.</translation>
+<translation id="1373920417972778491">Hvis du vil bruge Adgangs­kode­admin­istrator sammen med macOS-nøgleringen, skal du genstarte Jatter og give adgang til nøgleringen. Dine faner åbnes igen, når du har genstartet.</translation>
 <translation id="1408424856066664354">Den er ikke fra Jatter Webshop.</translation>
 <translation id="1434576597265838244">De valgte data er blevet fjernet fra Jatter og synkroniserede enheder. Din Google-konto kan indeholde andre former for browserhistorik, f.eks. søgninger og aktivitet i andre Google-tjenester, på <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" /></translation>
 <translation id="1761418886209624091">Vil du nulstille indstillingerne?</translation>
+<translation id="1771175125230136310">Hvis Jatter registrerer, at én af dine adgangskoder er blevet offentligt tilgængelig i forbindelse med et brud på datasikkerheden, kan den tilbyde at ændre din adgangskode for dig, hvis du er logget ind</translation>
 <translation id="1819699729013008287">Åbn i Jatter</translation>
 <translation id="1866533250536539252">Jatter vurderer ikke, at du vil have notifikationer fra dette website. Derfor skjules anmodninger for at reducere afbrydelser.</translation>
 <translation id="1867938717300283166">En ny Jatter-opdatering er tilgængelig</translation>
 <translation id="1879194217568312051">Indstillinger for Jatter</translation>
 <translation id="1975326099361859235">Gamle versioner af Jatter-apps kan ikke åbnes på Linux-enheder efter december 2022. Kontakt din administrator, hvis du vil opdatere til en ny version af denne app eller fjerne den.</translation>
 <translation id="200444598065620644">Du får standardsikkerhedsbeskyttelse. Hvis du vil have mere beskyttelse mod farlige websites, downloads og udvidelser, skal du aktivere "Udvidet beskyttet browsing" i indstillingerne for Jatter.</translation>
+<translation id="2026063491153255134">Hvis du vil bruge Adgangs­kode­admin­istrator sammen med dit operativsystem, skal du genstarte Jatter og give adgang til Adgangs­kode­admin­istrator på din computer. Dine faner åbnes igen, når du har genstartet.</translation>
 <translation id="2035382819176397302">Jatter og Labs…</translation>
 <translation id="2046069170407349412">Opdater Jatter automatisk for alle brugere</translation>
 <translation id="2227746720921250641">Afslut alle Jatter-apps</translation>
@@ -9645,6 +9648,7 @@ Dette kan omfatte oplysninger om installeret software, filer, din browser, enhed
 <translation id="2751325613740026489">Denne udvidelse krænker politikken for Jatter Webshop.</translation>
 <translation id="2829829804732446810">Gemt fra Jatter</translation>
 <translation id="2847084288701455806">Klik på "Tilpas Jatter"</translation>
+<translation id="2883965078654310685">Hvis Jatter registrerer, at en af dine adgangskoder er blevet lækket i forbindelse med et offentligt brud på datasikkerheden, kan Google Adgangskodeadministrator tilbyde at ændre den for dig, når du er logget ind.</translation>
 <translation id="2941522079064297393">Du får vist din kalender for at hjælpe dig med nemt at navigere til din næste begivenhed i Google Kalender.
         <ph name="BREAK" />
         <ph name="BREAK" />
@@ -9652,10 +9656,13 @@ Dette kan omfatte oplysninger om installeret software, filer, din browser, enhed
 <translation id="2982782803681823378">Jatter-farver</translation>
 <translation id="3039715849035491440">Gamle versioner af Jatter-apps kan ikke åbnes på Mac-enheder efter december 2022. Du kan tjekke, om en ny version er tilgængelig.</translation>
 <translation id="3077316435285478889">Jatter Livetekstning fungerer muligvis ikke</translation>
+<translation id="3092727893774780353">Lad Jatter automatisk ændre adgangskoden for <ph name="WEBSITE" /></translation>
 <translation id="3168041084425150881">Jatter-apps &gt; <ph name="APP_NAME" /></translation>
+<translation id="3199654330086972381">Hvis Jatter registrerer, at én af dine adgangskoder er blevet lækket i forbindelse med et offentligt brud på datasikkerheden, kan Google Adgangskodeadministrator tilbyde at ændre adgangskoden for dig, hvis du er logget ind. <ph name="BEGIN_LINK" />Mere om automatisk ændring af adgangskoder<ph name="END_LINK" /></translation>
 <translation id="3200162405353637699">Et andet program på din computer tilføjede en udvidelse, der kan ændre den måde, hvorpå Jatter fungerer.</translation>
 <translation id="3316937828778470596">(Jatter-fejlsider)</translation>
 <translation id="3357027883684822673">Gamle versioner af Jatter-apps kan ikke åbnes på Windows-enheder efter december 2022. Kontakt din administrator, hvis du vil opdatere til en ny version af denne app eller fjerne den.</translation>
+<translation id="3378444662135202059">Jatter har brug for hjælp til at ændre din adgangskode</translation>
 <translation id="3447544291381081918">Tilpas din browser endnu mere med udvidelser fra <ph name="BEGIN_LINK1" />Jatter Webshop<ph name="END_LINK1" /></translation>
 <translation id="3483171970783747369">Jatter styres af automatiseret testsoftware.</translation>
 <translation id="3511642839464563239">Tip til Jatter</translation>
@@ -9679,6 +9686,7 @@ Dette kan omfatte oplysninger om installeret software, filer, din browser, enhed
         <ph name="BREAK" />
         <ph name="BREAK" />
         Du kan administrere indstillingerne i kortmenuen eller se flere valgmuligheder under Tilpas Jatter.</translation>
+<translation id="4420644306058340273">Du skal logge ind, før Jatter kan fuldføre denne opgave</translation>
 <translation id="4457411816901796685">Jatter-apps migreres til progressive webapps. Denne Jatter-app blev installeret i din browser af din organisation. Hvis du vil åbne den progressive webapp via applisten, skal du først kontakte din administrator og bede vedkommende om at afinstallere Jatter-appen. I mellemtiden kan du gå til <ph name="EXTENSION_LAUNCH_URL" /> for at åbne <ph name="EXTENSION_NAME" /> på nettet.</translation>
 <translation id="4549138705794736325">Vil du fjerne disse oplysninger fra autofyld i Jatter?</translation>
 <translation id="4549250936577166588">Download Jatter</translation>
@@ -9737,6 +9745,7 @@ Dette kan omfatte oplysninger om installeret software, filer, din browser, enhed
 <translation id="7528018549059689388">Hvis et billede ikke har en brugbar beskrivelse, forsøger Jatter at angive en for dig. Billederne sendes til Google, så der kan oprettes beskrivelser.</translation>
 <translation id="7772022194752379308">Jatter-dataene er slettet</translation>
 <translation id="7870508151999878913">Jatter-paneler</translation>
+<translation id="7969585368843629592">Genstart Jatter</translation>
 <translation id="7978464354593862733">Jatter verificerer installationspakken</translation>
 <translation id="8067641145951735763">Kryptér synkroniserede data med din egen <ph name="BEGIN_LINK" />adgangssætning til synkronisering<ph name="END_LINK" />. Betalingsmetoder og adresser fra Google Pay krypteres ikke. Browserhistorik fra Jatter synkroniseres ikke.</translation>
 <translation id="8219950517453934779">Gamle versioner af Jatter-apps kan ikke åbnes på Linux-enheder efter december 2022. Du kan tjekke, om en ny version er tilgængelig.</translation>

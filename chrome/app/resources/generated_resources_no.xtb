@@ -9613,15 +9613,18 @@ Dette kan omfatte informasjon om installert programvare, filer, nettleseren, enh
 <translation id="1135514386633190357">Tilpass Jatter for å gi nettleseren et nytt utseende</translation>
 <translation id="1185390929409005798">Fra og med juli 2025 kan ikke Jatter-apper kjøres på ChromeOS-enheter. Vurder en alternativ app.</translation>
 <translation id="1210408249244585551">Få den sterkeste sikkerheten i Jatter</translation>
+<translation id="1373920417972778491">For å bruke Passordlagring med macOS-nøkkelring, start Jatter på nytt og gi tilgang til Nøkkelring. Fanene dine åpnes på nytt når du starter på nytt.</translation>
 <translation id="1408424856066664354">Ikke fra Jatter Nettmarked.</translation>
 <translation id="1434576597265838244">De valgte dataene er fjernet fra Jatter og alle synkroniserte enheter. Det kan hende Google-kontoen din har andre typer nettleserlogger, for eksempel for søk og aktivitet fra andre Google-tjenester, på <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" />.</translation>
 <translation id="1761418886209624091">Vil du tilbakestille innstillingene?</translation>
+<translation id="1771175125230136310">Hvis Jatter finner et av passordene dine i et offentlig databrudd, kan den tilby å endre passordet for deg hvis du er logget på</translation>
 <translation id="1819699729013008287">Åpne i Jatter</translation>
 <translation id="1866533250536539252">Jatter tror du ikke vil ha varsler fra dette nettstedet. Derfor skjules forespørsler for å redusere avbrudd.</translation>
 <translation id="1867938717300283166">En ny Jatter-versjon er tilgjengelig</translation>
 <translation id="1879194217568312051">Jatter-innstillinger</translation>
 <translation id="1975326099361859235">Gamle versjoner av Jatter-apper lar seg ikke åpne på Linux-enheter etter desember 2022. Kontakt administratoren din for å oppdatere til en ny versjon eller fjerne denne appen.</translation>
 <translation id="200444598065620644">Du får standard sikkerhetsbeskyttelse. For å få mer beskyttelse mot farlige nettsteder, nedlastinger og utvidelser, slå på Safe Browsing med økt beskyttelse i Jatter-innstillingene.</translation>
+<translation id="2026063491153255134">For å bruke Passordlagring med operativsystemet ditt, start Jatter på nytt og gi tilgang til passordlagringen på datamaskinen. Fanene dine åpnes på nytt når du starter på nytt.</translation>
 <translation id="2035382819176397302">Jatter-&amp;prøvefunksjoner…</translation>
 <translation id="2046069170407349412">Oppdater Jatter automatisk for alle brukere</translation>
 <translation id="2152851456585511541">Data som sendes til Google, kan bli sett av menneskelige evaluerere som jobber med å gjøre AI-teknologien i Jatter bedre</translation>
@@ -9637,6 +9640,7 @@ Dette kan omfatte informasjon om installert programvare, filer, nettleseren, enh
 <translation id="2751325613740026489">Denne utvidelsen strider med retningslinjene for Jatter Nettmarked.</translation>
 <translation id="2829829804732446810">Lagret fra Jatter</translation>
 <translation id="2847084288701455806">Klikk på «Tilpass Jatter»</translation>
+<translation id="2883965078654310685">Hvis Jatter finner et av passordene dine i et offentlig databrudd, kan Google Passordlagring tilby å endre det for deg når du er logget på.</translation>
 <translation id="2941522079064297393">Du ser kalenderen din, slik at du enkelt kan navigere til den neste aktiviteten din i Google Kalender.
         <ph name="BREAK" />
         <ph name="BREAK" />
@@ -9644,11 +9648,14 @@ Dette kan omfatte informasjon om installert programvare, filer, nettleseren, enh
 <translation id="2982782803681823378">Jatter i farger</translation>
 <translation id="3039715849035491440">Gamle versjoner av Jatter-apper lar seg ikke åpne på Mac-enheter etter desember 2022. Du kan sjekke om en ny versjon er tilgjengelig.</translation>
 <translation id="3077316435285478889">Det kan hende at Jatter Direkteteksting ikke kommer til å fungere</translation>
+<translation id="3092727893774780353">La Jatter endre passordet for <ph name="WEBSITE" /> automatisk</translation>
 <translation id="3168041084425150881">Jatter-apper &gt; <ph name="APP_NAME" /></translation>
+<translation id="3199654330086972381">Hvis Jatter finner et av passordene dine i et offentlig databrudd, kan Google Passordlagring tilby å endre passordet for deg hvis du er logget på. <ph name="BEGIN_LINK" />Mer om automatisk passordendring<ph name="END_LINK" /></translation>
 <translation id="3200162405353637699">Et annet program på datamaskinen la til en utvidelse som kan endre måten Jatter fungerer på.</translation>
 <translation id="3316937828778470596">(Jatter-feilsider)</translation>
 <translation id="3357027883684822673">Gamle versjoner av Jatter-apper lar seg ikke åpne på Windows-enheter etter desember 2022. Kontakt administratoren din for å oppdatere til en ny versjon eller fjerne denne appen.</translation>
 <translation id="3369448265379599209">Bruk økt beskyttelse for å få det høyeste sikkerhetsnivået for nedlastinger i Jatter</translation>
+<translation id="3378444662135202059">Jatter trenger hjelp med å endre passordet ditt</translation>
 <translation id="3447544291381081918">Tilpass nettleseren din enda mer med utvidelser fra <ph name="BEGIN_LINK1" />Jatter Nettmarked<ph name="END_LINK1" /></translation>
 <translation id="3483171970783747369">Jatter kontrolleres av programvare for automatisk testing</translation>
 <translation id="3511642839464563239">Jatter-tips</translation>
@@ -9672,6 +9679,7 @@ Dette kan omfatte informasjon om installert programvare, filer, nettleseren, enh
         <ph name="BREAK" />
         <ph name="BREAK" />
         Du kan administrere innstillinger via kortmenyen eller se flere alternativer i Tilpass Jatter.</translation>
+<translation id="4420644306058340273">Du må logge på før Jatter kan fullføre denne oppgaven</translation>
 <translation id="4457411816901796685">Jatter-apper overføres til progressive nettprogrammer. Organisasjonen din har installert denne Jatter-appen i nettleseren din. For å åpne det progressive nettprogrammet fra listen over apper må du først kontakte og be administratoren om å avinstallere Jatter-appen. I mellomtiden kan du gå til <ph name="EXTENSION_LAUNCH_URL" /> for å åpne <ph name="EXTENSION_NAME" /> på nettet.</translation>
 <translation id="4549138705794736325">Vil du fjerne denne informasjonen fra autofyll i Jatter?</translation>
 <translation id="4549250936577166588">Last ned Jatter</translation>
@@ -9733,6 +9741,7 @@ Dette kan omfatte informasjon om installert programvare, filer, nettleseren, enh
 <translation id="7772022194752379308">Slettede Jatter-data</translation>
 <translation id="7807391472119003224">Du har den sterkeste sikkerheten i Jatter</translation>
 <translation id="7870508151999878913">Jatter-paneler</translation>
+<translation id="7969585368843629592">Start Jatter på nytt</translation>
 <translation id="7978464354593862733">Jatter bekrefter installeringspakken</translation>
 <translation id="8067641145951735763">Krypter synkroniserte data med din egen <ph name="BEGIN_LINK" />passordfrase for synkronisering<ph name="END_LINK" />. Betalingsmåter og adresser fra Google Pay krypteres ikke. Nettleserloggen fra Jatter synkroniseres ikke.</translation>
 <translation id="8219950517453934779">Gamle versjoner av Jatter-apper lar seg ikke åpne på Linux-enheter etter desember 2022. Du kan sjekke om en ny versjon er tilgjengelig.</translation>

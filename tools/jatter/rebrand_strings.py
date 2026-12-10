@@ -161,6 +161,32 @@ FAMILIES = [
     # chrome/app/chromium_strings.grd.
     ('extensions/strings/extensions_chromium_strings.grdp', SOURCE, CHROMIUM,
      FLAG_CHROMIUM),
+    # Added by the M159 merge (D8 section 5): Jatter never rebranded these, so
+    # they said "Relaunch Chromium", "not trusted by Chromium", "Open in
+    # Chromium". Every "Chromium" in their messages names the browser. Two
+    # descriptions in ssl_errors_strings.grdp keep "Chromium Certificate
+    # Transparency Policy", a real policy name, as curation. Their literal
+    # "Chrome" is still upstream's: see D8 section 5 of
+    # docs/jatter/m159-strings-review.md.
+    ('chrome/app/password_manager_ui_strings.grdp', SOURCE, CHROMIUM,
+     FLAG_CHROMIUM),
+    ('components/autofill_payments_strings.grdp', SOURCE, CHROMIUM,
+     FLAG_CHROMIUM),
+    ('components/management_strings.grdp', SOURCE, CHROMIUM, FLAG_CHROMIUM),
+    ('components/page_info_strings.grdp', SOURCE, CHROMIUM, FLAG_CHROMIUM),
+    ('components/reset_password_strings.grdp', SOURCE, CHROMIUM,
+     FLAG_CHROMIUM),
+    ('components/search_engine_choice_strings.grdp', SOURCE, CHROMIUM,
+     FLAG_CHROMIUM),
+    ('components/security_interstitials_strings.grdp', SOURCE, CHROMIUM,
+     FLAG_CHROMIUM),
+    ('components/ssl_errors_strings.grdp', SOURCE, CHROMIUM, FLAG_CHROMIUM),
+    ('ios/chrome/open_extension/strings/'
+     'ios_open_extension_chromium_strings.grd', SOURCE, CHROMIUM,
+     FLAG_CHROMIUM),
+    ('ios/chrome/share_extension/strings/'
+     'ios_share_extension_chromium_strings.grd', SOURCE, CHROMIUM,
+     FLAG_CHROMIUM),
 ]
 
 Family = collections.namedtuple('Family', 'kind steps flag')

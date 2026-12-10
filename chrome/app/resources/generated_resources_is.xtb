@@ -9621,15 +9621,18 @@ Geymdu lykilskrána á öruggum stað. Þú þarft hana til að búa til nýjar 
 <translation id="1135514386633190357">Sérsníddu Jatter til að gefa vafranum nýtt útlit</translation>
 <translation id="1185390929409005798">Jatter-forrit hættu að virka í ChromeOS-tækjum í júlí 2025. Íhugaðu að nota annað forrit.</translation>
 <translation id="1210408249244585551">Njóttu hámarksöryggis Jatter</translation>
+<translation id="1373920417972778491">Til að nota Aðgangsorðastjórnun með macOS Keychain skaltu endurræsa Jatter og veita Keychain aðgang. Fliparnir þínir opnast aftur eftir endurræsingu.</translation>
 <translation id="1408424856066664354">Ekki úr vefverslun Jatter.</translation>
 <translation id="1434576597265838244">Völdu gögnin hafa verið fjarlægð af Jatter og samstilltum tækjum. Google reikningurinn þinn kann að vera með annars konar vefskoðunarferil, svo sem yfir leit og virkni í annarri þjónustu Google, á <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" />.</translation>
 <translation id="1761418886209624091">Endurstilla stillingar?</translation>
+<translation id="1771175125230136310">Ef Jatter finnur eitt aðgangsorðanna þinna í almennu öryggisbroti getur það boðist til að breyta aðgangsorðinu ef þú ert með innskráningu</translation>
 <translation id="1819699729013008287">Opna í Jatter</translation>
 <translation id="1866533250536539252">Jatter heldur að þú viljir ekki tilkynningar frá þessu vefsvæði. Þess vegna eru beiðnir faldar til að draga úr truflunum.</translation>
 <translation id="1867938717300283166">Ný útgáfa af Jatter er tiltæk</translation>
 <translation id="1879194217568312051">Stillingar Jatter</translation>
 <translation id="1975326099361859235">Þegar desember 2022 er liðinn verður ekki hægt að opna gamlar útgáfur Jatter forrita í Linux-tækjum. Hafðu samband við stjórnandann til að uppfæra í nýja útgáfu eða fjarlægja þetta forrit.</translation>
 <translation id="200444598065620644">Þú færð staðlaða öryggisvörn. Kveiktu á „Enn öruggari vefskoðun“ í stillingum Jatter til að fá öflugustu vörnina gegn hættulegum vefsvæðum, niðurhali og viðbótum.</translation>
+<translation id="2026063491153255134">Til að nota Aðgangsorðastjórnun með stýrikerfinu þínu skaltu endurræsa Jatter og veita aðgang að aðgangsorðastjórnun tölvunnar. Fliparnir þínir opnast aftur eftir endurræsingu.</translation>
 <translation id="2035382819176397302">Jatter &amp;Labs...</translation>
 <translation id="2046069170407349412">Uppfæra Jatter sjálfkrafa fyrir alla notendur</translation>
 <translation id="2152851456585511541">Mannlegir yfirlesarar geta séð gögn sem send eru til Google til að bæta tækni gervigreindar Jatter</translation>
@@ -9645,6 +9648,7 @@ Geymdu lykilskrána á öruggum stað. Þú þarft hana til að búa til nýjar 
 <translation id="2751325613740026489">Þessi viðbót brýtur gegn stefnu vefverslunar Jatter.</translation>
 <translation id="2829829804732446810">Vistað af Jatter</translation>
 <translation id="2847084288701455806">Smelltu á „Sérsníða Jatter“</translation>
+<translation id="2883965078654310685">Ef Jatter finnur eitthvert aðgangsorðanna þinna í opinberu öryggisbroti getur Google-aðgangsorðastjórnun boðist til að breyta því fyrir þig þegar þú ert skráð(ur) inn.</translation>
 <translation id="2941522079064297393">Þú sérð dagatalið þitt til að auðveldara sé að fletta yfir á næsta viðburð í Google-dagatali.
         <ph name="BREAK" />
         <ph name="BREAK" />
@@ -9652,11 +9656,14 @@ Geymdu lykilskrána á öruggum stað. Þú þarft hana til að búa til nýjar 
 <translation id="2982782803681823378">Litirnir í Jatter</translation>
 <translation id="3039715849035491440">Þegar desember 2022 er liðinn verður ekki hægt að opna gamlar útgáfur Jatter forrita í Mac-tækjum. Þú getur athugað hvort ný útgáfa sé í boði.</translation>
 <translation id="3077316435285478889">Jatter skjátextar í rauntíma virka hugsanlega ekki</translation>
+<translation id="3092727893774780353">Leyfa Jatter að breyta aðgangsorðinu fyrir <ph name="WEBSITE" /> sjálfkrafa</translation>
 <translation id="3168041084425150881">Jatter-forrit &gt; <ph name="APP_NAME" /></translation>
+<translation id="3199654330086972381">Ef Jatter finnur eitt aðgangsorðanna þinna í opinberu öryggisbroti getur Google-aðgangsorðastjórnun boðist til að breyta því fyrir þig ef þú ert skráð(ur) inn. <ph name="BEGIN_LINK" />Nánar um sjálfvirka breytingu aðgangsorða<ph name="END_LINK" /></translation>
 <translation id="3200162405353637699">Annað forrit í tölvunni þinni bætti við viðbót sem gæti breytt því hvernig Jatter virkar.</translation>
 <translation id="3316937828778470596">(Jatter-villusíður)</translation>
 <translation id="3357027883684822673">Þegar desember 2022 er liðinn verður ekki hægt að opna gamlar útgáfur Jatter forrita í Windows-tækjum. Hafðu samband við stjórnandann til að uppfæra í nýja útgáfu eða fjarlægja þetta forrit.</translation>
 <translation id="3369448265379599209">Kynntu þér hvernig aukin vörn veitir þér hámarksöryggi Jatter þegar þú sækir efni</translation>
+<translation id="3378444662135202059">Jatter þarf aðstoð við að breyta aðgangsorðinu þínu</translation>
 <translation id="3447544291381081918">Sérsníddu vafrann enn frekar með viðbótum frá <ph name="BEGIN_LINK1" />vefverslun Jatter<ph name="END_LINK1" /></translation>
 <translation id="3483171970783747369">Sjálfvirkur prófunarhugbúnaður er að stýra Jatter</translation>
 <translation id="3511642839464563239">Jatter ábending</translation>
@@ -9680,6 +9687,7 @@ Geymdu lykilskrána á öruggum stað. Þú þarft hana til að búa til nýjar 
         <ph name="BREAK" />
         <ph name="BREAK" />
         Þú getur stjórnað stillingum á valmynd spjaldsins eða skoðað fleiri valkosti í „Sérsníða Jatter“.</translation>
+<translation id="4420644306058340273">Þú þarft að skrá þig inn svo að Jatter geti lokið þessu verki</translation>
 <translation id="4457411816901796685">Flutningur Jatter-forrita yfir í framsækin vefforrit stendur yfir. Fyrirtækið þitt setti Jatter-forritið upp á vafranum þínum. Til opna framsækna vefforritið af forritalistanum skaltu fyrst hafa samband við kerfisstjórann og biðja um að Jatter-forritið verði fjarlægt. Í millitíðinni geturðu farið á <ph name="EXTENSION_LAUNCH_URL" /> til að opna <ph name="EXTENSION_NAME" /> á vefnum.</translation>
 <translation id="4549138705794736325">Fjarlægja þessar upplýsingar úr sjálfvirkri útfyllingu í Jatter?</translation>
 <translation id="4549250936577166588">Sækja Jatter</translation>
@@ -9741,6 +9749,7 @@ Geymdu lykilskrána á öruggum stað. Þú þarft hana til að búa til nýjar 
 <translation id="7772022194752379308">Jatter-gögnum var eytt</translation>
 <translation id="7807391472119003224">Þú ert með hámarksöryggi Jatter</translation>
 <translation id="7870508151999878913">Jatter-svæði</translation>
+<translation id="7969585368843629592">Endurræsa Jatter</translation>
 <translation id="7978464354593862733">Jatter er að staðfesta uppsetningarpakkann</translation>
 <translation id="8067641145951735763">Dulkóða samstillt gögn með eigin <ph name="BEGIN_LINK" />aðgangsorði samstillingar<ph name="END_LINK" />. Upplýsingar um greiðslumáta og heimilisföng frá Google Pay verða ekki dulkóðaðar. Vafraferill Jatter samstillist ekki.</translation>
 <translation id="8219950517453934779">Þegar desember 2022 er liðinn verður ekki hægt að opna gamlar útgáfur Jatter forrita í Linux-tækjum. Þú getur athugað hvort ný útgáfa sé í boði.</translation>

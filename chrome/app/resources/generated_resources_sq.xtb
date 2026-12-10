@@ -9604,15 +9604,18 @@ Kjo mund të përfshijë informacione për softuerët e instaluar, skedarët, sh
 <translation id="1135514386633190357">Personalizo Jatter për t'i dhënë një pamje të re shfletuesit tënd</translation>
 <translation id="1185390929409005798">Aplikacionet e Jatter ndaluan së funksionuari në pajisjet me ChromeOS në korrik 2025. Merr në konsideratë një aplikacion alternativ.</translation>
 <translation id="1210408249244585551">Merr sigurinë më të fortë të Jatter</translation>
+<translation id="1373920417972778491">Për të përdorur "Menaxherin e fjalëkalimeve" me macOS Keychain, rihap Jatter dhe lejo qasjen për Keychain. Skedat e tua do të hapen përsëri pas rihapjes.</translation>
 <translation id="1408424856066664354">Nuk është nga "Dyqani i uebit i Jatter"</translation>
 <translation id="1434576597265838244">Të dhënat e zgjedhura janë hequr nga Jatter dhe nga pajisjet e sinkronizuara. Llogaria jote e Google mund të ketë forma të tjera të historikut të shfletimit, si kërkimet dhe aktivitetet nga shërbimet e tjera të Google, në <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" />.</translation>
 <translation id="1761418886209624091">Të rivendosen cilësimet?</translation>
+<translation id="1771175125230136310">Nëse Jatter gjen një nga fjalëkalimet e tua në një nxjerrje të paautorizuar të të dhënave publike, ai mund të ofrojë ta ndryshojë fjalëkalimin tënd për ty nëse identifikohesh.</translation>
 <translation id="1819699729013008287">Hape në Jatter</translation>
 <translation id="1866533250536539252">Jatter mendon se ti nuk dëshiron njoftime nga ky sajt. Për këtë arsye, kërkesat janë fshehur për të reduktuar ndërprerjet.</translation>
 <translation id="1867938717300283166">Ofrohet një versioni i ri i Jatter</translation>
 <translation id="1879194217568312051">Cilësimet e Jatter</translation>
 <translation id="1975326099361859235">Versionet e vjetra të aplikacioneve të Jatter nuk do të hapen në pajisjet me Linux pas dhjetorit 2022. Kontakto me administratorin për ta përditësuar me një version të ri ose hiqe këtë aplikacion.</translation>
 <translation id="200444598065620644">Po merr mbrojtjen standarde të sigurisë. Për të marrë më shumë mbrojtje ndaj sajteve të uebit, shkarkimeve dhe shtesave të rrezikshme, aktivizo "Shfletimin e sigurt të përmirësuar" te cilësimet e Jatter.</translation>
+<translation id="2026063491153255134">Për të përdorur "Menaxherin e fjalëkalimeve" me sistemin tënd operativ, nis sërish Jatter dhe lejo qasje te menaxheri i fjalëkalimeve i kompjuterit tënd. Skedat e tua do të rihapen pasi ta nisësh sërish.</translation>
 <translation id="2035382819176397302">Jatter &amp;Labs...</translation>
 <translation id="2046069170407349412">Përditësoje automatikisht Jatter për të gjithë përdoruesit</translation>
 <translation id="2227746720921250641">Dil nga të gjitha aplikacionet e Jatter</translation>
@@ -9627,6 +9630,7 @@ Kjo mund të përfshijë informacione për softuerët e instaluar, skedarët, sh
 <translation id="2751325613740026489">Kjo shtesë shkel politikën e Dyqanit të uebit të Jatter.</translation>
 <translation id="2829829804732446810">Ruajtur nga Jatter</translation>
 <translation id="2847084288701455806">Kliko te "Personalizo Jatter"</translation>
+<translation id="2883965078654310685">Nëse Jatter gjen një nga fjalëkalimet e tua në një nxjerrje të paautorizuar të të dhënave publike, "Menaxheri i fjalëkalimeve i Google" mund të ofrojë ta ndryshojë atë për ty kur të jesh i identifikuar.</translation>
 <translation id="2941522079064297393">Po shikon kalendarin tënd për të të ndihmuar të navigosh me lehtësi te ngjarja jote e radhës në "Kalendarin e Google".
         <ph name="BREAK" />
         <ph name="BREAK" />
@@ -9634,11 +9638,14 @@ Kjo mund të përfshijë informacione për softuerët e instaluar, skedarët, sh
 <translation id="2982782803681823378">Ngjyrat e Jatter</translation>
 <translation id="3039715849035491440">Versionet e vjetra të aplikacioneve të Jatter nuk do të hapen në pajisjet Mac pas dhjetorit 2022. Mund të kontrollosh nëse ofrohet një version i ri.</translation>
 <translation id="3077316435285478889">"Titrat në çast" të Jatter mund të mos funksionojnë</translation>
+<translation id="3092727893774780353">Lejo që Jatter të ndryshojë automatikisht fjalëkalimin për <ph name="WEBSITE" /></translation>
 <translation id="3168041084425150881">Aplikacionet e Jatter &gt; <ph name="APP_NAME" /></translation>
+<translation id="3199654330086972381">Nëse Jatter gjen një nga fjalëkalimet e tua në një nxjerrje të paautorizuar të të dhënave publike, "Menaxheri i fjalëkalimeve i Google" mund të ofrojë ta ndryshojë fjalëkalimin tënd për ty kur të jesh i identifikuar. <ph name="BEGIN_LINK" />Më shumë rreth ndryshimit automatik të fjalëkalimit<ph name="END_LINK" /></translation>
 <translation id="3200162405353637699">Një program tjetër në kompjuterin tënd shtoi një shtesë që mund të ndryshojë mënyrën e funksionimit të Jatter.</translation>
 <translation id="3316937828778470596">(Faqet e gabimit të Jatter)</translation>
 <translation id="3357027883684822673">Versionet e vjetra të aplikacioneve të Jatter nuk do të hapen në pajisjet me Windows pas dhjetorit 2022. Kontakto me administratorin për ta përditësuar me një version të ri ose hiqe këtë aplikacion.</translation>
 <translation id="3369448265379599209">Zbulo mbrojtjen e përmirësuar për të marrë nivelin më të lartë të sigurisë të Jatter për shkarkimet</translation>
+<translation id="3378444662135202059">Jatter ka nevojë për ndihmë për të ndryshuar fjalëkalimin tënd</translation>
 <translation id="3447544291381081918">Personalizoje edhe më shumë shfletuesin tënd me shtesat nga <ph name="BEGIN_LINK1" />Dyqani i uebit i Jatter<ph name="END_LINK1" /></translation>
 <translation id="3483171970783747369">Jatter po kontrollohet nga një softuer testues i automatizuar</translation>
 <translation id="3511642839464563239">Këshillë për Jatter</translation>
@@ -9662,6 +9669,7 @@ Kjo mund të përfshijë informacione për softuerët e instaluar, skedarët, sh
         <ph name="BREAK" />
         <ph name="BREAK" />
         Mund t'i menaxhosh cilësimet nga menyja e kartave ose të shikosh opsione të tjera te "Personalizo Jatter".</translation>
+<translation id="4420644306058340273">Duhet të identifikohesh para se Jatter të mund të përfundojë këtë detyrë</translation>
 <translation id="4457411816901796685">Aplikacionet e Jatter po migrohen tek aplikacionet progresive të uebit. Ky aplikacion i Jatter është instaluar në shfletuesin tënd nga organizata jote. Për të hapur aplikacionin progresiv të uebit nga lista e aplikacioneve, në fillim kontakto me administratorin tënd dhe kërkoji të çinstalojë aplikacionin e Jatter. Ndërkohë, mund të vizitosh <ph name="EXTENSION_LAUNCH_URL" /> për të hapur "<ph name="EXTENSION_NAME" />" në ueb.</translation>
 <translation id="4549138705794736325">Të hiqen këto informacione nga plotësimi automatik i Jatter?</translation>
 <translation id="4549250936577166588">Shkarko Jatter</translation>
@@ -9722,6 +9730,7 @@ Kjo mund të përfshijë informacione për softuerët e instaluar, skedarët, sh
 <translation id="7772022194752379308">Të dhënat e Jatter u fshinë</translation>
 <translation id="7807391472119003224">Ti ke sigurinë më të fortë të Jatter</translation>
 <translation id="7870508151999878913">Panelet e Jatter</translation>
+<translation id="7969585368843629592">Rinis Jatter</translation>
 <translation id="7978464354593862733">Jatter po verifikon paketën e instalimit</translation>
 <translation id="8067641145951735763">Enkripto të gjitha të dhënat e sinkronizuara me <ph name="BEGIN_LINK" />frazën tënde të kalimit për sinkronizimin<ph name="END_LINK" />. Mënyrat e pagesës dhe adresat nga Google Pay nuk do të enkriptohen. Historiku i shfletimit nga Jatter nuk do të sinkronizohet.</translation>
 <translation id="8219950517453934779">Versionet e vjetra të aplikacioneve të Jatter nuk do të hapen në pajisjet me Linux pas dhjetorit 2022. Mund të kontrollosh nëse ofrohet një version i ri.</translation>
