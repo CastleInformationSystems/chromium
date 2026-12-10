@@ -219,7 +219,11 @@ Exit: every platform builds.
    - the key pair is present, and encrypted RAG data is still readable;
    - site-learning permissions, the analytics queue and Jatter prefs (such as `jatter.omnibox.enter_default`) are intact;
    - the first-run experience isn't shown again.
-3. **Version numbers:** Android version codes must be higher than the shipped M147 codes (Jatter customizes `build/util/android_chrome_version.py`). The same goes for the Mac and iOS bundle versions.
+3. **Version numbers:** Android version codes must be higher than the shipped M147 codes (Jatter customizes `build/util/android_chrome_version.py`). The same goes for the Mac and iOS bundle versions. *(Checked 2026-12-09; nothing to change. Every platform derives its version from `chrome/VERSION` with the same templates as M147:*
+   - *Android: `(BUILD × 1000 + PATCH) × 100 + JATTER_VERSION_OFFSET`, plus the package and ABI digits: 815,405,800 for M159 against 772,701,800 for M147 (147.111.7727.18), with the same offset.*
+   - *Mac (built app): `CFBundleShortVersionString` 159.111.8154.58, `CFBundleVersion` 8154.58 (M147: 7727.18).*
+   - *iOS (built app): `CFBundleShortVersionString` 159.8154.58, `CFBundleVersion` 159.111.8154.58 (M147: 147.7727.18 and 147.111.7727.18).*
+   - *A rebuild that bumps only MINOR (Q2) changes the full version, which the updater compares, and iOS's `CFBundleVersion`. It doesn't change Android's version code (raise `JATTER_VERSION_OFFSET` instead), Mac's `CFBundleVersion` or iOS's `CFBundleShortVersionString`.)*
 
 Exit: the upgrade tests pass, and the web app's re-send safety net has shipped.
 
