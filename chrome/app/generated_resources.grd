@@ -549,16 +549,16 @@ are declared in tools/grit/grit_args.gni.
         Browse across devices
       </message>
       <message name="IDS_RECENT_TABS_SYNC_HISTORY_PROMO_BODY_SIGNED_OUT" desc="Body of the sync hystory promo for signed out users. Tells users to sign in and sync hystory to see synced tabs, passwords, and other data from other devices.">
-        To get your tabs from your other devices, sign in and sync history. You’ll also get your passwords and more on all your devices. You can stop syncing anytime in settings. may personalize Search and other services based on your history.
+        To get your tabs from your other devices, sign in and sync history. You’ll also get your passwords and more on all your devices. You can stop syncing anytime in settings.
       </message>
       <message name="IDS_RECENT_TABS_SYNC_HISTORY_PROMO_BODY_PENDING_SIGN_IN" desc="Body of the sync hystory promo for users with pending sign in, who have history sync off.">
-        To get your tabs from your other devices, verify it’s you and sync your history and tabs. You can stop syncing anytime in settings. may personalize Search and other services based on your history.
+        To get your tabs from your other devices, verify it’s you and sync your history and tabs. You can stop syncing anytime in settings.
       </message>
       <message name="IDS_RECENT_TABS_SYNC_HISTORY_PROMO_BODY_PENDING_SIGN_IN_SYNC_HISTORY_ON" desc="Body of the sync hystory promo for users with pending sign in, who have history sync on.">
-        To get your tabs from your other devices, verify it’s you. You can stop syncing anytime in settings. may personalize Search and other services based on your history.
+        To get your tabs from your other devices, verify it’s you. You can stop syncing anytime in settings.
       </message>
       <message name="IDS_RECENT_TABS_SYNC_HISTORY_PROMO_BODY_SIGNED_IN_SYNC_OFF" desc="Body of the sync hystory promo for signed in users with sync turned off.">
-        To get your tabs from your other devices, sync your history and tabs to <ph name="ACCOUNT_EMAIL">$1<ex>john@google.com</ex></ph>. You can stop syncing anytime in settings. may personalize Search and other services based on your history.
+        To get your tabs from your other devices, sync your history and tabs to <ph name="ACCOUNT_EMAIL">$1<ex>john@google.com</ex></ph>. You can stop syncing anytime in settings.
       </message>
       <message name="IDS_HISTORY_SYNC_HISTORY_BUTTON" desc="Label displayed on a button to let user turn on sync history or sign in to Jatter to get synced tab history.">
         Sync history
@@ -643,7 +643,7 @@ are declared in tools/grit/grit_args.gni.
           Browse Memory
         </message>
         <message name="IDS_CONTENT_CONTEXT_ACCESSIBILITY_LABELS_DIALOG_TITLE" desc="The title of a dialog that asks whether to integrate the accessibility image labeling service of to Jatter.">
-          Get image descriptions from ?
+          Get image descriptions from Google?
         </message>
         <message name="IDS_CONTENT_CONTEXT_ACCESSIBILITY_LABELS_BUBBLE_ENABLE" desc="The button text that allows integrating the accessibility labels service of . This should use the same verb as IDS_CONTENT_CONTEXT_ACCESSIBILITY_LABELS_SEND.">
           Yes, I'm in
@@ -707,7 +707,7 @@ are declared in tools/grit/grit_args.gni.
         </message>
 
         <message name="IDS_MANAGE_GOOGLE_ACCOUNT" desc="The text label of the Manage account item">
-          Manage your &amp;Account
+          Manage your &amp;Google Account
         </message>
 
         <message name="IDS_OPEN_GUEST_PROFILE" desc="The text label of the open guest profile item">
@@ -985,7 +985,7 @@ are declared in tools/grit/grit_args.gni.
             </message>
           </if>
           <message name="IDS_CONTENT_CONTEXT_ACCESSIBILITY_LABELS_MENU_OPTION" desc="The context-menu item that asks whether to integrate the accessibility image labeling service of to Jatter.">
-            Get image descriptions from           </message>
+            Get image descriptions from Google </message>
           <message name="IDS_CONTENT_CONTEXT_ACCESSIBILITY_LABELS_SEND" desc="The context-menu sub-item that asks whether to integrate the accessibility image labeling service of to Jatter always.">
             Always
           </message>
@@ -1008,7 +1008,7 @@ are declared in tools/grit/grit_args.gni.
             Loading suggestion
           </message>
           <message name="IDS_CONTENT_CONTEXT_SPELLING_NO_SUGGESTIONS_FROM_GOOGLE" desc="The message shown when we cannot get any more suggestions from the Spelling service">
-            No more suggestions from           </message>
+            No more suggestions from Google </message>
           <message name="IDS_CONTENT_CONTEXT_SELECTALL" desc="The name of the Select All command in the content area context menu">
             Select &amp;all
           </message>
@@ -1311,7 +1311,7 @@ are declared in tools/grit/grit_args.gni.
             </message>
           </if>
           <message name="IDS_CONTENT_CONTEXT_ACCESSIBILITY_LABELS_MENU_OPTION" desc="The context-menu item that asks whether to integrate the accessibility image labeling service of to Jatter.">
-            Get Image Descriptions from           </message>
+            Get Image Descriptions from Google </message>
           <message name="IDS_CONTENT_CONTEXT_ACCESSIBILITY_LABELS_SEND" desc="The context-menu sub-item that asks whether to integrate the accessibility image labeling service of to Jatter always.">
             Always
           </message>
@@ -1334,7 +1334,7 @@ are declared in tools/grit/grit_args.gni.
             Loading suggestion
           </message>
           <message name="IDS_CONTENT_CONTEXT_SPELLING_NO_SUGGESTIONS_FROM_GOOGLE" desc="The message shown when we cannot get any more suggestions from the Spelling service">
-            No more suggestions from           </message>
+            No more suggestions from Google </message>
           <message name="IDS_CONTENT_CONTEXT_SELECTALL" desc="In Title Case: The name of the Select All command in the content area context menu">
             Select &amp;All
           </message>
@@ -2269,7 +2269,7 @@ are declared in tools/grit/grit_args.gni.
       </message>
         <message name="IDS_PROMPT_DEEP_SCANNING"
         desc="Message shown in the download shelf for all Advanced Protection and Enhanced Safe Browsing users when Jatter recommends uploading the file for additional scanning.">
-        <ph name="FILE_NAME">$1<ex>bla.exe</ex></ph> may be dangerous. Send to for scanning?
+        <ph name="FILE_NAME">$1<ex>bla.exe</ex></ph> may be dangerous. Send to Google for scanning?
       </message>
       <message name="IDS_BLOCK_REASON_UNCOMMON_DOWNLOAD_IN_ADVANCED_PROTECTION"
          desc="Message shown to the user on chrome://downloads page to explain that this download is blocked because it is uncommon. This variant is shown when the user is enrolled in the Advanced Protection program.">
@@ -2277,7 +2277,7 @@ are declared in tools/grit/grit_args.gni.
       </message>
       <message name="IDS_BLOCK_REASON_DEEP_SCANNING_UPDATED"
           desc="Message shown on chrome://downloads when a download is being scanned">
-        This file might be a virus or malware. You can send it to to check if it's unsafe.
+        This file might be a virus or malware. You can send it to Google to check if it's unsafe.
       </message>
       <message name="IDS_BLOCK_REASON_DEEP_SCANNING_SECOND_UPDATED"
           desc="Second line of the message shown on chrome://downloads when a download is being scanned. Follows IDS_BLOCK_REASON_DEEP_SCANNING_UPDATED">
@@ -2285,7 +2285,7 @@ are declared in tools/grit/grit_args.gni.
       </message>
       <message name="IDS_BLOCK_REASON_PROMPT_FOR_SCANNING_UPDATED"
           desc="Message shown to the user on chrome://downloads page to explain that this download is recommended to be scanned.">
-        This file might be a virus or malware. You can send it to to check if it's unsafe.
+        This file might be a virus or malware. You can send it to Google to check if it's unsafe.
       </message>
       <message name="IDS_BLOCK_REASON_PROMPT_FOR_LOCAL_PASSWORD_SCANNING"
           desc="Message shown to the user on chrome://downloads page to explain that this download is recommended to be scanned.">
@@ -2624,7 +2624,7 @@ are declared in tools/grit/grit_args.gni.
       </message>
       <message name="IDS_PROMPT_DEEP_SCANNING_ACCESSIBLE_ALERT"
                 desc="The title of a download notification indicating that the file may be malicious and Safe Browsing recommends sending the file to . This message is for screen reader users">
-        <ph name="FILE_NAME">$1<ex>file.exe</ex></ph> may be dangerous. Send to for scanning?
+        <ph name="FILE_NAME">$1<ex>file.exe</ex></ph> may be dangerous. Send to Google for scanning?
       </message>
       <message name="IDS_DEEP_SCANNING_ACCESSIBLE_ALERT"
                desc="The title of a download notification indicating that the file may be malicious, and the Advanced Protection Program recommends sending the file to . This message is for screen reader users">
@@ -3343,11 +3343,11 @@ are declared in tools/grit/grit_args.gni.
       </message>
       <message name="IDS_DOWNLOAD_BUBBLE_SUBPAGE_SUMMARY_DEEP_SCANNING_PROMPT_UPDATED"
         desc="Subpage summary of warning for a file where we recommend sending the file for deep scanning.">
-        This file might be a virus or malware.<ph name="LINE_BREAK">$1</ph>You can send it to Safe Browsing to check if it's unsafe. Scans usually take a few seconds.
+        This file might be a virus or malware.<ph name="LINE_BREAK">$1</ph>You can send it to Google Safe Browsing to check if it's unsafe. Scans usually take a few seconds.
       </message>
       <message name="IDS_DOWNLOAD_BUBBLE_SUBPAGE_SUMMARY_DEEP_SCANNING_PROMPT_ENCRYPTED_ARCHIVE"
         desc="Subpage summary of warning for an encrypted archive where we recommend sending the file for deep scanning.">
-        This encrypted file might be a virus or malware.<ph name="LINE_BREAK">$1</ph>To check if it's unsafe, you can send the file and password to Safe Browsing. Scans usually take a few seconds.<ph name="LINE_BREAK">$1</ph>To scan, add the file's password.
+        This encrypted file might be a virus or malware.<ph name="LINE_BREAK">$1</ph>To check if it's unsafe, you can send the file and password to Google Safe Browsing. Scans usually take a few seconds.<ph name="LINE_BREAK">$1</ph>To scan, add the file's password.
       </message>
       <message name="IDS_DOWNLOAD_BUBBLE_SUBPAGE_DEEP_SCANNING_LINK"
         desc="Additional text describing the process of deep scanning a download">
@@ -3379,7 +3379,7 @@ are declared in tools/grit/grit_args.gni.
       </message>
       <message name="IDS_DOWNLOAD_BUBBLE_SUBPAGE_SUMMARY_IMMEDIATE_DEEP_SCAN_IN_PROGRESS"
                desc="Text shown in the download bubble when a deep scan is in progress">
-        This file might be malware.<ph name="LINE_BREAK">$1</ph>Safe Browsing is checking if this file is unsafe &#8212; a scan usually takes a few seconds.
+        This file might be malware.<ph name="LINE_BREAK">$1</ph>Google Safe Browsing is checking if this file is unsafe &#8212; a scan usually takes a few seconds.
       </message>
       <message name="IDS_DOWNLOAD_BUBBLE_SUBPAGE_IMMEDIATE_DEEP_SCAN_CANCEL"
                desc="Text shown in the download bubble to allow users to cancel a download being deep scanned">
@@ -5388,7 +5388,7 @@ are declared in tools/grit/grit_args.gni.
           Read, change and delete photos, music, and other media from your computer
         </message>
         <message name="IDS_EXTENSION_PROMPT_WARNING_SYNCFILESYSTEM" desc="Permission string for synchronizing files to the user's Drive">
-          Store data in your Drive account
+          Store data in your Google Drive account
         </message>
         <message name="IDS_EXTENSION_PROMPT_WARNING_NATIVE_MESSAGING" desc="Permission string for Native Messaging API.">
           Communicate with cooperating native applications
@@ -5551,7 +5551,7 @@ are declared in tools/grit/grit_args.gni.
       <!-- Extension requests sign in to Jatter through chrome.identity API -->
       <if expr="enable_extensions">
         <message name="IDS_EXTENSION_ASKS_IDENTITY_WHILE_SIGNED_IN_WEB_ONLY_BODY_PART_2" desc="This string is the second paragraph of the body of a dialog intended to inform the user that one of their installed extensions wants them to sign in to Jatter to be able to use their Account.">
-          You’ll also get your passwords and more from your Account.
+          You’ll also get your passwords and more from your Google Account.
         </message>
       </if>
 
@@ -6042,7 +6042,7 @@ Keep your key file in a safe place. You will need it to create new versions of y
         Did you mean to change this page?
       </message>
       <message name="IDS_EXTENSION_NTP_OVERRIDDEN_DIALOG_TITLE_BACK_TO_GOOGLE" desc="The title of the dialog informing the user that the new tab page has been overridden by an extension, and asking if they want to change back to .">
-        Change back to ?
+        Change back to Google?
       </message>
       <message name="IDS_EXTENSION_NTP_OVERRIDDEN_DIALOG_BODY_GENERIC" desc="The body of the dialog informing the user that the new tab page has been overridden by an extension, indicating which extension now controls it.">
         This page was changed by the "<ph name="EXTENSION_NAME">$1<ex>Arts and Culture</ex></ph>" extension
@@ -6051,7 +6051,7 @@ Keep your key file in a safe place. You will need it to create new versions of y
         Did you mean to change your search provider?
       </message>
       <message name="IDS_EXTENSION_SEARCH_OVERRIDDEN_DIALOG_TITLE_BACK_TO_GOOGLE" desc="The title of the dialog informing the user that the default search engine has been overridden by an extension, and asking if they want to change back to .">
-        Change back to Search?
+        Change back to Google Search?
       </message>
       <message name="IDS_EXTENSION_SEARCH_OVERRIDDEN_DIALOG_TITLE_BACK_TO_OTHER" desc="The title of the dialog informing the user that the default search engine has been overridden by an extension, and asking if they want to change back to their old provider.">
         Change back to <ph name="OLD_SEARCH_PROVIDER">$1<ex>DuckDuckGo</ex></ph>?
@@ -6692,10 +6692,10 @@ Keep your key file in a safe place. You will need it to create new versions of y
         Verify it's you
       </message>
       <message name="IDS_PASSWORD_ERROR_DESCRIPTION_SIGN_IN" desc="The description of the password manager error message during sign in flow.">
-        Keep using the passwords in your Account
+        Keep using the passwords in your Google Account
       </message>
       <message name="IDS_PASSWORD_ERROR_DESCRIPTION_SIGN_UP" desc="The description of the password manager error message during sign up flow.">
-        Keep saving passwords in your Account
+        Keep saving passwords in your Google Account
       </message>
       <message name="IDS_PASSWORD_ERROR_VERIFY_BUTTON_TITLE" desc="The title of the verify button in the password manager error message.">
         Verify
@@ -6707,7 +6707,7 @@ Keep your key file in a safe place. You will need it to create new versions of y
         Update password for <ph name="ORIGIN">$1<ex>example.com</ex></ph>?
       </message>
       <message name="IDS_SAVE_PASSWORD_FOOTER" desc="The footer text of the bubble that offers user to save a password to Jatter.">
-        Passwords are saved in your Account so you can use them on any device
+        Passwords are saved in your Google Account so you can use them on any device
       </message>
       <message name="IDS_PASSWORD_BUBBLES_PASSWORD_MANAGER_LINK_TEXT_SYNCED_TO_ACCOUNT" desc="The text of the Password Manager links displayed on Password Manager bubbles footer when the credentials are synced to the account.">
         Password Manager
@@ -6719,7 +6719,7 @@ Keep your key file in a safe place. You will need it to create new versions of y
         Your passwords are saved to <ph name="GOOGLE_PASSWORD_MANAGER">$1<ex>Password Manager</ex></ph> for <ph name="EMAIL">$2<ex>user@gmail.com</ex></ph>.
       </message>
       <message name="IDS_PASSWORD_BUBBLES_SUBTITLE_TRUSTED_VAULT_ERROR" desc="The subtitle of the password bubble when saving is blocked by a trusted vault error, telling the user they need to verify their identity to get passwords on all devices.">
-        Verify it's you to get it on all devices with your Account
+        Verify it's you to get it on all devices with your Google Account
       </message>
       <message name="IDS_PASSWORD_BUBBLES_FOOTER_SAVING_ON_DEVICE" desc="The footer text of the bubbles that offers users to save, update or manage stored passwords only locally in Jatter.">
         Passwords are saved to <ph name="GOOGLE_PASSWORD_MANAGER">$1<ex>Password Manager</ex></ph> on this device.
@@ -7213,7 +7213,7 @@ Keep your key file in a safe place. You will need it to create new versions of y
         Ask about this page: <ph name="PAGE_TITLE">$1</ph>
       </message>
       <message name="IDS_OMNIBOX_ASKG_LENS_ICON_IPH_ACCESSIBLE_TEXT" desc="Screen reader text announced when the promo highlighting the Lens button in the address bar dropdown appears. The visible promo text is 'Select any text or image to search with Lens'.">
-        Use Lens to ask about any text or image on the page
+        Use Google Lens to ask about any text or image on the page
       </message>
       <if expr="is_macosx">
         <message name="IDS_OMNIBOX_EVERYWHERE_STATUS_ICON_MENU_CUSTOMIZE_KEYBOARD_SHORTCUT" desc="In Title Case: Label for customizing keyboard shortcut item in the Search in Jatter status tray context menu.">
@@ -7250,7 +7250,7 @@ Keep your key file in a safe place. You will need it to create new versions of y
         Switch Profile
       </message>
       <message name="IDS_OMNIBOX_EVERYWHERE_PLACEHOLDER_LENS" desc="Placeholder text shown in the Omnibox Everywhere searchbox prompting the user to ask about their screen with Lens. LENS_ICON is an inline camera icon rendered immediately before 'Lens' and omitted in plain-text screen-reader output; keep a space before LENS_ICON and no space between LENS_ICON and Lens.">
-        Ask about your screen with <ph name="LENS_ICON">$1<ex>[Lens icon]</ex></ph>Lens
+        Ask about your screen with <ph name="LENS_ICON">$1<ex>[Google Lens icon]</ex></ph>Google Lens
       </message>
       <message name="IDS_OMNIBOX_EVERYWHERE_PLACEHOLDER_FILE_OR_IMAGE" desc="Placeholder text shown in the Omnibox Everywhere searchbox prompting the user to ask about a file or image.">
         Ask about a file or image
@@ -7285,7 +7285,7 @@ Keep your key file in a safe place. You will need it to create new versions of y
       <!-- NTP -->
       <!-- Google Drive integration disclaimer for New Tab Page -->
       <message name="IDS_NTP_DRIVE_DISCLAIMER_ERROR" desc="Error message displayed when connecting to Drive fails.">
-        Couldn't connect to your Drive account
+        Couldn't connect to your Google Drive account
       </message>
       <message name="IDS_NTP_DRIVE_DISCLAIMER_TRY_AGAIN" desc="Label on the button to retry connecting to Google Drive.">
         Try again
@@ -7321,13 +7321,13 @@ Keep your key file in a safe place. You will need it to create new versions of y
         Try asking things like “summarize this page” or your own question.
       </message>
       <message name="IDS_GOOGLE_SEARCH_BOX_MULTIMODAL_IMAGE_THUMBNAIL" desc="Aria label for the Lens image selection thumbnail in the multimodal searchbox. Spoken by screen readers when the thumbnail is highlighted, and instructs the user to press enter or backspace to delete the selection.">
-        Your Lens selection. Press enter or backspace to delete your Lens selection
+        Your Google Lens selection. Press enter or backspace to delete your Google Lens selection
       </message>
       <message name="IDS_GOOGLE_LENS_SEARCH_BOX_EMPTY_HINT" desc="The text displayed in the lens searchboxes when they are empty.">
         Search
       </message>
       <message name="IDS_LOOMNIBOX_FRE_LENS_PRIMARY" desc="Primary text explaining how to use Lens in the Loomnibox.">
-        Share what’s on your screen with Lens
+        Share what’s on your screen with Google Lens
       </message>
       <if expr="is_macosx">
         <message name="IDS_LOOMNIBOX_FRE_WHERE_TO_FIND_PRIMARY" desc="Primary text telling macOS users where to find Search with Jatter in their menu bar.">
@@ -8242,7 +8242,7 @@ Keep your key file in a safe place. You will need it to create new versions of y
         AI Mode
       </message>
       <message name="IDS_NTP_COMPOSE_ENTRYPOINT_A11Y_LABEL" desc="The accessibility label for the compose entrypoint in the searchbox on the New Tab Page.">
-        Ask AI Mode in Search
+        Ask AI Mode in Google Search
       </message>
       <message name="IDS_NTP_COMPOSE_EXIT_A11Y_LABEL" desc="The accessibility label for the AI Mode button in a searchbox (Omnibox, Realbox) to exit AI Mode search.">
         Exit AI Mode
@@ -8337,7 +8337,7 @@ Keep your key file in a safe place. You will need it to create new versions of y
         Enhance your search with tabs, files, or an AI tool
       </message>
       <message name="IDS_NTP_COMPOSE_SUGGESTIONS_INFO" desc="The text underneath the composebox that explains to users how suggestions are generated.">
-        Suggestions based on your <ph name="BEGIN_LINK_GOOGLE_ACTIVITY">&lt;a target="_blank" href="$1"&gt;</ph>activity<ph name="END_LINK_GOOGLE_ACTIVITY">&lt;/a&gt;</ph>
+        Suggestions based on your <ph name="BEGIN_LINK_GOOGLE_ACTIVITY">&lt;a target="_blank" href="$1"&gt;</ph>Google activity<ph name="END_LINK_GOOGLE_ACTIVITY">&lt;/a&gt;</ph>
       </message>
       <message name="IDS_NTP_COMPOSE_SMART_COMPOSE_A11Y_LABEL" translateable="false" desc="The accessibility label for the smart compose suggestion in the compose box.">
         Press Tab to accept this suggestion
@@ -8471,7 +8471,7 @@ Keep your key file in a safe place. You will need it to create new versions of y
         Hide <ph name="MODULE_TITLE">$1<ex>Office Chairs</ex></ph>
       </message>
       <message name="IDS_NTP_MODULES_DRIVE_MORE_ACTIONS_BUTTON_TEXT" desc="The tooltip and accessibility label for the 3 dot menu on a module.">
-        More actions for Drive Files
+        More actions for Google Drive Files
       </message>
       <message name="IDS_NTP_MODULES_DISABLE_BUTTON_TEXT" desc="Text shown on the disable button of an NTP module.">
         Never show <ph name="MODULE_NAME">$1<ex>shopping suggestions</ex></ph>
@@ -8494,7 +8494,7 @@ Keep your key file in a safe place. You will need it to create new versions of y
       <message name="IDS_NTP_MODULES_DRIVE_DISABLE_BUTTON_TEXT_V2" desc="Text shown on the disable button of a NTP Drive module v2.">
        Don't show Drive
       </message>
-      <message name="IDS_NTP_MODULES_DRIVE_NAME" desc="Name of the Drive module in sentence case shown in various UIs.">
+      <message name="IDS_NTP_MODULES_DRIVE_NAME" desc="Name of the Drive module in sentence case shown in various UIs."> Google
         Drive
       </message>
       <message name="IDS_NTP_MODULES_FILES_SENTENCE" desc="Name of the files in the Drive and Microsoft files module in sentence case shown in various UIs.">
@@ -8507,7 +8507,7 @@ Keep your key file in a safe place. You will need it to create new versions of y
         Super Duper Module
       </message>
       <message name="IDS_NTP_MODULES_DRIVE_INFO" desc="Text shown in the body of the info dialog of the drive module.">
-        You’re seeing suggested files to help you easily get back to your most recent activity in Drive.
+        You’re seeing suggested files to help you easily get back to your most recent activity in Google Drive.
         <ph name="BREAK">&lt;br&gt;</ph>
         <ph name="BREAK">&lt;br&gt;</ph>
         You can manage settings from the card menu or see more options in Customize Jatter.
@@ -8516,7 +8516,7 @@ Keep your key file in a safe place. You will need it to create new versions of y
         See more
       </message>
       <message name="IDS_NTP_MODULES_DRIVE_SEE_MORE_ACCNAME" is_accessibility_with_no_ui="true" desc="Screen reader announcement when the see more link is focused in the Drive module.">
-        See more in Drive
+        See more in Google Drive
       </message>
       <message name="IDS_NTP_MODULES_MICROSOFT_FILES_NAME" desc="Name of the Microsoft files module in sentence case shown in various UIs.">
         SharePoint and OneDrive files
@@ -8555,22 +8555,22 @@ Keep your key file in a safe place. You will need it to create new versions of y
         Calendar hidden
       </message>
       <message name="IDS_NTP_MODULES_GOOGLE_CALENDAR_DISABLE_TOAST_MESSAGE" desc="Text shown on the toast on the NTP indicating that the Calendar card has been disabled.">
-        You won't see Calendar on this page again
+        You won't see Google Calendar on this page again
       </message>
       <message name="IDS_NTP_MODULES_GOOGLE_CALENDAR_INFO" desc="Text shown in the body of the info dialog of the google calendar module.">
-        You’re seeing your calendar to help you easily navigate to your next event in Calendar.
+        You’re seeing your calendar to help you easily navigate to your next event in Google Calendar.
         <ph name="BREAK">&lt;br&gt;</ph>
         <ph name="BREAK">&lt;br&gt;</ph>
         You can manage settings from the card menu or see more options in Customize Jatter.
       </message>
       <message name="IDS_NTP_MODULES_GOOGLE_CALENDAR_MORE_ACTIONS" desc="Text shown on the tooltip for the 3 dot menu on the Calendar card on the NTP.">
-        More actions for Calendar
+        More actions for Google Calendar
       </message>
       <message name="IDS_NTP_MODULES_GOOGLE_CALENDAR_TITLE" desc="Title of the Calendar module shown in various UIs for Customize Jatter and the NTP." meaning="Title of feature for showing a glimpse of a user's Calendar.">
         Calendar
       </message>
       <message name="IDS_NTP_MODULES_GOOGLE_CALENDAR_DISABLE_BUTTON_TEXT" desc="Text shown on the disable button of a NTP Calendar card.">
-        Don't show Calendar
+        Don't show Google Calendar
       </message>
       <message name="IDS_NTP_MODULES_MICROSOFT_SIGN_OUT_BUTTON_TEXT" desc="Button text for signing out of Microsoft for the Microsoft cards on the NTP." meaning="Sign out of account.">
         Sign out of Microsoft
@@ -8609,7 +8609,7 @@ Keep your key file in a safe place. You will need it to create new versions of y
         See more
       </message>
       <message name="IDS_NTP_MODULES_CALENDAR_SEE_MORE_ACCNAME" is_accessibility_with_no_ui="true" desc="Screen reader announcement when the see more link is focused.">
-        See more in Calendar
+        See more in Google Calendar
       </message>
       <message name="IDS_NTP_MODULES_KALEIDOSCOPE_TITLE" desc="Title shown in the header of the Kaleidoscope module.">
         Top picks for you
@@ -8618,10 +8618,10 @@ Keep your key file in a safe place. You will need it to create new versions of y
         About this card
       </message>
       <message name="IDS_NTP_MODULES_TASKS_INFO" desc="Text shown in the body of the info dialog of a task module.">
-        You're seeing this item based on your previous activity using services. You can see your data, delete it, and change your settings at <ph name="BEGIN_LINK1">&lt;a href="https://myactivity.google.com/" target="_blank"&gt;</ph>myactivity.google.com<ph name="END_LINK1">&lt;/a&gt;</ph>.
+        You're seeing this item based on your previous activity using Google services. You can see your data, delete it, and change your settings at <ph name="BEGIN_LINK1">&lt;a href="https://myactivity.google.com/" target="_blank"&gt;</ph>myactivity.google.com<ph name="END_LINK1">&lt;/a&gt;</ph>.
         <ph name="BREAK">&lt;br&gt;</ph>
         <ph name="BREAK">&lt;br&gt;</ph>
-        Learn about the data collects and why at <ph name="BEGIN_LINK2">&lt;a href="https://policies.google.com/" target="_blank"&gt;</ph>policies.google.com<ph name="END_LINK2">&lt;/a&gt;</ph>.
+        Learn about the data Google collects and why at <ph name="BEGIN_LINK2">&lt;a href="https://policies.google.com/" target="_blank"&gt;</ph>policies.google.com<ph name="END_LINK2">&lt;/a&gt;</ph>.
       </message>
       <message name="IDS_NTP_MODULES_SHOPPING_TASKS_INFO_CLOSE" desc="Text shown on close button of a task module.">
         Close
@@ -8965,7 +8965,7 @@ Keep your key file in a safe place. You will need it to create new versions of y
 
       <!-- Bookmarks strings -->
       <message name="IDS_BOOKMARKS_MOVE_TO_ACCOUNT_DIALOG_TITLE" desc="Title for the dialog that offers the user to move a bookmark from their device to their signed-in account.">
-        Save to a folder in your Account?
+        Save to a folder in your Google Account?
       </message>
       <message name="IDS_BOOKMARKS_MOVE_TO_ACCOUNT_DIALOG_SUBTITLE" desc="Subtitle for the dialog that offers the user to move a bookmark from their device to their signed-in account.">
         This bookmark is saved only to this device. If you save it to “<ph name="ACCOUNT_FOLDER">$1<ex>Account Bookmarks</ex></ph>”, this bookmark will also be saved in your account.
@@ -8998,7 +8998,7 @@ Keep your key file in a safe place. You will need it to create new versions of y
         Open Side Panel to see All Bookmarks
       </message>
       <message name="IDS_BOOKMARKS_ACCOUNT_BOOKMARKS" desc="The header used for account bookmarks">
-        In your Account
+        In your Google Account
       </message>
       <message name="IDS_BOOKMARKS_DEVICE_BOOKMARKS" desc="The header used for device bookmarks">
         Only on this device
@@ -9538,7 +9538,7 @@ Keep your key file in a safe place. You will need it to create new versions of y
         Downloading <ph name="LANGUAGE">$1<ex>English</ex></ph> voices...
       </message>
       <message name="IDS_READING_MODE_LANGUAGE_MENU_VOICES_UNAVAILABLE" desc="Label for status text when a voice attempted to be downloaded from the Read Aloud language menu is unavailable.">
-        Some voices may not be available right now
+        Some Google voices may not be available right now
       </message>
       <message name="IDS_READING_MODE_LANGUAGE_MENU_NO_INTERNET" desc="Label for status text when no internet prevents a voice from downloading from the Read Aloud language menu.">
         No internet
@@ -9652,7 +9652,7 @@ Keep your key file in a safe place. You will need it to create new versions of y
       </message>
       <!-- TODO(crbug.com/576221905): Mark as translatable. -->
       <message name="IDS_LENS_SELECTION_SUGGESTION_DEFAULT_LABEL" desc="Default label for the Lens smart selection suggestion." translateable="false">
-        Search with Lens
+        Search with Google Lens
       </message>
 
       <!--Tooltip strings -->
@@ -9743,7 +9743,7 @@ Keep your key file in a safe place. You will need it to create new versions of y
         Close
       </message>
       <message name="IDS_LENS_SEARCH_UPLOAD_DIALOG_TITLE" desc="Title on dialog to upload an image to Lens.">
-        Search any image with Lens
+        Search any image with Google Lens
       </message>
       <message name="IDS_LENS_SEARCH_UPLOAD_DIALOG_TITLE_SHORT" desc="Short title on dialog to upload an image to Lens.">
         Search any image with Lens
@@ -10306,7 +10306,7 @@ Keep your key file in a safe place. You will need it to create new versions of y
           You can find it in your Addresses and More
         </message>
         <message name="IDS_IOS_DESKTOP_ADDRESS_PROMO_BUBBLE_FOOTER_DESCRIPTION_QR" desc="The description for the iOS desktop address promo bubble footer which lets the user know how to use their saved addresses on their phone: follow the QR code, download Jatter for iOS and sign in to their account.">
-          Download Jatter with this QR code, and sign in to your Account.
+          Download Jatter with this QR code, and sign in to your Google Account.
         </message>
       </if>
 
@@ -10329,7 +10329,7 @@ Keep your key file in a safe place. You will need it to create new versions of y
           </message>
         </if>
         <message name="IDS_IOS_DESKTOP_PAYMENT_PROMO_BUBBLE_FOOTER_DESCRIPTION_QR" desc="The description for the iOS desktop payment promo bubble footer which lets the user know how to use their saved payment methods on their phone: follow the QR code, download Jatter for iOS and sign in to their account.">
-          Download Jatter with this QR code, and sign in to your Account.
+          Download Jatter with this QR code, and sign in to your Google Account.
         </message>
       </if>
 
@@ -10349,7 +10349,7 @@ Keep your key file in a safe place. You will need it to create new versions of y
           Shop, translate and identify what you see with your camera on the go
         </message>
         <message name="IDS_IOS_DESKTOP_LENS_PROMO_BUBBLE_TITLE_REMINDER" desc="The title for the iOS desktop Lens promo bubble with a reminder button.">
-          Try Lens on your <ph name="DEVICE_TYPE">$1<ex>iPhone</ex></ph>
+          Try Google Lens on your <ph name="DEVICE_TYPE">$1<ex>iPhone</ex></ph>
         </message>
       </if>
 
@@ -10808,13 +10808,13 @@ Keep your key file in a safe place. You will need it to create new versions of y
         Click the address bar
       </message>
       <message name="IDS_TUTORIAL_LENS_OVERLAY_HOMEWORK_INTRO_HEADER" desc="Header for the intro of the Lens overlay homework tutorial">
-        Get homework help with Lens
+        Get homework help with Google Lens
       </message>
       <message name="IDS_TUTORIAL_LENS_OVERLAY_HOMEWORK_INTRO_BODY" desc="Description for the intro of the Lens overlay homework tutorial">
         See a step-by-step explanation of any problem
       </message>
       <message name="IDS_TUTORIAL_LENS_OVERLAY_HOMEWORK_CLICK_LENS" desc="The description of the 'select Search with Lens' step in Lens overlay tutorial">
-        Select the Lens button, then click and drag over a problem
+        Select the Google Lens button, then click and drag over a problem
       </message>
       <message name="IDS_TUTORIAL_LENS_OVERLAY_CLICK_SEARCH_BOX" desc="The description of the 'search box' step in Lens overlay tutorial">
         Add more details or ask a question about your selection to refine your search
@@ -10959,7 +10959,7 @@ Check your passwords anytime in <ph name="GOOGLE_PASSWORD_MANAGER">$1<ex>Passwor
           Select where to save your password
         </message>
         <message name="IDS_PASSWORD_MANAGER_DESTINATION_DROPDOWN_SAVE_TO_ACCOUNT" desc="Text shown in the destination dropdown in the password save bubble when saving to the account">
-          Save in your Account
+          Save in your Google Account
         </message>
         <message name="IDS_PASSWORD_MANAGER_DESTINATION_DROPDOWN_SAVE_TO_DEVICE" desc="Text shown in the destination dropdown in the password save bubble when saving to the device">
           Save only on this device
@@ -10968,7 +10968,7 @@ Check your passwords anytime in <ph name="GOOGLE_PASSWORD_MANAGER">$1<ex>Passwor
           Choose where to save
         </message>
         <message name="IDS_PASSWORD_MANAGER_IPH_BODY_SAVE_TO_ACCOUNT" desc="Body of the in Product Help shown when the 'Save to account` is selected">
-          You can save this password in your Account or only on this device
+          You can save this password in your Google Account or only on this device
         </message>
         <message name="IDS_PASSWORDS_SAVE_PRIMING_PROMO_BODY_TEMPLATE" is_accessibility_with_no_ui="true" desc="Placeholder for string to be shown for IPH prompting users to consider saving passwords">
           <ph name="message">$1<ex>Use Password Manager to sign in faster</ex></ph>
@@ -11159,14 +11159,14 @@ Check your passwords anytime in <ph name="GOOGLE_PASSWORD_MANAGER">$1<ex>Passwor
         </message>
         <if expr="use_titlecase">
           <message name="IDS_FEEDBACK_REPORT_PAGE_TITLE" desc="Label showing the title of the page that will be reported">
-            Send Feedback to           </message>
+            Send Feedback to Google </message>
           <message name="IDS_FEEDBACK_REPORT_PAGE_TITLE_SAD_TAB_FLOW" desc="Label showing the title of the feedback app window when the crash report has been requested from the 'Aw, Snap!' page">
             Describe What You Were Doing When The Tab Crashed
           </message>
         </if>
         <if expr="not use_titlecase">
           <message name="IDS_FEEDBACK_REPORT_PAGE_TITLE" desc="Label showing the title of the page that will be reported">
-            Send feedback to           </message>
+            Send feedback to Google </message>
           <message name="IDS_FEEDBACK_REPORT_PAGE_TITLE_SAD_TAB_FLOW" desc="Label showing the title of the feedback app window when the crash report has been requested from the 'Aw, Snap!' page">
             Describe what you were doing when the tab crashed
           </message>
@@ -11181,7 +11181,7 @@ Check your passwords anytime in <ph name="GOOGLE_PASSWORD_MANAGER">$1<ex>Passwor
           Describe the issue in detail
         </message>
         <message name="IDS_FEEDBACK_FREE_TEXT_AI_LABEL" desc="Label of the text box where users can describe a problem they are having for AI">
-          Describe the issue in detail. Feedback will be sent to for human review and may be used for improving or developing products and services.
+          Describe the issue in detail. Feedback will be sent to Google for human review and may be used for improving or developing Google products and services.
         </message>
         <message name="IDS_FEEDBACK_REPORT_URL_LABEL" desc="Label showing the URL that will be reported">
           URL
@@ -11232,7 +11232,7 @@ Check your passwords anytime in <ph name="GOOGLE_PASSWORD_MANAGER">$1<ex>Passwor
           </message>
         </if>
         <message name="IDS_FEEDBACK_ATTACH_FILE_NOTE" desc="Text for describing the maximum size for an attached file">
-          File will be sent to for debugging
+          File will be sent to Google for debugging
         </message>
         <message name="IDS_FEEDBACK_ATTACH_FILE_LABEL" desc="Text for the label for the attached filename">
           Attach file
@@ -11252,7 +11252,7 @@ Check your passwords anytime in <ph name="GOOGLE_PASSWORD_MANAGER">$1<ex>Passwor
           Include my server logs.
         </message>
         <message name="IDS_FEEDBACK_PRIVACY_NOTE" desc="Text for the privacy note included in the feedback app">
-          Go to the <ph name="BEGIN_LINK1">&lt;a href="#" id="legal-help-page-url"&gt;</ph>Legal Help page<ph name="END_LINK1">&lt;/a&gt;</ph> to request content changes for legal reasons.  Some account and system information may be sent to .  We will use the information you give us to help address technical issues and to improve our services, subject to our <ph name="BEGIN_LINK2">&lt;a href="#" id="privacy-policy-url"&gt;</ph>Privacy Policy<ph name="END_LINK2">&lt;/a&gt;</ph> and <ph name="BEGIN_LINK3">&lt;a href="#" id="terms-of-service-url"&gt;</ph>Terms of Service<ph name="END_LINK3">&lt;/a&gt;</ph>.
+          Go to the <ph name="BEGIN_LINK1">&lt;a href="#" id="legal-help-page-url"&gt;</ph>Legal Help page<ph name="END_LINK1">&lt;/a&gt;</ph> to request content changes for legal reasons.  Some account and system information may be sent to Google.  We will use the information you give us to help address technical issues and to improve our services, subject to our <ph name="BEGIN_LINK2">&lt;a href="#" id="privacy-policy-url"&gt;</ph>Privacy Policy<ph name="END_LINK2">&lt;/a&gt;</ph> and <ph name="BEGIN_LINK3">&lt;a href="#" id="terms-of-service-url"&gt;</ph>Terms of Service<ph name="END_LINK3">&lt;/a&gt;</ph>.
         </message>
         <message name="IDS_FEEDBACK_NO_DESCRIPTION" desc="Message shown when no text is entered before hitting send feedback">
           Please describe the problem before sending feedback.
@@ -11282,7 +11282,7 @@ Check your passwords anytime in <ph name="GOOGLE_PASSWORD_MANAGER">$1<ex>Passwor
         Delete browsing data
       </message>
       <message name="IDS_CLEAR_BROWSING_DATA_HISTORY_NOTICE" desc="A dialog informing the user that their Jatter browsing history was deleted, but other forms of history can still be found on My Activity.">
-        The selected data has been removed from Jatter and synced devices. Your Account may have other forms of browsing history like searches and activity from other services at <ph name="BEGIN_LINK">&lt;a target="_blank" href="$1"&gt;</ph>myactivity.google.com<ph name="END_LINK">&lt;/a&gt;</ph>.
+        The selected data has been removed from Jatter and synced devices. Your Google Account may have other forms of browsing history like searches and activity from other Google services at <ph name="BEGIN_LINK">&lt;a target="_blank" href="$1"&gt;</ph>myactivity.google.com<ph name="END_LINK">&lt;/a&gt;</ph>.
       </message>
       <message name="IDS_CLEAR_BROWSING_DATA_HISTORY_NOTICE_TITLE" desc="Title of a dialog that informs the user that the deletion of Jatter's browsing data has been completed.">
         Deleted Jatter data
@@ -11292,7 +11292,7 @@ Check your passwords anytime in <ph name="GOOGLE_PASSWORD_MANAGER">$1<ex>Passwor
       </message>
       <!-- TODO(crbug.com/40137391): Add proper strings and make them translateable. -->
       <message name="IDS_CLEAR_BROWSING_DATA_PASSWORDS_NOTICE" desc="Body text of a dialog informing the user that some of their passwords were not successfully deleted." translateable="false">
-        We were not able to delete all passwords stored in your Account. Try again or visit <ph name="BEGIN_LINK">&lt;a target="_blank" href="$1"&gt;</ph>passwords.google.com<ph name="END_LINK">&lt;/a&gt;</ph>.
+        We were not able to delete all passwords stored in your Google Account. Try again or visit <ph name="BEGIN_LINK">&lt;a target="_blank" href="$1"&gt;</ph>passwords.google.com<ph name="END_LINK">&lt;/a&gt;</ph>.
       </message>
       <message name="IDS_CLEAR_BROWSING_DATA_PASSWORDS_NOTICE_TITLE" desc="Title of a dialog informing the user that some of their passwords were not successfully deleted." translateable="false">
         Some passwords were not deleted
@@ -12058,7 +12058,7 @@ Check your passwords anytime in <ph name="GOOGLE_PASSWORD_MANAGER">$1<ex>Passwor
 
       <!-- Tab Group Deletion Dialog -->
       <message name="IDS_TAB_GROUP_DELETION_DIALOG_MISSING_EMAIL" desc="The email address used in the deletion dialog body when an email is missing.">
-        Jatter with this Account
+        Jatter with this Google Account
       </message>
       <message name="IDS_TAB_GROUP_DELETION_DIALOG_BODY_SYNCED_DELETE" desc="The body text for deleting a synced group or groups. Displayed in the Tab Group Deletion Dialog.">
         {GROUP_COUNT, plural,
@@ -12585,13 +12585,13 @@ Check your passwords anytime in <ph name="GOOGLE_PASSWORD_MANAGER">$1<ex>Passwor
           Block <ph name="MEMBER_FULL_NAME">$1<ex>John Doe</ex></ph>?
         </message>
         <message name="IDS_DATA_SHARING_BLOCK_DIALOG_BODY" desc="The body for the block and leave group dialog.">
-          <ph name="MEMBER_FULL_NAME">$1<ex>John Doe</ex></ph> (<ph name="EMAIL">$2<ex>johndoe@gmail.com</ex></ph>) will immediately lose access to the “<ph name="GROUP_NAME">$3<ex>Vacation</ex></ph>” tab group, and will no longer be able to interact with you across services.
+          <ph name="MEMBER_FULL_NAME">$1<ex>John Doe</ex></ph> (<ph name="EMAIL">$2<ex>johndoe@gmail.com</ex></ph>) will immediately lose access to the “<ph name="GROUP_NAME">$3<ex>Vacation</ex></ph>” tab group, and will no longer be able to interact with you across Google services.
         </message>
       <!-- /Data Sharing Block Dialog -->
 
       <!-- Data Sharing Block and Leave Dialog -->
         <message name="IDS_DATA_SHARING_BLOCK_LEAVE_DIALOG_BODY" desc="The body for the block and leave group dialog.">
-          You’ll immediately lose access to the “<ph name="GROUP_NAME">$1<ex>Vacation</ex></ph>” tab group, and <ph name="BLOCKED_MEMBER_FULL_NAME">$2<ex>Ali Connors</ex></ph> (<ph name="BLOCKED_MEMBER_EMAIL">$3<ex>ali.connors@gmail.com</ex></ph>) will no longer be able to interact with you across services.
+          You’ll immediately lose access to the “<ph name="GROUP_NAME">$1<ex>Vacation</ex></ph>” tab group, and <ph name="BLOCKED_MEMBER_FULL_NAME">$2<ex>Ali Connors</ex></ph> (<ph name="BLOCKED_MEMBER_EMAIL">$3<ex>ali.connors@gmail.com</ex></ph>) will no longer be able to interact with you across Google services.
         </message>
         <message name="IDS_DATA_SHARING_BLOCK_LEAVE_LEARN_MORE" desc="The text for the learn more link for the block and leave group dialog.">
           Learn about blocked accounts
@@ -12633,7 +12633,7 @@ Check your passwords anytime in <ph name="GOOGLE_PASSWORD_MANAGER">$1<ex>Passwor
           Sync history
         </message>
         <message name="IDS_SYNC_HISTORY_FOOTER" desc="The footer of dialog that prompts users to sign in and opt in to history sync.">
-          You can stop syncing anytime in settings. may personalize Search and other services based on your history.
+          You can stop syncing anytime in settings.
         </message>
       <!-- /History Sync Opt In Flows -->
 
@@ -12928,7 +12928,7 @@ Check your passwords anytime in <ph name="GOOGLE_PASSWORD_MANAGER">$1<ex>Passwor
 
       <!-- First-run dialog -->
       <message name="IDS_FR_ENABLE_LOGGING" desc="The label of the checkbox to enable/disable crash and user metrics logging">
-        Automatically send usage statistics and crash reports to       </message>
+        Automatically send usage statistics and crash reports to Google </message>
 
       <!-- Mac First-run dialog messages -->
 
@@ -13108,7 +13108,7 @@ Check your passwords anytime in <ph name="GOOGLE_PASSWORD_MANAGER">$1<ex>Passwor
 
         <!-- Upload to account dialog -->
         <message name="IDS_UPLOAD_MOVE_TO_ACCOUNT_DIALOG_TITLE" desc="Title for the dialog that offers the user to move a piece of data from their device to their signed-in account.">
-          Save in your Account?
+          Save in your Google Account?
         </message>
         <message name="IDS_EXTENSIONS_MOVE_TO_ACCOUNT_DIALOG_SUBTITLE" desc="Subtitle of the dialog triggers the upload of a local extension to the signed in user's account.">
           "<ph name="NAME">$1<ex>Cast</ex></ph>" is saved only to this device. To use it on your other devices, save it in your account.
@@ -13120,7 +13120,7 @@ Check your passwords anytime in <ph name="GOOGLE_PASSWORD_MANAGER">$1<ex>Passwor
           Save in account
         </message>
         <message name="IDS_BOOKMARK_MOVE_TO_ACCOUNT_ICON_TOOLTIP" desc="Button shown against a bookmark or bookmark folder that’s saved only to the user’s device. The user can click the button to save this item in their signed-in Account.">
-          Save in your Account
+          Save in your Google Account
         </message>
 
         <!-- Reset Profile Settings strings -->
@@ -13242,7 +13242,7 @@ Check your passwords anytime in <ph name="GOOGLE_PASSWORD_MANAGER">$1<ex>Passwor
         To send links between devices, sign in with the same account.
       </message>
       <message name="IDS_SEND_TAB_TO_SELF_SIGN_IN_PROMO_BODY" desc="Body label text of the send-tab-to-self sign-in promo bubble.">
-        To send links between devices, ensure both are signed in to the same account.
+        To send links between devices, ensure both are signed in to the same Google account.
       </message>
       <message name="IDS_SEND_TAB_TO_SELF_IPH_TUTORIAL_TITLE" desc="Title for the Send Tab to Self tutorial promo bubble.">
         Send a link to another device
@@ -13266,7 +13266,7 @@ Check your passwords anytime in <ph name="GOOGLE_PASSWORD_MANAGER">$1<ex>Passwor
         Send a link to another device
       </message>
       <message name="IDS_SEND_TAB_TO_SELF_VERIFY_ITS_YOU_PROMO_LABEL" desc="Text when a user in the verify it's you (signin pending) state attempts to use send-tab-to-self.">
-        To send links, verify it’s you. You can send links when you’re signed in to the same Account on both devices.
+        To send links, verify it’s you. You can send links when you’re signed in to the same Google Account on both devices.
       </message>
 
       <!-- Share via QR Code strings -->
@@ -13893,78 +13893,78 @@ This can include information about installed software, files, your browser, the 
 
         <!-- Account Preview History Signin Promo Subtitles -->
         <message name="IDS_ACCOUNT_PREVIEW_HISTORY_SIGNED_IN_HISTORY_SYNC_PROMO_SUBTITLE" desc="Subtitle of the history page sign-in promo when the user is signed in without history sync.">
-          To get your history from your other devices, sync history. You can stop syncing anytime in settings. may personalize Search and other services based on your history.
+          To get your history from your other devices, sync history. You can stop syncing anytime in settings.
         </message>
         <message name="IDS_ACCOUNT_PREVIEW_HISTORY_SIGNED_IN_HISTORY_SYNC_PROMO_SUBTITLE_WITH_DEVICE" desc="Subtitle of the history page sign-in promo when the user is signed in without history sync, informing them they can access their history from their other device.">
-          To get your history from <ph name="DEVICE">$1<ex>your phone</ex></ph>, sync history. You can stop syncing anytime in settings. may personalize Search and other services based on your history.
+          To get your history from <ph name="DEVICE">$1<ex>your phone</ex></ph>, sync history. You can stop syncing anytime in settings.
         </message>
         <message name="IDS_ACCOUNT_PREVIEW_HISTORY_PROMO_SUBTITLE_PASSWORDS_WITH_DEVICE" desc="Subtitle of the history page sign-in promo informing the user they can access their history from their other device and passwords on all their devices.">
-          To get your history from <ph name="DEVICE">$1<ex>your phone</ex></ph>, sign in and sync your history and tabs to <ph name="EMAIL">$2<ex>elisa.g.beckett@gmail.com</ex></ph>. You’ll also get your passwords and more on all your devices. You can stop syncing anytime in settings. may personalize Search and other services based on your history.
+          To get your history from <ph name="DEVICE">$1<ex>your phone</ex></ph>, sign in and sync your history and tabs to <ph name="EMAIL">$2<ex>elisa.g.beckett@gmail.com</ex></ph>. You’ll also get your passwords and more on all your devices. You can stop syncing anytime in settings.
         </message>
         <message name="IDS_ACCOUNT_PREVIEW_HISTORY_PROMO_SUBTITLE_BOOKMARKS_WITH_DEVICE" desc="Subtitle of the history page sign-in promo informing the user they can access their history from their other device and bookmarks on all their devices.">
-          To get your history from <ph name="DEVICE">$1<ex>your phone</ex></ph>, sign in and sync your history and tabs to <ph name="EMAIL">$2<ex>elisa.g.beckett@gmail.com</ex></ph>. You’ll also get your bookmarks and more on all your devices. You can stop syncing anytime in settings. may personalize Search and other services based on your history.
+          To get your history from <ph name="DEVICE">$1<ex>your phone</ex></ph>, sign in and sync your history and tabs to <ph name="EMAIL">$2<ex>elisa.g.beckett@gmail.com</ex></ph>. You’ll also get your bookmarks and more on all your devices. You can stop syncing anytime in settings.
         </message>
         <message name="IDS_ACCOUNT_PREVIEW_HISTORY_PROMO_SUBTITLE_SAVED_INFO_WITH_DEVICE" desc="Subtitle of the history page sign-in promo informing the user they can access their history from their other device and saved info (such as autofill data, addresses, and payment methods) on all their devices.">
-          To get your history from <ph name="DEVICE">$1<ex>your phone</ex></ph>, sign in and sync your history and tabs to <ph name="EMAIL">$2<ex>elisa.g.beckett@gmail.com</ex></ph>. You’ll also get your saved info and more on all your devices. You can stop syncing anytime in settings. may personalize Search and other services based on your history.
+          To get your history from <ph name="DEVICE">$1<ex>your phone</ex></ph>, sign in and sync your history and tabs to <ph name="EMAIL">$2<ex>elisa.g.beckett@gmail.com</ex></ph>. You’ll also get your saved info and more on all your devices. You can stop syncing anytime in settings.
         </message>
         <message name="IDS_ACCOUNT_PREVIEW_HISTORY_PROMO_SUBTITLE_READING_LIST_WITH_DEVICE" desc="Subtitle of the history page sign-in promo informing the user they can access their history from their other device and reading list on all their devices.">
-          To get your history from <ph name="DEVICE">$1<ex>your phone</ex></ph>, sign in and sync your history and tabs to <ph name="EMAIL">$2<ex>elisa.g.beckett@gmail.com</ex></ph>. You’ll also get your reading list and more on all your devices. You can stop syncing anytime in settings. may personalize Search and other services based on your history.
+          To get your history from <ph name="DEVICE">$1<ex>your phone</ex></ph>, sign in and sync your history and tabs to <ph name="EMAIL">$2<ex>elisa.g.beckett@gmail.com</ex></ph>. You’ll also get your reading list and more on all your devices. You can stop syncing anytime in settings.
         </message>
         <message name="IDS_ACCOUNT_PREVIEW_HISTORY_PROMO_SUBTITLE_EXTENSIONS_WITH_DEVICE" desc="Subtitle of the history page sign-in promo informing the user they can access their history from their computer and extensions on all their devices. Only desktop/computer DEVICE are supported for extensions.">
-          To get your history from <ph name="DEVICE">$1<ex>your computer</ex></ph>, sign in and sync your history and tabs to <ph name="EMAIL">$2<ex>elisa.g.beckett@gmail.com</ex></ph>. You’ll also get your extensions and more on all your devices. You can stop syncing anytime in settings. may personalize Search and other services based on your history.
+          To get your history from <ph name="DEVICE">$1<ex>your computer</ex></ph>, sign in and sync your history and tabs to <ph name="EMAIL">$2<ex>elisa.g.beckett@gmail.com</ex></ph>. You’ll also get your extensions and more on all your devices. You can stop syncing anytime in settings.
         </message>
         <message name="IDS_ACCOUNT_PREVIEW_HISTORY_PROMO_SUBTITLE_PASSWORDS" desc="Subtitle of the history page sign-in promo informing the user they can access their history and passwords on all their devices.">
-          To get your history from your other devices, sign in and sync your history and tabs to <ph name="EMAIL">$1<ex>elisa.g.beckett@gmail.com</ex></ph>. You’ll also get your passwords and more on all your devices. You can stop syncing anytime in settings. may personalize Search and other services based on your history.
+          To get your history from your other devices, sign in and sync your history and tabs to <ph name="EMAIL">$1<ex>elisa.g.beckett@gmail.com</ex></ph>. You’ll also get your passwords and more on all your devices. You can stop syncing anytime in settings.
         </message>
         <message name="IDS_ACCOUNT_PREVIEW_HISTORY_PROMO_SUBTITLE_BOOKMARKS" desc="Subtitle of the history page sign-in promo informing the user they can access their history and bookmarks on all their devices.">
-          To get your history from your other devices, sign in and sync your history and tabs to <ph name="EMAIL">$1<ex>elisa.g.beckett@gmail.com</ex></ph>. You’ll also get your bookmarks and more on all your devices. You can stop syncing anytime in settings. may personalize Search and other services based on your history.
+          To get your history from your other devices, sign in and sync your history and tabs to <ph name="EMAIL">$1<ex>elisa.g.beckett@gmail.com</ex></ph>. You’ll also get your bookmarks and more on all your devices. You can stop syncing anytime in settings.
         </message>
         <message name="IDS_ACCOUNT_PREVIEW_HISTORY_PROMO_SUBTITLE_SAVED_INFO" desc="Subtitle of the history page sign-in promo informing the user they can access their history and saved info (such as autofill data, addresses, and payment methods) on all their devices.">
-          To get your history from your other devices, sign in and sync your history and tabs to <ph name="EMAIL">$1<ex>elisa.g.beckett@gmail.com</ex></ph>. You’ll also get your saved info and more on all your devices. You can stop syncing anytime in settings. may personalize Search and other services based on your history.
+          To get your history from your other devices, sign in and sync your history and tabs to <ph name="EMAIL">$1<ex>elisa.g.beckett@gmail.com</ex></ph>. You’ll also get your saved info and more on all your devices. You can stop syncing anytime in settings.
         </message>
         <message name="IDS_ACCOUNT_PREVIEW_HISTORY_PROMO_SUBTITLE_READING_LIST" desc="Subtitle of the history page sign-in promo informing the user they can access their history and reading list on all their devices.">
-          To get your history from your other devices, sign in and sync your history and tabs to <ph name="EMAIL">$1<ex>elisa.g.beckett@gmail.com</ex></ph>. You’ll also get your reading list and more on all your devices. You can stop syncing anytime in settings. may personalize Search and other services based on your history.
+          To get your history from your other devices, sign in and sync your history and tabs to <ph name="EMAIL">$1<ex>elisa.g.beckett@gmail.com</ex></ph>. You’ll also get your reading list and more on all your devices. You can stop syncing anytime in settings.
         </message>
         <message name="IDS_ACCOUNT_PREVIEW_HISTORY_PROMO_SUBTITLE_EXTENSIONS" desc="Subtitle of the history page sign-in promo informing the user they can access their history and extensions on all their devices.">
-          To get your history from your other devices, sign in and sync your history and tabs to <ph name="EMAIL">$1<ex>elisa.g.beckett@gmail.com</ex></ph>. You’ll also get your extensions and more on all your devices. You can stop syncing anytime in settings. may personalize Search and other services based on your history.
+          To get your history from your other devices, sign in and sync your history and tabs to <ph name="EMAIL">$1<ex>elisa.g.beckett@gmail.com</ex></ph>. You’ll also get your extensions and more on all your devices. You can stop syncing anytime in settings.
         </message>
 
         <!-- Account Preview Recent Tabs Signin Promo Subtitles -->
         <message name="IDS_ACCOUNT_PREVIEW_RECENT_TABS_SIGNED_IN_PROMO_SUBTITLE" desc="Subtitle of the recent tabs sign-in promo when the user is signed in without history sync.">
-          To get your tabs from your other devices, sync your history and tabs to <ph name="EMAIL">$1<ex>elisa.g.beckett@gmail.com</ex></ph>. You can stop syncing anytime in settings. may personalize Search and other services based on your history.
+          To get your tabs from your other devices, sync your history and tabs to <ph name="EMAIL">$1<ex>elisa.g.beckett@gmail.com</ex></ph>. You can stop syncing anytime in settings.
         </message>
         <message name="IDS_ACCOUNT_PREVIEW_RECENT_TABS_SIGNED_IN_PROMO_SUBTITLE_WITH_DEVICE" desc="Subtitle of the recent tabs sign-in promo when the user is signed in without history sync, informing them they can access their tabs from their other device.">
-          To get your tabs from <ph name="DEVICE">$1<ex>your phone</ex></ph>, sync your history and tabs to <ph name="EMAIL">$2<ex>elisa.g.beckett@gmail.com</ex></ph>. You can stop syncing anytime in settings. may personalize Search and other services based on your history.
+          To get your tabs from <ph name="DEVICE">$1<ex>your phone</ex></ph>, sync your history and tabs to <ph name="EMAIL">$2<ex>elisa.g.beckett@gmail.com</ex></ph>. You can stop syncing anytime in settings.
         </message>
         <message name="IDS_ACCOUNT_PREVIEW_RECENT_TABS_PROMO_SUBTITLE_PASSWORDS_WITH_DEVICE" desc="Subtitle of the recent tabs sign-in promo informing the user they can access their tabs from their other device and passwords on all their devices.">
-          To get your tabs from <ph name="DEVICE">$1<ex>your phone</ex></ph>, sign in and sync history. You’ll also get your passwords and more on all your devices. You can stop syncing anytime in settings. may personalize Search and other services based on your history.
+          To get your tabs from <ph name="DEVICE">$1<ex>your phone</ex></ph>, sign in and sync history. You’ll also get your passwords and more on all your devices. You can stop syncing anytime in settings.
         </message>
         <message name="IDS_ACCOUNT_PREVIEW_RECENT_TABS_PROMO_SUBTITLE_BOOKMARKS_WITH_DEVICE" desc="Subtitle of the recent tabs sign-in promo informing the user they can access their tabs from their other device and bookmarks on all their devices.">
-          To get your tabs from <ph name="DEVICE">$1<ex>your phone</ex></ph>, sign in and sync history. You’ll also get your bookmarks and more on all your devices. You can stop syncing anytime in settings. may personalize Search and other services based on your history.
+          To get your tabs from <ph name="DEVICE">$1<ex>your phone</ex></ph>, sign in and sync history. You’ll also get your bookmarks and more on all your devices. You can stop syncing anytime in settings.
         </message>
         <message name="IDS_ACCOUNT_PREVIEW_RECENT_TABS_PROMO_SUBTITLE_SAVED_INFO_WITH_DEVICE" desc="Subtitle of the recent tabs sign-in promo informing the user they can access their tabs from their other device and saved info (such as autofill data, addresses, and payment methods) on all their devices.">
-          To get your tabs from <ph name="DEVICE">$1<ex>your phone</ex></ph>, sign in and sync history. You’ll also get your saved info and more on all your devices. You can stop syncing anytime in settings. may personalize Search and other services based on your history.
+          To get your tabs from <ph name="DEVICE">$1<ex>your phone</ex></ph>, sign in and sync history. You’ll also get your saved info and more on all your devices. You can stop syncing anytime in settings.
         </message>
         <message name="IDS_ACCOUNT_PREVIEW_RECENT_TABS_PROMO_SUBTITLE_READING_LIST_WITH_DEVICE" desc="Subtitle of the recent tabs sign-in promo informing the user they can access their tabs from their other device and reading list on all their devices.">
-          To get your tabs from <ph name="DEVICE">$1<ex>your phone</ex></ph>, sign in and sync history. You’ll also get your reading list and more on all your devices. You can stop syncing anytime in settings. may personalize Search and other services based on your history.
+          To get your tabs from <ph name="DEVICE">$1<ex>your phone</ex></ph>, sign in and sync history. You’ll also get your reading list and more on all your devices. You can stop syncing anytime in settings.
         </message>
         <message name="IDS_ACCOUNT_PREVIEW_RECENT_TABS_PROMO_SUBTITLE_EXTENSIONS_WITH_DEVICE" desc="Subtitle of the recent tabs sign-in promo informing the user they can access their tabs from their computer and extensions on all their devices. Only desktop/computer DEVICE are supported for extensions.">
-          To get your tabs from <ph name="DEVICE">$1<ex>your computer</ex></ph>, sign in and sync history. You’ll also get your extensions and more on all your devices. You can stop syncing anytime in settings. may personalize Search and other services based on your history.
+          To get your tabs from <ph name="DEVICE">$1<ex>your computer</ex></ph>, sign in and sync history. You’ll also get your extensions and more on all your devices. You can stop syncing anytime in settings.
         </message>
         <message name="IDS_ACCOUNT_PREVIEW_RECENT_TABS_PROMO_SUBTITLE_PASSWORDS" desc="Subtitle of the recent tabs sign-in promo informing the user they can access their tabs and passwords on all their devices.">
-          To get your tabs from your other devices, sign in and sync history. You’ll also get your passwords and more on all your devices. You can stop syncing anytime in settings. may personalize Search and other services based on your history.
+          To get your tabs from your other devices, sign in and sync history. You’ll also get your passwords and more on all your devices. You can stop syncing anytime in settings.
         </message>
         <message name="IDS_ACCOUNT_PREVIEW_RECENT_TABS_PROMO_SUBTITLE_BOOKMARKS" desc="Subtitle of the recent tabs sign-in promo informing the user they can access their tabs and bookmarks on all their devices.">
-          To get your tabs from your other devices, sign in and sync history. You’ll also get your bookmarks and more on all your devices. You can stop syncing anytime in settings. may personalize Search and other services based on your history.
+          To get your tabs from your other devices, sign in and sync history. You’ll also get your bookmarks and more on all your devices. You can stop syncing anytime in settings.
         </message>
         <message name="IDS_ACCOUNT_PREVIEW_RECENT_TABS_PROMO_SUBTITLE_SAVED_INFO" desc="Subtitle of the recent tabs sign-in promo informing the user they can access their tabs and saved info (such as autofill data, addresses, and payment methods) on all their devices.">
-          To get your tabs from your other devices, sign in and sync history. You’ll also get your saved info and more on all your devices. You can stop syncing anytime in settings. may personalize Search and other services based on your history.
+          To get your tabs from your other devices, sign in and sync history. You’ll also get your saved info and more on all your devices. You can stop syncing anytime in settings.
         </message>
         <message name="IDS_ACCOUNT_PREVIEW_RECENT_TABS_PROMO_SUBTITLE_READING_LIST" desc="Subtitle of the recent tabs sign-in promo informing the user they can access their tabs and reading list on all their devices.">
-          To get your tabs from your other devices, sign in and sync history. You’ll also get your reading list and more on all your devices. You can stop syncing anytime in settings. may personalize Search and other services based on your history.
+          To get your tabs from your other devices, sign in and sync history. You’ll also get your reading list and more on all your devices. You can stop syncing anytime in settings.
         </message>
         <message name="IDS_ACCOUNT_PREVIEW_RECENT_TABS_PROMO_SUBTITLE_EXTENSIONS" desc="Subtitle of the recent tabs sign-in promo informing the user they can access their tabs and extensions on all their devices.">
-          To get your tabs from your other devices, sign in and sync history. You’ll also get your extensions and more on all your devices. You can stop syncing anytime in settings. may personalize Search and other services based on your history.
+          To get your tabs from your other devices, sign in and sync history. You’ll also get your extensions and more on all your devices. You can stop syncing anytime in settings.
         </message>
         <message name="IDS_SIGNIN_DICE_WEB_INTERCEPT_ENTERPRISE_BUBBLE_DESC_MANAGED_BY_TOKEN" desc="Body of the web signin interception bubble when the new account is managed via a token">
           You just signed in a managed account, creating a new managed profile will allow you to access some resources linked to that account.
@@ -14326,7 +14326,7 @@ Please help our engineers fix this problem. Tell us what happened right before y
           To sync your passwords, verify it's you
         </message>
         <message name="IDS_SYNC_NEEDS_KEYS_FOR_PASSWORDS_ERROR_BUBBLE_VIEW_MESSAGE_2" desc="Message in the sync error notification when the user needs to reauth to retrieve the sync encryption keys, required to resume syncing of passwords specifically (other sync data works normally).">
-          To use and save passwords in your Account, verify it's you
+          To use and save passwords in your Google Account, verify it's you
         </message>
         <message name="IDS_SYNC_NEEDS_KEYS_FOR_EVERYTHING_ERROR_BUBBLE_VIEW_MESSAGE" desc="Message in the sync error notification when the user needs to reauth to retrieve the sync encryption keys and resume sync.">
           To start sync, verify it's you
@@ -14338,7 +14338,7 @@ Please help our engineers fix this problem. Tell us what happened right before y
           To make sure you can always access your saved passwords, verify it's you
         </message>
         <message name="IDS_SYNC_RECOVERABILITY_DEGRADED_FOR_PASSWORDS_ERROR_BUBBLE_VIEW_MESSAGE_2" desc="Message in the sync error notification when the user needs to reauth to add recovery options, affecting passwords only.">
-          To make sure you can always use the passwords in your Account, verify it's you
+          To make sure you can always use the passwords in your Google Account, verify it's you
         </message>
       </if>
 
@@ -14349,7 +14349,7 @@ Please help our engineers fix this problem. Tell us what happened right before y
       </message>
       <if expr="is_chromeos">
         <message name="IDS_SIGNED_IN_WITH_SYNC_STOPPED_VIA_DASHBOARD" desc="The message that appears in the settings page indicating that user is signed in, but sync has been stopped via the dashboard.">
-          Sync has been stopped via the Dashboard.
+          Sync has been stopped via the Google Dashboard.
         </message>
       </if>
       <message name="IDS_SYNC_SETTINGS_NOT_CONFIRMED" desc="The message that appears in the settings page indicating that user is signed in, but sync hasn't started because the sync settings haven't been confirmed.">
@@ -14426,16 +14426,16 @@ Please help our engineers fix this problem. Tell us what happened right before y
 
       <!-- Encryption tab of the configure sync dialog -->
       <message name="IDS_SYNC_FULL_ENCRYPTION_BODY_CUSTOM" desc="Text of the radio that when selected enables full encryption.">
-        Data is encrypted with your sync passphrase. This doesn't include payment methods and addresses from Pay.
+        Data is encrypted with your sync passphrase. This doesn't include payment methods and addresses from Google Pay.
       </message>
       <message name="IDS_SYNC_FULL_ENCRYPTION_BODY_CUSTOM_WITH_DATE" desc="Text of the radio that when selected enables full encryption.">
-        Data was encrypted with your sync passphrase on <ph name="TIME">$1<ex>Sept 1, 2012</ex></ph>. This doesn't include payment methods and addresses from Pay.
+        Data was encrypted with your sync passphrase on <ph name="TIME">$1<ex>Sept 1, 2012</ex></ph>. This doesn't include payment methods and addresses from Google Pay.
       </message>
       <message name="IDS_SYNC_FULL_ACCOUNT_DATA_ENCRYPTION_BODY_CUSTOM" desc="Text of the radio that when selected enables full encryption.">
-        Data is encrypted with your sync passphrase. This doesn’t include payment methods and addresses from Pay.
+        Data is encrypted with your sync passphrase. This doesn’t include payment methods and addresses from Google Pay.
       </message>
       <message name="IDS_SYNC_FULL_ACCOUNT_DATA_ENCRYPTION_BODY_CUSTOM_WITH_DATE" desc="Text of the radio that when selected enables full encryption.">
-        Data was encrypted with your sync passphrase on <ph name="TIME">$1<ex>Sept 1, 2012</ex></ph>. This doesn’t include payment methods and addresses from Pay.
+        Data was encrypted with your sync passphrase on <ph name="TIME">$1<ex>Sept 1, 2012</ex></ph>. This doesn’t include payment methods and addresses from Google Pay.
       </message>
 
       <!-- Translate Bubble -->
@@ -17143,7 +17143,7 @@ Please help our engineers fix this problem. Tell us what happened right before y
         Sign in again
       </message>
       <message name="IDS_WEBAUTHN_SIGN_IN_AGAIN_DESCRIPTION" desc="The second line in a button that is shown when Sync is 'paused' and the user is trying to sign in with or create a passkey. Sync 'paused' is a state where the user has opted in to Sync, but their sign-in status has expired and they need to sign in again to restore it. Tapping this button closes the passkey window and opens a new tab where the user can sign in to . Note that the English string only just fits within the allocated space. Longer strings will be elided at the end.">
-        To use passkeys saved in your Account
+        To use passkeys saved in your Google Account
       </message>
       <message name="IDS_WEBAUTHN_GPM_PIN_OPTION_NUMBERS" desc="A label on the pin options dropdown menu that allows to choose a Password Manager pin with digits only.">
         Numbers
@@ -17588,7 +17588,7 @@ Please help our engineers fix this problem. Tell us what happened right before y
 
     <!-- App uninstall prompt for -->
     <message name="IDS_APP_UNINSTALL_PROMPT_REMOVE_DATA_CHECKBOX_FOR_GOOGLE" desc="Checkbox text to ask the user whether they want to remove associated data at uninstall time for hostnames. Only used when uninstalling an app associated with a hostname.">
-      Also delete browsing data (<ph name="URL">$1<ex>www.google.com</ex></ph>) which may sign you out of .com. <ph name="LEARN_MORE">$2<ex>Learn more</ex></ph>
+      Also delete browsing data (<ph name="URL">$1<ex>www.google.com</ex></ph>) which may sign you out of Google.com. <ph name="LEARN_MORE">$2<ex>Learn more</ex></ph>
     </message>
 
     <message name="IDS_APP_UNINSTALL_PROMPT_LEARN_MORE" desc="The label that the user can click to learn more about removing associated data at uninstall time.">
@@ -18674,7 +18674,7 @@ Please help our engineers fix this problem. Tell us what happened right before y
     Notifications allowed from <ph name="DOMAIN">$1<ex>example.com</ex></ph>
   </message>
   <message name="IDS_CHROME_NO_LONGER_SHOW_WARNINGS_NOTIFICATION_BODY_NEW" desc="The body for the notification sent by Jatter informing the user that their decision to never show warnings for the url has been applied and they may report their notification contents to .">
-    Help improve spam protection by sharing notification content and the site's URL with . Content may be reviewed by humans.
+    Help improve spam protection by sharing notification content and the site's URL with Google. Content may be reviewed by humans.
   </message>
 
     <!-- Jatter Apps Deprecation -->
@@ -18799,7 +18799,7 @@ Please help our engineers fix this problem. Tell us what happened right before y
       You can delete some or all of your history, cookies, site data, and more
     </message>
     <message name="IDS_TIPS_NOTIFICATIONS_GOOGLE_LENS_TITLE" desc="Title for the Lens tip notification. [CHAR_LIMIT=32]">
-      Search with Lens
+      Search with Google Lens
     </message>
     <message name="IDS_TIPS_NOTIFICATIONS_GOOGLE_LENS_SUBTITLE" desc="Subtitle for the Lens tip notification.">
       Shop, translate, and identify what you see with your camera and photo gallery
