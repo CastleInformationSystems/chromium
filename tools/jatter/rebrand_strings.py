@@ -39,6 +39,18 @@ Commands (run from anywhere in the checkout; paths are relative to src/):
                     each source file carries.
   rebrand PATH...   Apply the rules to files in place.
   list              Print the managed files at --rev.
+  rekey [GRD...]    Give rebranded messages the translations of the upstream
+                    messages they came from. Grit keys translations by the
+                    English text, so "Jatter is up to date" doesn't find the
+                    translations of "Chromium is up to date". Where Jatter's
+                    English is the rules applied to upstream's, this applies
+                    the same rules to each upstream translation and writes it
+                    under the new key, in a generated block at the end of the
+                    .xtb file. Messages curated by hand stay English, and so
+                    does a translation that lacks a word the English replaced
+                    (the brand in the language's own script) or names Google
+                    where Jatter's English doesn't. Run it after `merge` and
+                    after editing messages; it rewrites the block each time.
 
 See docs/jatter/chromium-159-merge-plan.md (Phase 1 and Phase 2).
 """
@@ -55,6 +67,8 @@ import tempfile
 
 # The upstream build Jatter M147 sits on: 147.0.7727.15.
 M147_UPSTREAM = '6b5a1b80ccc1e8a4967901d8e58fc2e162cdf050'
+# The upstream tag Jatter sits on now. Update it with each upstream merge.
+UPSTREAM = '159.0.8154.58'
 
 # Replacement steps: (literal string or compiled regex, replacement).
 CHROMIUM = [('Chromium', 'Jatter')]
@@ -62,7 +76,9 @@ CHROMIUM = [('Chromium', 'Jatter')]
 # into "JatterOS", and it works inside words of scripts written without spaces.
 CHROME_ANY = [('Chrome', 'Jatter')]
 # Whole words only: keeps ChromeOS, Chromebook, ChromeLabs and ChromeVox.
-CHROME_WORD = [('Google Chrome', 'Jatter'),
+# "Google Chrome" may be split across lines, or joined by a no-break space as
+# in French translations; matching it as two words would leave "Google Jatter".
+CHROME_WORD = [(re.compile(r'Google\s+Chrome\b'), 'Jatter'),
                (re.compile(r'\bChrome\b'), 'Jatter')]
 IOS_GOOGLE = [('Google Password Manager', 'Password Manager'),
               ('Google services', 'Services')]
@@ -73,12 +89,16 @@ SOURCE = 'source'
 
 # Words `report` flags in new upstream text. Each source file gets the words
 # its M147 version no longer contains (Jatter kept "Google Account" on iOS,
-# for example, but removed every "Google" from generated_resources.grd).
+# for example, but removed every "Google" from generated_resources.grd). Since
+# the M159 merge (decision D8), "Google" stays where it names a Google service
+# ("Google Wallet") or says that data goes to Google, so a flagged "Google"
+# needs that decision, not a blanket removal.
 FLAG_CHROMIUM = re.compile(r'\bChromium\b')
 FLAG_CHROME = re.compile(r'\b(?:Chromium|Chrome)\b')
 FLAG_GOOGLE = re.compile(r'\b(?:Chromium|Google)\b')
 FLAG_ALL = re.compile(r'\b(?:Chromium|Chrome|Google)\b')
-# M147 kept "Google Pay" and "Google Maps" in autofill but removed these.
+# M147 kept "Google Pay" and "Google Maps" in autofill but removed these;
+# D8 restored some of them.
 FLAG_AUTOFILL = re.compile(
     r'\bChromium\b|\bGoogle (?:Wallet|Account|account|products)\b')
 
@@ -102,7 +122,7 @@ FAMILIES = [
      IOS_GOOGLE + CHROMIUM, None),
     ('ios/chrome/app/strings/resources/ios_strings_*.xtb', XTB,
      IOS_GOOGLE + CHROMIUM, None),
-    # Sources with no Chrome and no Google left.
+    # Sources with no Chrome left; Google only per D8.
     ('chrome/app/generated_resources.grd', SOURCE, SCRUB_CHROME, FLAG_ALL),
     ('chrome/app/settings_strings.grdp', SOURCE, SCRUB_CHROME, FLAG_ALL),
     ('chrome/browser/ui/android/strings/android_chrome_strings.grd', SOURCE,
@@ -119,10 +139,11 @@ FAMILIES = [
      FLAG_CHROME),
     ('ios/chrome/app/strings/ios_strings.grd', SOURCE, IOS_SOURCE,
      FLAG_CHROME),
-    # Sources with no Google left (Chrome kept on purpose).
+    # Chrome kept on purpose (Chrome for Testing); Google only per D8.
     ('chrome/app/settings_chromium_strings.grdp', SOURCE, CHROMIUM,
      FLAG_GOOGLE),
-    ('components/password_manager_strings.grdp', SOURCE, CHROMIUM,
+    # M147 left "Chrome" here; the M159 merge replaced it ("Save to Jatter").
+    ('components/password_manager_strings.grdp', SOURCE, SCRUB_CHROME,
      FLAG_GOOGLE),
     # Sources where Jatter replaced Chromium and curated the rest by hand.
     ('chrome/app/chromium_strings.grd', SOURCE, CHROMIUM, FLAG_CHROMIUM),
@@ -130,7 +151,8 @@ FAMILIES = [
      FLAG_CHROMIUM),
     ('chrome/app/shared_settings_strings.grdp', SOURCE, CHROMIUM,
      FLAG_CHROMIUM),
-    ('components/autofill_strings.grdp', SOURCE, CHROMIUM, FLAG_AUTOFILL),
+    # M147 left "Chrome" here; the M159 merge replaced it.
+    ('components/autofill_strings.grdp', SOURCE, SCRUB_CHROME, FLAG_AUTOFILL),
     ('components/components_chromium_strings.grd', SOURCE, CHROMIUM,
      FLAG_CHROMIUM),
     ('components/components_strings.grd', SOURCE, CHROMIUM, FLAG_CHROMIUM),
@@ -330,6 +352,8 @@ class Merger:
       text = blob(rev, path)
       if text is not None and which != 'ours':
         text = rebrand_text(path, text)
+      elif text is not None and family_for(path).kind == XTB:
+        text = strip_rekey_block(text)  # `rekey` writes it again.
       self.text[key] = text
     return self.text[key]
 
@@ -467,6 +491,7 @@ def cmd_merge(args):
   deleted = sum(1 for where in missing.values() if not where)
   print(f'{dict(counts)}; {total_conflicts} conflict(s); {deleted} '
         'Jatter-branded message(s) deleted upstream.')
+  print('Once the sources are resolved, run `rekey` for their translations.')
   return 1 if total_conflicts else 0
 
 
@@ -494,6 +519,8 @@ def cmd_check(args):
       failures += 1
       continue
     rebranded = rebrand_text(path, base)
+    if family_for(path).kind == XTB:
+      ours = strip_rekey_block(ours)
     if rebranded == ours:
       continue
     changed = sum(1 for line in difflib.unified_diff(
@@ -557,6 +584,211 @@ def cmd_list(args):
     print(path)
 
 
+# --- rekey: translations for rebranded messages -------------------------------
+
+# Grit keys a translation by a fingerprint of the message's English text, so a
+# rebranded message ("Jatter is up to date") never matches upstream's
+# translation of the original ("Chromium is up to date"), and non-English
+# users see English. `rekey` copies upstream's translation, rebranded with the
+# same rules as the English, under the fingerprint of Jatter's English.
+
+REKEY_BEGIN = ('<!-- JATTER: translations of rebranded messages, generated by '
+               'tools/jatter/rebrand_strings.py rekey. Do not edit. -->')
+REKEY_END = '<!-- JATTER END -->'
+REKEY_BLOCK_RE = re.compile(
+    re.escape(REKEY_BEGIN) + r'.*?' + re.escape(REKEY_END) + r'\n', re.S)
+
+# The rule sets a rebranded message may follow, tried in order. A message whose
+# English matches none of them was curated by hand and keeps no translation.
+REKEY_RULES = [
+    CHROMIUM,
+    CHROMIUM + CHROME_WORD,
+    CHROMIUM + CHROME_ANY,
+    WEB_STORE + CHROMIUM,
+    WEB_STORE + CHROMIUM + CHROME_WORD,
+    IOS_GOOGLE + CHROMIUM,
+    IOS_GOOGLE + CHROMIUM + CHROME_WORD,
+]
+
+# No \b after Jatter: inflected forms such as Estonian "Google Jatteris".
+GOOGLE_JATTER_RE = re.compile(r'Google\s+Jatter')
+PART_RE = re.compile(r'<part\s+file="([^"]+)"')
+XTB_FILE_RE = re.compile(r'<file\s+path="([^"]+\.xtb)"\s+lang="([^"]+)"')
+TRANSLATION_RE = re.compile(r'<translation id="(\d+)">(.*?)</translation>',
+                            re.S)
+TRANSLATION_ID_RE = re.compile(r'<translation id="(\d+)">')
+ID_GRD = '''<?xml version="1.0" encoding="UTF-8"?>
+<grit latest_public_release="0" current_release="1">
+  <outputs></outputs>
+  <release seq="1">
+    <messages fallback_to_english="true">
+%s
+    </messages>
+  </release>
+</grit>
+'''
+
+
+def strip_rekey_block(text):
+  return REKEY_BLOCK_RE.sub('', text, count=1)
+
+
+def apply_steps(steps, text):
+  for pattern, replacement in steps:
+    if isinstance(pattern, str):
+      text = text.replace(pattern, replacement)
+    else:
+      text = pattern.sub(replacement, text)
+  return text
+
+
+def steps_used(steps, text):
+  """The steps of `steps` that change `text`."""
+  return [(p, r) for p, r in steps
+          if (p in text if isinstance(p, str) else p.search(text))]
+
+
+def message_ids(blocks):
+  """Grit's (id, presentable text) for each message block; None for messages
+  that are never translated."""
+  sys.path.insert(0, os.path.join(TOP, 'tools', 'grit'))
+  import io
+  from grit import grd_reader
+  from grit.node import message as message_node
+
+  renamed = [
+      re.sub(r'\bname="[^"]+"', f'name="M{i}"', block, count=1)
+      for i, block in enumerate(blocks)
+  ]
+  res = grd_reader.Parse(io.StringIO(ID_GRD % '\n'.join(renamed)),
+                         dir=TOP,
+                         debug=False)
+  out = [None] * len(blocks)
+  for node in res.GetChildrenOfType(message_node.MessageNode):
+    if (not node.IsTranslateable() or
+        node.attrs.get('use_name_for_id') == 'true'):
+      continue
+    clique = node.GetCliques()[0]
+    out[int(node.attrs['name'][1:])] = (
+        clique.GetId(), clique.GetMessage().GetPresentableContent())
+  return out
+
+
+def grd_group(grd):
+  """The .grd and the .grdp files it includes, recursively, in the checkout."""
+  seen, todo = [], [grd]
+  while todo:
+    path = todo.pop(0)
+    if path in seen or not os.path.exists(os.path.join(TOP, path)):
+      continue
+    seen.append(path)
+    for part in PART_RE.findall(read_file(path)):
+      todo.append(os.path.normpath(os.path.join(os.path.dirname(path), part)))
+  return seen
+
+
+def rekey_pairs(upstream, group):
+  """Returns ([(upstream id, Jatter id, steps, Jatter's English)], number of
+  curated messages) for the messages of group that Jatter changed."""
+  up_blocks, our_blocks = [], []
+  for path in group:
+    ours, theirs = read_file(path), blob(upstream, path)
+    if theirs is None or theirs == ours:
+      continue
+    theirs_by_name = message_blocks(theirs)
+    for name, ours_list in message_blocks(ours).items():
+      theirs_list = theirs_by_name.get(name)
+      if not theirs_list or len(theirs_list) != len(ours_list):
+        continue
+      for u, o in zip(theirs_list, ours_list):
+        if normalize(u.block) != normalize(o.block):
+          up_blocks.append(u.block)
+          our_blocks.append(o.block)
+  if not up_blocks:
+    return [], 0
+  pairs, curated = [], 0
+  for u, o in zip(message_ids(up_blocks), message_ids(our_blocks)):
+    if not u or not o or u[0] == o[0]:
+      continue
+    for steps in REKEY_RULES:
+      if apply_steps(steps, u[1]) == o[1]:
+        pairs.append((u[0], o[0], steps_used(steps, u[1]), o[1]))
+        break
+    else:
+      curated += 1
+  return pairs, curated
+
+
+def rekey_xtb(text, upstream_text, pairs):
+  """Returns (new text, entries written) for one translation file."""
+  text = strip_rekey_block(text)
+  have = set(TRANSLATION_ID_RE.findall(text))
+  upstream = dict(TRANSLATION_RE.findall(upstream_text or ''))
+  entries = {}
+  for up_id, our_id, steps, english in pairs:
+    if our_id in have or our_id in entries or up_id not in upstream:
+      continue
+    translation = upstream[up_id]
+    # Each word the English replaced must be in the translation, in Latin
+    # script: some languages write the brand in their own script, or leave it
+    # out, and then the translation would keep it. A translation that drops
+    # "Google" from "Google Chrome" is skipped too: in inflected languages
+    # ("Googlu Chrome") replacing "Chrome" alone would leave "Googlu Jatter".
+    if len(steps_used(steps, translation)) != len(steps):
+      continue
+    # Translators often write "Google Chrome" where the English says
+    # "Chrome"; Jatter's English rules make that "Jatter" too.
+    translation = GOOGLE_JATTER_RE.sub('Jatter',
+                                       apply_steps(steps, translation))
+    # A translation that names Google where Jatter's English doesn't would
+    # often say something Jatter's English doesn't: "Google disabled these
+    # extensions to make Jatter safer" (Korean), "Google Password Manager",
+    # "your Google software". It stays English.
+    if 'Google' in translation and 'Google' not in english:
+      continue
+    entries[our_id] = translation
+  if not entries:
+    return text, 0
+  block = '\n'.join([REKEY_BEGIN] + [
+      f'<translation id="{i}">{t}</translation>'
+      for i, t in sorted(entries.items())
+  ] + [REKEY_END]) + '\n'
+  end = text.rindex('</translationbundle>')
+  return text[:end] + block + text[end:], len(entries)
+
+
+def cmd_rekey(args):
+  upstream = rev_parse(args.upstream)
+  grds = args.grds or [
+      f for f in git('ls-files', '--', '*.grd').splitlines()
+      if os.path.exists(os.path.join(TOP, f)) and
+      '<translations>' in read_file(f)
+  ]
+  total_files = total_entries = 0
+  for grd in grds:
+    group = grd_group(grd)
+    if all(blob(upstream, p) == read_file(p) for p in group):
+      continue
+    pairs, curated = rekey_pairs(upstream, group)
+    added = files = 0
+    for rel, _ in XTB_FILE_RE.findall(read_file(grd)):
+      xtb = os.path.normpath(os.path.join(os.path.dirname(grd), rel))
+      if not os.path.exists(os.path.join(TOP, xtb)):
+        continue
+      text = read_file(xtb)
+      new, n = rekey_xtb(text, blob(upstream, xtb), pairs)
+      if new != text:
+        write_file(args.dry_run or TOP, xtb, new)
+        files += 1
+      added += n
+    total_files += files
+    total_entries += added
+    print(f'{grd}: {len(pairs)} rebranded message(s), {curated} curated by '
+          f'hand (untranslated); {added} translation(s) in {files} file(s)')
+  print(f'{total_entries} translation(s) written to {total_files} file(s).')
+  return 0
+
+
 def main():
   parser = argparse.ArgumentParser(
       description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -589,8 +821,8 @@ def main():
 
   p = sub.add_parser('check', help='acceptance test against a past merge')
   p.add_argument('--base',
-                 default=M147_UPSTREAM,
-                 help='upstream rev Jatter is based on (default: 147.0.7727.15)')
+                 default=UPSTREAM,
+                 help=f'upstream rev Jatter is based on (default: {UPSTREAM})')
   p.add_argument('--ours', default='HEAD', help='Jatter rev (default: HEAD)')
   p.set_defaults(func=cmd_check)
 
@@ -601,6 +833,19 @@ def main():
   p = sub.add_parser('list', help='print the managed files')
   p.add_argument('--rev', default='HEAD')
   p.set_defaults(func=cmd_list)
+
+  p = sub.add_parser('rekey',
+                     help='translate rebranded messages from upstream\'s '
+                     'translations')
+  p.add_argument('grds', nargs='*',
+                 help='.grd files (default: every .grd with translations)')
+  p.add_argument('--upstream',
+                 default=UPSTREAM,
+                 help=f'upstream rev Jatter is on (default: {UPSTREAM})')
+  p.add_argument('--dry-run',
+                 metavar='DIR',
+                 help='write results under DIR instead of the checkout')
+  p.set_defaults(func=cmd_rekey)
 
   args = parser.parse_args()
   return args.func(args) or 0
