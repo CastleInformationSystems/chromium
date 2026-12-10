@@ -2264,7 +2264,6 @@ Om du vill ändra den här inställningen <ph name="BEGIN_LINK" />raderar du Jat
 <translation id="3862973446390892166">Jatter tar automatiskt bort behörigheter för webbplatser som missbrukar aviseringar eller som du inte har besökt nyligen</translation>
 <translation id="3910025696684415667"><ph name="MODULE" /> installeras i Jatter …</translation>
 <translation id="3927449161105893490">Få ut mesta möjliga av Jatter</translation>
-<translation id="3933338728326367998"><ph name="APP_NAME" /> öppnas i Jatter. Genom att fortsätta godkänner du <ph name="BEGIN_LINK1" />Googles användarvillkor<ph name="END_LINK1" /> och <ph name="BEGIN_LINK2" />de ytterligare användarvillkoren för Jatter och ChromeOS<ph name="END_LINK2" />. <ph name="BEGIN_LINK3" />Integritetspolicyn<ph name="END_LINK3" /> gäller också.</translation>
 <translation id="4023507350248216819">Öppna i Jatter-fönster</translation>
 <translation id="4024222779968167057">Öppna i Jatter-inkognitoflik</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />, <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> Jatter har tagit bort dessa behörigheter eftersom du inte har besökt webbplatsen nyligen</translation>
@@ -2361,7 +2360,6 @@ Du hittar fler inställningar som använder data för att förbättra Jatter-upp
 <translation id="7407314802508944548">Historiken från andra appar som öppnar länkar kan visas i Jatter. Det kan finnas andra former av webbhistorik i Google-kontot på <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" />.</translation>
 <translation id="7420583121319002039">Aktivera aviseringar om användbara tips som hjälper dig att få ut mesta möjliga av Jatter</translation>
 <translation id="7450096356325567809">Det går inte att uppdatera Jatter. Fler alternativ</translation>
-<translation id="7466115918882540787"><ph name="APP_NAME" /> öppnas i Jatter. Genom att fortsätta godkänner du <ph name="BEGIN_LINK1" />Googles användarvillkor<ph name="END_LINK1" /> och <ph name="BEGIN_LINK2" />de ytterligare användarvillkoren för Jatter och ChromeOS<ph name="END_LINK2" />.</translation>
 <translation id="7552252876490031259">Det finns en ny version av Jatter</translation>
 <translation id="7600714523266456256">Jatter-historik</translation>
 <translation id="7632410608333965308">Logga in i Jatter, stängt.</translation>

@@ -2268,7 +2268,6 @@
 <translation id="3862973446390892166">Jatter จะนำสิทธิ์ออกจากเว็บไซต์ที่ส่งการแจ้งเตือนมากเกินไปหรือที่คุณไม่ได้เข้าชมเมื่อเร็วๆ นี้โดยอัตโนมัติ</translation>
 <translation id="3910025696684415667">กำลังติดตั้ง <ph name="MODULE" /> สำหรับ Jatter…</translation>
 <translation id="3927449161105893490">ใช้ประโยชน์จาก Jatter ให้คุ้มค่าที่สุด</translation>
-<translation id="3933338728326367998"><ph name="APP_NAME" /> จะเปิดใน Jatter การดำเนินการต่อหมายความว่า คุณยอมรับ<ph name="BEGIN_LINK1" />ข้อกำหนดในการให้บริการของ Google<ph name="END_LINK1" /> และ<ph name="BEGIN_LINK2" />ข้อกำหนดในการให้บริการเพิ่มเติมของ Jatter และ Jatter OS<ph name="END_LINK2" /> <ph name="BEGIN_LINK3" />นโยบายความเป็นส่วนตัว<ph name="END_LINK3" />จะมีผลด้วย</translation>
 <translation id="4023507350248216819">เปิดในหน้าต่าง Jatter</translation>
 <translation id="4024222779968167057">เปิดในแท็บที่ไม่ระบุตัวตนของ Jatter</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" /> <ph name="PERMISSION_2" /> <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> Jatter นำสิทธิ์เหล่านี้ออกเนื่องจากคุณไม่ได้เข้าชมเมื่อเร็วๆ นี้</translation>
@@ -2368,7 +2367,6 @@
 <translation id="7407314802508944548">คุณอาจเห็นประวัติการเข้าชมจากแอปอื่นๆ ที่เปิดลิงก์ใน Jatter บัญชี Google อาจมีประวัติการท่องเว็บรูปแบบอื่นๆ ที่ <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" /></translation>
 <translation id="7420583121319002039">เปิดการแจ้งเตือนเพื่อรับเคล็ดลับที่เป็นประโยชน์ ซึ่งจะช่วยให้คุณใช้ Jatter ได้อย่างเต็มประสิทธิภาพ</translation>
 <translation id="7450096356325567809">อัปเดต Jatter ไม่ได้ ตัวเลือกอื่นๆ</translation>
-<translation id="7466115918882540787"><ph name="APP_NAME" /> จะเปิดใน Jatter การดำเนินการต่อหมายความว่า คุณยอมรับ<ph name="BEGIN_LINK1" />ข้อกำหนดในการให้บริการของ Google<ph name="END_LINK1" /> และ<ph name="BEGIN_LINK2" />ข้อกำหนดในการให้บริการเพิ่มเติมของ Jatter และ Jatter OS<ph name="END_LINK2" /></translation>
 <translation id="7552252876490031259">Jatter รุ่นใหม่พร้อมให้บริการแล้ว</translation>
 <translation id="7600714523266456256">ประวัติการเข้าชมใน Jatter</translation>
 <translation id="7632410608333965308">ลงชื่อเข้าใช้ Jatter ปิดอยู่</translation>

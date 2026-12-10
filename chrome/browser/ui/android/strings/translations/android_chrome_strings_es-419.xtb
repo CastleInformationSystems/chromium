@@ -2268,7 +2268,6 @@ Para cambiar este parámetro de configuración, <ph name="BEGIN_LINK" />borra lo
 <translation id="3862973446390892166">Jatter quita automáticamente los permisos de los sitios que abusan de las notificaciones o que no visitaste recientemente</translation>
 <translation id="3910025696684415667">Instalando <ph name="MODULE" /> para Jatter…</translation>
 <translation id="3927449161105893490">Aprovecha Jatter al máximo</translation>
-<translation id="3933338728326367998">Se abrirá <ph name="APP_NAME" /> en Jatter. Si continúas, aceptas las <ph name="BEGIN_LINK1" />Condiciones del Servicio de Google<ph name="END_LINK1" /> y las <ph name="BEGIN_LINK2" />Condiciones del Servicio Adicionales de Jatter y ChromeOS<ph name="END_LINK2" />. También se aplica la <ph name="BEGIN_LINK3" />Política de privacidad<ph name="END_LINK3" />.</translation>
 <translation id="4023507350248216819">Abrir en la ventana de Jatter</translation>
 <translation id="4024222779968167057">Abrir en Incógnito en Jatter</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />, <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> Jatter quitó estos permisos porque no visitaste el sitio recientemente</translation>
@@ -2368,7 +2367,6 @@ Si quieres ver más parámetros de configuración que usan datos para mejorar tu
 <translation id="7407314802508944548">Es posible que veas el historial de otras apps que abren vínculos en Jatter. Es posible que tu Cuenta de Google tenga otras formas de historial de navegación en <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" />.</translation>
 <translation id="7420583121319002039">Activa las notificaciones para recibir sugerencias útiles que te ayudarán a aprovechar lo mejor de Jatter</translation>
 <translation id="7450096356325567809">No se puede actualizar Jatter. Más opciones</translation>
-<translation id="7466115918882540787">Se abrirá <ph name="APP_NAME" /> en Jatter. Si continúas, aceptas las <ph name="BEGIN_LINK1" />Condiciones del Servicio de Google<ph name="END_LINK1" /> y las <ph name="BEGIN_LINK2" />Condiciones del Servicio Adicionales de Jatter y ChromeOS<ph name="END_LINK2" />.</translation>
 <translation id="7552252876490031259">Hay una nueva versión de Jatter disponible.</translation>
 <translation id="7600714523266456256">Historial de Jatter</translation>
 <translation id="7632410608333965308">Acceder a Jatter, cerrado.</translation>

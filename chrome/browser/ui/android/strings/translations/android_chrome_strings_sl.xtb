@@ -2234,7 +2234,6 @@ Nekatera spletna mesta se lahko na primer na zahtevo odzovejo tako, da prikažej
 <translation id="3862973446390892166">Jatter samodejno odstrani dovoljenja za spletna mesta, ki zlorabljajo obvestila, ali spletna mesta, ki jih nedavno niste obiskali</translation>
 <translation id="3910025696684415667">Nameščanje modula <ph name="MODULE" /> za Jatter …</translation>
 <translation id="3927449161105893490">Izkoristite Jatter na najboljši način</translation>
-<translation id="3933338728326367998">Aplikacija <ph name="APP_NAME" /> se bo odprla v Chromu. Če nadaljujete, se strinjate z <ph name="BEGIN_LINK1" />Googlovimi pogoji storitve<ph name="END_LINK1" /> in <ph name="BEGIN_LINK2" />dodatnimi pogoji storitve za Jatter in Jatter OS<ph name="END_LINK2" />. Uporablja se tudi <ph name="BEGIN_LINK3" />pravilnik o zasebnosti<ph name="END_LINK3" />.</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />, <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> Jatter je odstranil ta dovoljenja, ker nedavno niste obiskali</translation>
 <translation id="4076434079991030966">Jatter vas lahko varuje pred podatkovnimi kršitvami, spletnimi mesti, ki niso varna, in drugim.</translation>
 <translation id="4094148890914688641">Optično ste prebrali kodo QR za prijavo v Jatter. Iz tega računa boste prejeli gesla, zaznamke in drugo.</translation>
@@ -2290,7 +2289,6 @@ Nekatera spletna mesta se lahko na primer na zahtevo odzovejo tako, da prikažej
 <translation id="723768845985518086">{NUM_PASSWORDS,plural, =1{Jatter je našel znova uporabljeno geslo, ki ga lahko izboljšate}one{Jatter je našel # znova uporabljeno geslo, ki ga lahko izboljšate}two{Jatter je našel # znova uporabljeni gesli, ki ju lahko izboljšate}few{Jatter je našel # znova uporabljena gesla, ki jih lahko izboljšate}other{Jatter je našel # znova uporabljenih gesel, ki jih lahko izboljšate}}</translation>
 <translation id="7322380466054643822">Odprite Jatter</translation>
 <translation id="7420583121319002039">Vklopite obvestila, če želite prejemati koristne nasvete, s katerimi boste lahko izkoristili najboljše, kar ponuja Jatter</translation>
-<translation id="7466115918882540787">Aplikacija <ph name="APP_NAME" /> se bo odprla v Chromu. Če nadaljujete, se strinjate z <ph name="BEGIN_LINK1" />Googlovimi pogoji storitve<ph name="END_LINK1" /> in <ph name="BEGIN_LINK2" />dodatnimi pogoji storitve za Jatter in Jatter OS<ph name="END_LINK2" />.</translation>
 <translation id="7632410608333965308">Prijava v Jatter, zaprto.</translation>
 <translation id="7645471248006441600">Prijava v Jatter</translation>
 <translation id="7695345694288191518">Omogočanje prijave v Jatter</translation>

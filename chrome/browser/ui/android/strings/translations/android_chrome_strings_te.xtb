@@ -2250,7 +2250,6 @@
 <translation id="3862973446390892166">దుర్వినియోగ నోటిఫికేషన్‌లు లేదా మీరు ఇటీవల ఉపయోగించని సైట్‌ల నుండి Jatter ఆటోమేటిక్‌గా అనుమతులను తీసివేస్తుంది</translation>
 <translation id="3869969743864329705">Password Manager అప్‌డేట్ మూసివేయబడింది</translation>
 <translation id="3927449161105893490">Jatter నుండి అత్యధిక ప్రయోజనాలను పొందండి</translation>
-<translation id="3933338728326367998"><ph name="APP_NAME" /> Chromeలో తెరవబడుతుంది. కొనసాగడం ద్వారా, మీరు <ph name="BEGIN_LINK1" />Google సర్వీస్ నియమాలు<ph name="END_LINK1" />, అలాగే <ph name="BEGIN_LINK2" />Jatter, ChromeOS అదనపు సర్వీస్ నియమాలకు<ph name="END_LINK2" /> అంగీకరిస్తున్నారు. <ph name="BEGIN_LINK3" />గోప్యతా పాలసీ<ph name="END_LINK3" /> కూడా వర్తిస్తుంది.</translation>
 <translation id="4023507350248216819">Jatter విండోలో తెరవండి</translation>
 <translation id="4024222779968167057">అజ్ఞాత Jatter ట్యాబ్‌లో తెరువు</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />, <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> మీరు ఇటీవల వెబ్‌సైట్‌ను చూసిన కారణంగా Jatter ఈ అనుమతులను తీసివేసింది</translation>
@@ -2316,7 +2315,6 @@
 <translation id="723768845985518086">{NUM_PASSWORDS,plural, =1{Jatter, మీరు మెరుగుపరచగల వేరే చోట వాడిన పాస్‌వర్డ్‌ను కనుగొంది}other{Jatter, మీరు మెరుగుపరచగల # వేరే చోట వాడిన పాస్‌వర్డ్‌లను కనుగొంది}}</translation>
 <translation id="7252657253686677893">మీ ఖాతాలోని Jatter డేటా</translation>
 <translation id="7420583121319002039">Jatter నుండి అత్యధిక ప్రయోజనాలను పొందడంలో మీకు సహాయపడే ఉపయోగకరమైన చిట్కాల కోసం నోటిఫికేషన్‌లను ఆన్ చేయండి</translation>
-<translation id="7466115918882540787"><ph name="APP_NAME" /> Chromeలో తెరవబడుతుంది. కొనసాగడం ద్వారా, మీరు <ph name="BEGIN_LINK1" />Google సర్వీస్ నియమాలు<ph name="END_LINK1" />, అలాగే <ph name="BEGIN_LINK2" />Jatter, ChromeOS అదనపు సర్వీస్ నియమాలకు<ph name="END_LINK2" /> అంగీకరిస్తున్నారు.</translation>
 <translation id="7552252876490031259">Jatter కొత్త వెర్షన్ అందుబాటులో ఉంది</translation>
 <translation id="7600714523266456256">Jatter హిస్టరీ</translation>
 <translation id="7661380540495661289">Jatter అప్‌డేట్ అవదు</translation>

@@ -95,15 +95,14 @@ public class LightweightFirstRunActivity extends FirstRunActivityBase
                 LayoutInflater.from(LightweightFirstRunActivity.this)
                         .inflate(R.layout.lightweight_fre_tos, null));
 
-        ChromeClickableSpan clickableGoogleTermsSpan =
+        // Jatter: the links open Jatter's Terms of Service and Privacy Policy, not
+        // Google's (strings decision D8 section 5).
+        ChromeClickableSpan clickableJatterTermsSpan =
                 new ChromeClickableSpan(
-                        this, _ -> showInfoPage(R.string.google_terms_of_service_url));
-        ChromeClickableSpan clickableChromeAdditionalTermsSpan =
+                        this, _ -> showInfoPage(R.string.jatter_terms_of_service_url));
+        ChromeClickableSpan clickableJatterPrivacySpan =
                 new ChromeClickableSpan(
-                        this, _ -> showInfoPage(R.string.chrome_additional_terms_of_service_url));
-        ChromeClickableSpan clickableGooglePrivacySpan =
-                new ChromeClickableSpan(
-                        this, _ -> showInfoPage(R.string.google_privacy_policy_url));
+                        this, _ -> showInfoPage(R.string.jatter_privacy_policy_url));
         String associatedAppName =
                 IntentUtils.safeGetStringExtra(getIntent(), EXTRA_ASSOCIATED_APP_NAME);
         if (associatedAppName == null) {
@@ -117,17 +116,14 @@ public class LightweightFirstRunActivity extends FirstRunActivityBase
                                     R.string
                                             .lightweight_fre_associated_app_tos_and_privacy_child_account,
                                     associatedAppName),
-                            new SpanInfo("<LINK1>", "</LINK1>", clickableGoogleTermsSpan),
-                            new SpanInfo("<LINK2>", "</LINK2>", clickableChromeAdditionalTermsSpan),
-                            new SpanInfo("<LINK3>", "</LINK3>", clickableGooglePrivacySpan));
+                            new SpanInfo("<LINK1>", "</LINK1>", clickableJatterTermsSpan),
+                            new SpanInfo("<LINK2>", "</LINK2>", clickableJatterPrivacySpan));
         } else {
             tosAndPrivacyText =
                     SpanApplier.applySpans(
                             getString(
                                     R.string.lightweight_fre_associated_app_tos, associatedAppName),
-                            new SpanInfo("<LINK1>", "</LINK1>", clickableGoogleTermsSpan),
-                            new SpanInfo(
-                                    "<LINK2>", "</LINK2>", clickableChromeAdditionalTermsSpan));
+                            new SpanInfo("<LINK1>", "</LINK1>", clickableJatterTermsSpan));
         }
 
         mTosAndPrivacyTextView = findViewById(R.id.lightweight_fre_tos_and_privacy);

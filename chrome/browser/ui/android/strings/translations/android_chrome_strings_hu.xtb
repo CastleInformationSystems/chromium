@@ -2268,7 +2268,6 @@ A beállítás módosításához <ph name="BEGIN_LINK" />törölje a fiókjában
 <translation id="3862973446390892166">A Jatter automatikusan visszavonja azoknak a webhelyeknek az engedélyeit, amelyek visszaélnek az értesítésekkel, vagy amelyeket Ön nem keresett fel a közelmúltban</translation>
 <translation id="3910025696684415667">A(z) <ph name="MODULE" /> telepítése a Jatter-hoz…</translation>
 <translation id="3927449161105893490">Hozza ki a legtöbbet a Jatter-ból</translation>
-<translation id="3933338728326367998">A(z) <ph name="APP_NAME" /> a Jatter-ban fog megnyílni. A továbblépéssel Ön elfogadja a <ph name="BEGIN_LINK1" />Google Általános Szerződési Feltételeket<ph name="END_LINK1" />, valamint <ph name="BEGIN_LINK2" />A Jatter és a ChromeOS Kiegészítő Általános Szerződési Feltételeit<ph name="END_LINK2" />. Az <ph name="BEGIN_LINK3" />adatvédelmi irányelvek<ph name="END_LINK3" /> is érvényben vannak.</translation>
 <translation id="4023507350248216819">Megnyitás Jatter-ablakban</translation>
 <translation id="4024222779968167057">Megnyitás Jatter inkognitó lapon</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />, <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> A Jatter eltávolította ezeket az engedélyeket, mert Ön az utóbbi időben nem kereste fel ezt a webhelyet</translation>
@@ -2367,7 +2366,6 @@ Az adatokat a Jatter-élmény javítására használó további beállításoké
 <translation id="7407314802508944548">Előfordulhat, hogy más olyan alkalmazásokból származó előzményeket is lát, amelyek a Jatter-ban nyitják meg a linkeket. Előfordulhat, hogy a böngészési előzmények más formái még megtalálhatók Google-fiókjában a <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" /> webhelyen.</translation>
 <translation id="7420583121319002039">Kapcsolja be az értesítéseket, hogy hasznos tippeket kapjon, amelyek segítségével a legtöbbet hozhatja ki a Jatter-ból</translation>
 <translation id="7450096356325567809">A Jatter frissítése nem lehetséges. További lehetőségek</translation>
-<translation id="7466115918882540787">A(z) <ph name="APP_NAME" /> a Jatter-ban fog megnyílni. A továbblépéssel Ön elfogadja a <ph name="BEGIN_LINK1" />Google Általános Szerződési Feltételeket<ph name="END_LINK1" />, valamint <ph name="BEGIN_LINK2" />A Jatter és a ChromeOS Kiegészítő Általános Szerződési Feltételeit<ph name="END_LINK2" />.</translation>
 <translation id="7552252876490031259">Rendelkezésre áll a Jatter új verziója</translation>
 <translation id="7600714523266456256">Jatter-előzmények</translation>
 <translation id="7632410608333965308">Bejelentkezés a Jatter-ba, bezárva.</translation>

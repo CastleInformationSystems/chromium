@@ -2268,7 +2268,6 @@ Selle seade muutmiseks <ph name="BEGIN_LINK" />kustutage oma kontol Jatter'i and
 <translation id="3862973446390892166">Jatter eemaldab automaatselt load märguandeid kuritarvitavatelt saitidelt ja saitidelt, mida te pole hiljuti külastanud</translation>
 <translation id="3910025696684415667">Jatter'i jaoks installitakse moodulit <ph name="MODULE" /> …</translation>
 <translation id="3927449161105893490">Kasutage Jatter'i parimal moel</translation>
-<translation id="3933338728326367998"><ph name="APP_NAME" /> avaneb Jatter'is. Jätkates nõustute <ph name="BEGIN_LINK1" />Google'i teenusetingimustega<ph name="END_LINK1" /> ning <ph name="BEGIN_LINK2" />Jatter'i ja Jatter OS-i lisateenusetingimustega<ph name="END_LINK2" />. Kehtivad ka <ph name="BEGIN_LINK3" />privaatsuseeskirjad<ph name="END_LINK3" />.</translation>
 <translation id="4023507350248216819">Ava Jatter'i aknas</translation>
 <translation id="4024222779968167057">Ava Jatter'i inkognito vahelehel</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />, <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> – Jatter eemaldas need load, kuna te pole hiljuti külastanud</translation>
@@ -2368,7 +2367,6 @@ Kui soovite näha veel seadeid, mis kasutavad andmeid teie Jatter'i kasutuskogem
 <translation id="7407314802508944548">Võite näha ajalugu muudest rakendustest, mis avavad linke Jatter'is. Aadressil <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" /> võib teie Google'i kontol olla muus vormis sirvimisajalugu.</translation>
 <translation id="7420583121319002039">Lülitage sisse märguanded, et saada kasulikke nõuandeid Jatter’i parimal moel kasutamiseks.</translation>
 <translation id="7450096356325567809">Jatter'i ei saa värskendada. Rohkem valikuid</translation>
-<translation id="7466115918882540787"><ph name="APP_NAME" /> avaneb Jatter'is. Jätkates nõustute <ph name="BEGIN_LINK1" />Google'i teenusetingimustega<ph name="END_LINK1" /> ning <ph name="BEGIN_LINK2" />Jatter'i ja Jatter OS-i lisateenusetingimustega<ph name="END_LINK2" />.</translation>
 <translation id="7552252876490031259">Saadaval on Jatter'i uus versioon.</translation>
 <translation id="7600714523266456256">Jatter'i ajalugu</translation>
 <translation id="7632410608333965308">Jatter'i sisselogimine, suletud.</translation>

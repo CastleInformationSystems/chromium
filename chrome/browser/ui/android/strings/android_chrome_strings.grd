@@ -2333,6 +2333,13 @@ Your Google account may have other forms of browsing history like searches and a
       <message name="IDS_GOOGLE_PRIVACY_POLICY_URL" desc="URL for the privacy policy" translateable="false">
         https://policies.google.com/privacy
       </message>
+      <!-- Jatter: Jatter's legal pages, linked from the lightweight first run (strings decision D8 section 5). -->
+      <message name="IDS_JATTER_TERMS_OF_SERVICE_URL" desc="URL for Jatter's Terms of Service" translateable="false">
+        https://chat.jatter.ai/terms-of-service
+      </message>
+      <message name="IDS_JATTER_PRIVACY_POLICY_URL" desc="URL for Jatter's Privacy Policy" translateable="false">
+        https://chat.jatter.ai/privacy-policy
+      </message>
 
       <!-- Sign-in strings -->
       <message name="IDS_SIGN_OUT_SNACKBAR_MESSAGE" desc="Snackbar message shown after signing out from account settings">
@@ -3691,11 +3698,11 @@ To change this setting, <ph name="BEGIN_LINK">BEGIN_LINK</ph>delete the Jatter d
       <message name="IDS_SAFETY_FRE_PROMO_INCOGNITO_BOTTOM_SHEET_INSTRUCTIONS_STEP_3" desc="Third step in the bottom sheet that shows the user how to lock their Incognito tabs. 'Lock Incognito tabs when you leave Jatter' is a setting in Jatter's Privacy and security settings. Opened from the Show me how button on the Safety Promo Carousel screen of the First Run Experience.">
         Toggle on Lock Incognito tabs when you leave Jatter
       </message>
-      <message name="IDS_LIGHTWEIGHT_FRE_ASSOCIATED_APP_TOS" desc="Message explaining that use of Jatter is governed by Jatter's terms of service.">
-        <ph name="APP_NAME">%1$s<ex>Google Maps</ex></ph> will open in Jatter. By continuing, you agree to the <ph name="BEGIN_LINK1">&lt;LINK1&gt;</ph>Google Terms of Service<ph name="END_LINK1">&lt;/LINK1&gt;</ph>, and the <ph name="BEGIN_LINK2">&lt;LINK2&gt;</ph>Jatter and ChromeOS Additional Terms of Service<ph name="END_LINK2">&lt;/LINK2&gt;</ph>.
+      <message name="IDS_LIGHTWEIGHT_FRE_ASSOCIATED_APP_TOS" desc="Message explaining that use of Jatter is governed by Jatter's Terms of Service.">
+        <ph name="APP_NAME">%1$s<ex>Google Maps</ex></ph> will open in Jatter. By continuing, you agree to the <ph name="BEGIN_LINK1">&lt;LINK1&gt;</ph>Jatter Terms of Service<ph name="END_LINK1">&lt;/LINK1&gt;</ph>.
       </message>
-      <message name="IDS_LIGHTWEIGHT_FRE_ASSOCIATED_APP_TOS_AND_PRIVACY_CHILD_ACCOUNT" desc="Message explaining that use of Jatter is governed by Jatter's terms of service, and the Privacy Policy.">
-        <ph name="APP_NAME">%1$s<ex>Google Maps</ex></ph> will open in Jatter. By continuing, you agree to the <ph name="BEGIN_LINK1">&lt;LINK1&gt;</ph>Google Terms of Service<ph name="END_LINK1">&lt;/LINK1&gt;</ph>, and the <ph name="BEGIN_LINK2">&lt;LINK2&gt;</ph>Jatter and ChromeOS Additional Terms of Service<ph name="END_LINK2">&lt;/LINK2&gt;</ph>. The <ph name="BEGIN_LINK3">&lt;LINK3&gt;</ph>Privacy Policy<ph name="END_LINK3">&lt;/LINK3&gt;</ph> also applies.
+      <message name="IDS_LIGHTWEIGHT_FRE_ASSOCIATED_APP_TOS_AND_PRIVACY_CHILD_ACCOUNT" desc="Message explaining that use of Jatter is governed by Jatter's Terms of Service and Privacy Policy.">
+        <ph name="APP_NAME">%1$s<ex>Google Maps</ex></ph> will open in Jatter. By continuing, you agree to the <ph name="BEGIN_LINK1">&lt;LINK1&gt;</ph>Jatter Terms of Service<ph name="END_LINK1">&lt;/LINK1&gt;</ph>. The <ph name="BEGIN_LINK2">&lt;LINK2&gt;</ph>Jatter Privacy Policy<ph name="END_LINK2">&lt;/LINK2&gt;</ph> also applies.
       </message>
       <message name="IDS_FRE_ACCEPT_CONTINUE" desc="Text for first page accept and continue button [CHAR_LIMIT=20]">
         Accept &amp; continue

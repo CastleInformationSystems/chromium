@@ -2268,7 +2268,6 @@ For å endre denne innstillingen, <ph name="BEGIN_LINK" />slett Jatter-dataene i
 <translation id="3862973446390892166">Jatter fjerner automatisk tillatelser fra nettsteder som misbruker varsler, eller som du ikke har besøkt nylig</translation>
 <translation id="3910025696684415667">Installerer <ph name="MODULE" /> for Jatter …</translation>
 <translation id="3927449161105893490">Få mest mulig ut av Jatter</translation>
-<translation id="3933338728326367998"><ph name="APP_NAME" /> åpnes i Jatter. Ved å fortsette samtykker du i <ph name="BEGIN_LINK1" />Googles vilkår for bruk<ph name="END_LINK1" /> og <ph name="BEGIN_LINK2" />tilleggsvilkårene for bruk av Jatter og ChromeOS<ph name="END_LINK2" />. <ph name="BEGIN_LINK3" />Personvernreglene<ph name="END_LINK3" /> gjelder også.</translation>
 <translation id="4023507350248216819">Åpne i et Jatter-vindu</translation>
 <translation id="4024222779968167057">Åpne på Jatter-inkognitofane</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" /> og <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> Jatter har fjernet disse tillatelsene fordi du ikke har besøkt nettstedet i det siste</translation>
@@ -2368,7 +2367,6 @@ For å se flere innstillinger som bruker data for å forbedre Jatter-opplevelsen
 <translation id="7407314802508944548">Du kan se loggen fra andre apper som åpner linker i Jatter. Det kan hende Google-kontoen din har andre typer nettleserlogger på <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" />.</translation>
 <translation id="7420583121319002039">Slå på varsler for å få nyttige tips som hjelper deg med å få mest mulig ut av Jatter</translation>
 <translation id="7450096356325567809">Kan ikke oppdatere Jatter. Flere alternativer</translation>
-<translation id="7466115918882540787"><ph name="APP_NAME" /> åpnes i Jatter. Ved å fortsette samtykker du i <ph name="BEGIN_LINK1" />Googles vilkår for bruk<ph name="END_LINK1" /> og <ph name="BEGIN_LINK2" />tilleggsvilkårene for bruk av Jatter og ChromeOS<ph name="END_LINK2" />.</translation>
 <translation id="7552252876490031259">En ny versjon av Jatter er tilgjengelig</translation>
 <translation id="7600714523266456256">Jatter-logg</translation>
 <translation id="7632410608333965308">Logg på Jatter, lukket.</translation>

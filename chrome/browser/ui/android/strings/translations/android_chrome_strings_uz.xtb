@@ -2258,7 +2258,6 @@ Bu sozlamani oʻzgartirish uchun <ph name="BEGIN_LINK" />hisobingizda Jatter ma�
 <translation id="3831753811250172349">Jatter OS funksiyalari va unumdorligini yaxshilashga yordam bering</translation>
 <translation id="3862973446390892166">Jatter bezovta qiluvchi bildirishnoma chiqargan yoki yaqinda ochilmagan saytlardan ruxsatlarni avtomatik olib tashlaydi</translation>
 <translation id="3910025696684415667">Jatter uchun <ph name="MODULE" /> oʻrnatilmoqda…</translation>
-<translation id="3933338728326367998"><ph name="APP_NAME" /> ilovasi Jatter ichida ochiladi. Davom etish bilan siz <ph name="BEGIN_LINK1" />Google xizmat shartlari<ph name="END_LINK1" /> bilan <ph name="BEGIN_LINK2" />Jatter va ChromeOS qoʻshimcha xizmat shartlariga<ph name="END_LINK2" /> rozilik bildirgan hisoblanasiz. <ph name="BEGIN_LINK3" />Maxfiylik siyosati<ph name="END_LINK3" /> ham tatbiq etiladi.</translation>
 <translation id="4023507350248216819">Jatter oynasida ochish</translation>
 <translation id="4024222779968167057">Jatter Inkognito varaqda ochish</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />, <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> Jatter bu ruxsatlarni olib tashladi, chunki saytga uzoq vaqt kirmagansiz</translation>
@@ -2342,7 +2341,6 @@ Chromeni yaxshilashda ishlatiladigan maʼlumotlar qoʻshimcha sozlamalarini <ph 
 <translation id="7322380466054643822">Jatter brauzerini ochish</translation>
 <translation id="7407314802508944548">Havolalarni Jatter orqali ochadigan boshqa ilovalar tarixini koʻrish mumkin. Google hisobingiz orqali bajargan internetdagi faoliyatingizni <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" /> orqali koʻrishingiz mumkin.</translation>
 <translation id="7450096356325567809">Jatter yangilanmadi. Boshqa sozlamalar</translation>
-<translation id="7466115918882540787"><ph name="APP_NAME" /> ilovasi Jatter ichida ochiladi. Davom etish bilan siz <ph name="BEGIN_LINK1" />Google xizmat shartlari<ph name="END_LINK1" /> bilan <ph name="BEGIN_LINK2" />Jatter va ChromeOS qoʻshimcha xizmat shartlariga<ph name="END_LINK2" /> rozilik bildirgan hisoblanasiz.</translation>
 <translation id="7600714523266456256">Jatter tarixi</translation>
 <translation id="7632410608333965308">Jatter hisobiga kirish, yopildi.</translation>
 <translation id="7636755022327108814">Bukmarklar va boshqalarni <ph name="DEVICE_TYPE" /> qurilmasidan olish uchun ushbu sayt va Jatter brauzeriga kiring</translation>

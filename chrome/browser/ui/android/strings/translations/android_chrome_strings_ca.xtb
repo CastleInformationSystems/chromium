@@ -2268,7 +2268,6 @@ Per canviar aquesta opció de configuració, <ph name="BEGIN_LINK" />suprimeix l
 <translation id="3862973446390892166">Jatter suprimeix automàticament els permisos dels llocs web que abusen de les notificacions o que no has visitat recentment</translation>
 <translation id="3910025696684415667">S'està instal·lant <ph name="MODULE" /> per a Jatter…</translation>
 <translation id="3927449161105893490">Aprofita Jatter al màxim</translation>
-<translation id="3933338728326367998"><ph name="APP_NAME" /> s'obrirà a Jatter. En continuar, acceptes les <ph name="BEGIN_LINK1" />condicions del servei de Google<ph name="END_LINK1" /> i les <ph name="BEGIN_LINK2" />condicions del servei addicionals de Jatter i Jatter OS<ph name="END_LINK2" />. També s'aplica la <ph name="BEGIN_LINK3" />política de privadesa<ph name="END_LINK3" />.</translation>
 <translation id="4023507350248216819">Obre en una finestra de Jatter</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />, <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> Jatter ha suprimit aquests permisos perquè no has visitat aquest lloc web recentment</translation>
 <translation id="4054947999161386580">Inicia la sessió en aquest lloc web i a Jatter per accedir a les teves contrasenyes i altres dades de <ph name="DEVICE_TYPE" /></translation>
@@ -2367,7 +2366,6 @@ Per veure més opcions de configuració que utilitzin dades per millorar la teva
 <translation id="7407314802508944548">És possible que vegis l'historial d'altres aplicacions que obren enllaços a Jatter. A <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" /> trobaràs altres maneres d'explorar l'historial de navegació del teu Compte de Google.</translation>
 <translation id="7420583121319002039">Activa les notificacions per rebre consells útils que t'ajudaran a treure el màxim profit de Jatter</translation>
 <translation id="7450096356325567809">No es pot actualitzar Jatter. Més opcions</translation>
-<translation id="7466115918882540787"><ph name="APP_NAME" /> s'obrirà a Jatter. En continuar, acceptes les <ph name="BEGIN_LINK1" />condicions del servei de Google<ph name="END_LINK1" /> i les <ph name="BEGIN_LINK2" />condicions del servei addicionals de Jatter i Jatter OS<ph name="END_LINK2" />.</translation>
 <translation id="7552252876490031259">Hi ha una versió nova de Jatter disponible</translation>
 <translation id="7600714523266456256">Historial de Jatter</translation>
 <translation id="7632410608333965308">S'ha tancat Inicia la sessió a Jatter.</translation>

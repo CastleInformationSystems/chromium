@@ -2264,7 +2264,6 @@ Du kan ændre denne indstilling ved at <ph name="BEGIN_LINK" />slette Jatter-dat
 <translation id="3862973446390892166">Jatter fjerner automatisk tilladelser fra websites, der misbruger notifikationer, eller som du ikke har besøgt for nylig</translation>
 <translation id="3910025696684415667">Installerer <ph name="MODULE" /> til Jatter…</translation>
 <translation id="3927449161105893490">Få mest muligt ud af Jatter</translation>
-<translation id="3933338728326367998"><ph name="APP_NAME" /> åbnes i Jatter. Når du fortsætter, accepterer du <ph name="BEGIN_LINK1" />Googles servicevilkår<ph name="END_LINK1" /> og de <ph name="BEGIN_LINK2" />yderligere servicevilkår for Jatter og ChromeOS<ph name="END_LINK2" />. <ph name="BEGIN_LINK3" />Privatlivspolitikken<ph name="END_LINK3" /> vil også gælde.</translation>
 <translation id="4023507350248216819">Åbn i Jatter-vindue</translation>
 <translation id="4024222779968167057">Åbn i inkognito i Jatter</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />, <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> Jatter har fjernet disse tilladelser, fordi du ikke har besøgt websitet for nylig</translation>
@@ -2361,7 +2360,6 @@ Du kan finde flere indstillinger, der bruger data til at forbedre din Jatter-opl
 <translation id="7407314802508944548">Du kan muligvis se historikken fra andre apps, der åbner links i Jatter. Din Google-konto kan have andre former for browserhistorik på <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" />.</translation>
 <translation id="7420583121319002039">Aktivér notifikationer for at få nyttige tips, der hjælper dig med at få mest muligt ud af Jatter</translation>
 <translation id="7450096356325567809">Jatter kan ikke opdateres. Flere valgmuligheder</translation>
-<translation id="7466115918882540787"><ph name="APP_NAME" /> åbnes i Jatter. Når du fortsætter, accepterer du <ph name="BEGIN_LINK1" />Googles servicevilkår<ph name="END_LINK1" /> og de <ph name="BEGIN_LINK2" />yderligere servicevilkår for Jatter og ChromeOS<ph name="END_LINK2" />.</translation>
 <translation id="7552252876490031259">En ny version af Jatter er tilgængelig</translation>
 <translation id="7600714523266456256">Jatter-historik</translation>
 <translation id="7632410608333965308">Log ind i Jatter, lukket.</translation>

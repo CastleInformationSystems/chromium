@@ -2268,7 +2268,6 @@ Jei norite pakeisti šį nustatymą, <ph name="BEGIN_LINK" />ištrinkite „Jatt
 <translation id="3862973446390892166">„Jatter“ automatiškai pašalina svetainių, kuriose piktnaudžiaujama pranešimais arba kuriose pastaruoju metu nesilankėte, leidimus</translation>
 <translation id="3910025696684415667">Įdiegiamas „Jatter“ skirtas modulis „<ph name="MODULE" />“…</translation>
 <translation id="3927449161105893490">Išnaudokite visas „Jatter“ galimybes</translation>
-<translation id="3933338728326367998">„<ph name="APP_NAME" />“ bus atidaryta naršyklėje „Jatter“. Tęsdami sutinkate su <ph name="BEGIN_LINK1" />„Google“ paslaugų teikimo sąlygomis<ph name="END_LINK1" /> ir <ph name="BEGIN_LINK2" />„Jatter“ bei „Jatter“ OS papildomomis paslaugų teikimo sąlygomis<ph name="END_LINK2" />. Taip pat taikoma <ph name="BEGIN_LINK3" />privatumo politika<ph name="END_LINK3" />.</translation>
 <translation id="4023507350248216819">Atidaryti „Jatter“ lange</translation>
 <translation id="4024222779968167057">Atidaryti „Jatter“ inkognito skirtuką</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />, <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> „Jatter“ pašalino šiuos leidimus, nes pastaruoju metu nesilankėte</translation>
@@ -2368,7 +2367,6 @@ Jei reikia daugiau nustatymų, pagal kuriuos duomenys naudojami „Jatter“ fun
 <translation id="7407314802508944548">Galite matyti kitų programų, kurios atidaro nuorodas naršyklėje „Jatter“, istoriją. „Google“ paskyroje gali būti kito tipo naršymo istorijos, kuri pasiekiama adresu <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" />.</translation>
 <translation id="7420583121319002039">Įjunkite pranešimus, kad gautumėte naudingų patarimų, padedančių išnaudoti visas „Jatter“ galimybes</translation>
 <translation id="7450096356325567809">Nepavyksta atnaujinti „Jatter“. Daugiau parinkčių.</translation>
-<translation id="7466115918882540787">„<ph name="APP_NAME" />“ bus atidaryta naršyklėje „Jatter“. Tęsdami sutinkate su <ph name="BEGIN_LINK1" />„Google“ paslaugų teikimo sąlygomis<ph name="END_LINK1" /> ir <ph name="BEGIN_LINK2" />„Jatter“ bei „Jatter“ OS papildomomis paslaugų teikimo sąlygomis<ph name="END_LINK2" />.</translation>
 <translation id="7552252876490031259">Yra nauja „Jatter“ versija</translation>
 <translation id="7600714523266456256">„Jatter“ istorija</translation>
 <translation id="7632410608333965308">Prisijungimo prie „Jatter“ puslapis uždarytas.</translation>

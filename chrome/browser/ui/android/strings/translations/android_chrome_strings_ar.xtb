@@ -2272,7 +2272,6 @@
 <translation id="3862973446390892166">‏يزيل Jatter تلقائيًا الأذونات من المواقع الإلكترونية التي تُسيء استخدام الإشعارات أو التي لم تتم زيارتها مؤخرًا</translation>
 <translation id="3910025696684415667">‏جارٍ تثبيت <ph name="MODULE" /> لمتصفِّح Jatter…</translation>
 <translation id="3927449161105893490">‏أفضل ميزات Jatter بانتظارك</translation>
-<translation id="3933338728326367998">‏سيتم فتح تطبيق "<ph name="APP_NAME" />" في Jatter. تعني المتابعة موافقتك على <ph name="BEGIN_LINK1" />بنود خدمة Google<ph name="END_LINK1" /> و<ph name="BEGIN_LINK2" />بنود الخدمة الإضافية لكل من متصفّح Jatter ونظام التشغيل Jatter<ph name="END_LINK2" />، علمًا بأنّ <ph name="BEGIN_LINK3" />سياسة الخصوصية<ph name="END_LINK3" /> تسري أيضًا.</translation>
 <translation id="4023507350248216819">‏فتح في نافذة Jatter</translation>
 <translation id="4024222779968167057">‏فتح في Jatter (التصفح المتخفي)</translation>
 <translation id="4045630868933263054">‏<ph name="PERMISSION_1" /> و<ph name="PERMISSION_2" /> و<ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> أزال Jatter هذه الأذونات لأنك لم تزُر هذا الموقع الإلكتروني مؤخرًا</translation>
@@ -2372,7 +2371,6 @@
 <translation id="7407314802508944548">‏قد يظهر لك السجلّ من خلال التطبيقات الأخرى التي تفتح الروابط في Jatter. قد يتضمّن حسابك على Google نماذج أخرى من سجلّ التصفّح في <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" />.</translation>
 <translation id="7420583121319002039">‏يمكنك تفعيل الإشعارات للحصول على نصائح مفيدة والاستفادة إلى أقصى حدّ من Jatter</translation>
 <translation id="7450096356325567809">‏يتعذَّر تحديث Jatter. يُرجى الاطِّلاع على مزيد من الخيارات</translation>
-<translation id="7466115918882540787">‏سيتم فتح تطبيق "<ph name="APP_NAME" />" في Jatter. تعني المتابعة موافقتك على <ph name="BEGIN_LINK1" />بنود خدمة Google<ph name="END_LINK1" /> و<ph name="BEGIN_LINK2" />بنود الخدمة الإضافية لكل من متصفّح Jatter ونظام التشغيل Jatter<ph name="END_LINK2" />.</translation>
 <translation id="7552252876490031259">‏يتوفّر إصدار جديد من Jatter</translation>
 <translation id="7600714523266456256">‏سجل Jatter</translation>
 <translation id="7632410608333965308">‏تسجيل الدخول إلى Jatter، تم إغلاق البطاقة السفلية.</translation>

@@ -2268,7 +2268,6 @@ Google аккаунтуңуздун башка Google кызматтарынан
 <translation id="3862973446390892166">Jatter билдирмелерди өтө көп жөнөткөн жана сиз көп убакыттан бери карабаган сайттардан уруксаттарды автоматтык түрдө өчүрүп салат</translation>
 <translation id="3910025696684415667">Jatter үчүн <ph name="MODULE" /> орнотулууда…</translation>
 <translation id="3927449161105893490">Jatter'дун бардык мүмкүнчүлүктөрүн колдонуңуз</translation>
-<translation id="3933338728326367998"><ph name="APP_NAME" /> Jatter'до ачылат. Улантуу менен, <ph name="BEGIN_LINK1" />Google'дун Тейлөө шарттарына<ph name="END_LINK1" /> жана <ph name="BEGIN_LINK2" />Jatter менен ChromeOS'тун Кошумча Тейлөө шарттарына<ph name="END_LINK2" /> макул болосуз. <ph name="BEGIN_LINK3" />Купуялык эрежелери<ph name="END_LINK3" /> да колдонулат.</translation>
 <translation id="4023507350248216819">Jatter терезесинде ачуу</translation>
 <translation id="4024222779968167057">Жашыруун Jatter өтмөгүндө ачуу</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />, <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> Акыркы убакта сайтка кирбегениңизден улам, Jatter бул уруксаттарды өчүрдү</translation>
@@ -2367,7 +2366,6 @@ Jatter'дун ишин жакшыртуу үчүн маалыматтарды к
 <translation id="7407314802508944548">Jatter'до шилтемелерди ачкан башка колдонмолордун таржымалын көрө аласыз. Google аккаунтуңузда көрүлгөн вебсайттардын башка түрлөрү <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" /> дарегинде болушу мүмкүн.</translation>
 <translation id="7420583121319002039">Jatter'дун бардык мүмкүнчүлүктөрүн колдонуу боюнча пайдалуу кеңештерди алып турасыз.</translation>
 <translation id="7450096356325567809">Jatter жаңырбай жатат. Кошумча параметрлер</translation>
-<translation id="7466115918882540787"><ph name="APP_NAME" /> Jatter'до ачылат. Улантуу менен, <ph name="BEGIN_LINK1" />Google'дун Тейлөө шарттарына<ph name="END_LINK1" /> жана <ph name="BEGIN_LINK2" />Jatter менен ChromeOS'тун Кошумча Тейлөө шарттарына<ph name="END_LINK2" /> макул болосуз.</translation>
 <translation id="7552252876490031259">Jatter'дун жаңы версиясы жеткиликтүү</translation>
 <translation id="7600714523266456256">Jatter таржымалы</translation>
 <translation id="7632410608333965308">Jatter'го кириңиз. Жабылды.</translation>

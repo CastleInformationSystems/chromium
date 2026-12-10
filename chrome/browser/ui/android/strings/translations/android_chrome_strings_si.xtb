@@ -2268,7 +2268,6 @@
 <translation id="3862973446390892166">දැනුම්දීම් අනිසි ලෙස භාවිතා කරන හෝ ඔබ මෑතක දී නොපිවිසි අඩවි වලින් Jatter ස්වයංක්‍රීයව අවසර ඉවත් කරයි</translation>
 <translation id="3910025696684415667">Jatter සඳහා <ph name="MODULE" /> ස්ථාපන කිරීම…</translation>
 <translation id="3927449161105893490">Jatter වෙතින් උපරිම ප්‍රයෝජන ලබා ගන්න</translation>
-<translation id="3933338728326367998"><ph name="APP_NAME" /> Jatter තුළ විවෘත වනු ඇත. ඉදිරියට යාමෙන්, ඔබ <ph name="BEGIN_LINK1" />Google සේවා නියම<ph name="END_LINK1" /> සහ <ph name="BEGIN_LINK2" />Jatter සහ ChromeOS අතිරේක සේවා නියම<ph name="END_LINK2" /> සමග එකඟ වේ. <ph name="BEGIN_LINK3" />පෞද්ගලිකත්ව ප්‍රතිපත්තිය<ph name="END_LINK3" /> ද අදාළ වේ.</translation>
 <translation id="4023507350248216819">Jatter කවුළුව තුළ විවෘත කරන්න</translation>
 <translation id="4024222779968167057">අප්‍රසිද්ධ Jatter පටිත්ත තුළ විවෘත කරන්න</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />, <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> ඔබ මෑතක දී නොපැමිණි නිසා Jatter මෙම අවසර ඉවත් කරන ලදි</translation>
@@ -2368,7 +2367,6 @@
 <translation id="7407314802508944548">ඔබ Jatter තුළ සබැඳි විවෘත කරන වෙනත් යෙදුම්වලින් ඉතිහාසය දකීවි. ඔබේ Google ගිණුමට <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" /> තුළ බ්‍රවුස් කිරීමේ ඉතිහාසයේ වෙනත් ආකාර තිබේවි.</translation>
 <translation id="7420583121319002039">ඔබට Jatter හි හොඳම දේ ලබා ගැනීමට උදවු කිරීමට ප්‍රයෝජනවත් ඉඟි සඳහා දැනුම්දීම් ක්‍රියාත්මක කරන්න</translation>
 <translation id="7450096356325567809">Jatter යාවත්කාලීන කළ නොහැක. තවත් විකල්ප</translation>
-<translation id="7466115918882540787"><ph name="APP_NAME" /> Jatter තුළ විවෘත වනු ඇත. ඉදිරියට යාමෙන්, ඔබ <ph name="BEGIN_LINK1" />Google සේවා නියම<ph name="END_LINK1" /> සහ <ph name="BEGIN_LINK2" />Jatter සහ ChromeOS අතිරේක සේවා නියම<ph name="END_LINK2" /> සමග එකඟ වේ.</translation>
 <translation id="7552252876490031259">Jatter හි නව අනුවාදයක් තිබේ</translation>
 <translation id="7600714523266456256">Jatter ඉතිහාසය</translation>
 <translation id="7632410608333965308">Jatter වෙත පුරන්න, වසා ඇත.</translation>

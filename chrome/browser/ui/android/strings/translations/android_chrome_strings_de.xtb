@@ -2268,7 +2268,6 @@ Wenn du diese Einstellung ändern möchtest, <ph name="BEGIN_LINK" />lösche die
 <translation id="3862973446390892166">Jatter entfernt automatisch Berechtigungen von Websites, die Benachrichtigungen missbrauchen oder die du in letzter Zeit nicht besucht hast</translation>
 <translation id="3910025696684415667"><ph name="MODULE" /> für Jatter wird installiert…</translation>
 <translation id="3927449161105893490">Jatter optimal nutzen</translation>
-<translation id="3933338728326367998"><ph name="APP_NAME" /> wird in Jatter geöffnet. Wenn du fortfährst, stimmst du den <ph name="BEGIN_LINK1" />Google-Nutzungsbedingungen<ph name="END_LINK1" /> und den <ph name="BEGIN_LINK2" />Zusatzbedingungen für Jatter und Jatter OS<ph name="END_LINK2" /> zu. Außerdem gilt die <ph name="BEGIN_LINK3" />Datenschutzerklärung<ph name="END_LINK3" />.</translation>
 <translation id="4023507350248216819">In Jatter-Fenster öffnen</translation>
 <translation id="4024222779968167057">In Jatter-Inkognitotab öffnen</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />, <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> Jatter hat diese Berechtigungen entfernt, weil du die Website in letzter Zeit nicht besucht hast</translation>
@@ -2368,7 +2367,6 @@ Weitere Einstellungen, bei denen Daten zur Verbesserung von Jatter verwendet wer
 <translation id="7407314802508944548">Möglicherweise siehst du den Verlauf von anderen Apps, die Links in Jatter öffnen. Unter <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" /> sind möglicherweise weitere Arten von Browserverlaufsdaten für dein Google-Konto gespeichert.</translation>
 <translation id="7420583121319002039">Aktiviere Benachrichtigungen für Tipps zur optimalen Nutzung von Jatter</translation>
 <translation id="7450096356325567809">Jatter kann nicht aktualisiert werden. Weitere Optionen</translation>
-<translation id="7466115918882540787"><ph name="APP_NAME" /> wird in Jatter geöffnet. Wenn du fortfährst, stimmst du den <ph name="BEGIN_LINK1" />Google-Nutzungsbedingungen<ph name="END_LINK1" /> und den <ph name="BEGIN_LINK2" />Zusatzbedingungen für Jatter und Jatter OS<ph name="END_LINK2" /> zu.</translation>
 <translation id="7552252876490031259">Eine neue Jatter-Version ist verfügbar</translation>
 <translation id="7600714523266456256">Jatter-Verlauf</translation>
 <translation id="7632410608333965308">In Jatter anmelden, geschlossen.</translation>

@@ -2268,7 +2268,6 @@
 <translation id="3862973446390892166">Jatter-ն ավտոմատ հեռացնում է թույլտվություններն այն կայքերից, որոնք չարաշահում են ծանուցումները, կամ որոնք վաղուց չեք այցելել</translation>
 <translation id="3910025696684415667">«<ph name="MODULE" />» բաղադրիչը տեղադրվում է Jatter-ի համար…</translation>
 <translation id="3927449161105893490">Օգտվեք Jatter-ի բոլոր հնարավորություններից</translation>
-<translation id="3933338728326367998"><ph name="APP_NAME" /> հավելվածը կբացվի Jatter-ում։ Շարունակելով՝ դուք ընդունում եք <ph name="BEGIN_LINK1" />Google-ի օգտագործման պայմանները<ph name="END_LINK1" /> և <ph name="BEGIN_LINK2" />Jatter-ի և ChromeOS-ի օգտագործման լրացուցիչ պայմանները<ph name="END_LINK2" />։ Կիրառվում է նաև <ph name="BEGIN_LINK3" />Գաղտնիության քաղաքականությունը<ph name="END_LINK3" />։</translation>
 <translation id="4023507350248216819">Բացել Jatter-ի պատուհանում</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />, <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> Jatter-ը հեռացրել է այս թույլտվությունները, քանի որ դուք վերջին ժամանակահատվածում չեք այցելել այս կայք</translation>
 <translation id="4054947999161386580">Մուտք գործեք այս կայք և Jatter՝ ձեր գաղտնաբառերը և մյուս տվյալները <ph name="DEVICE_TYPE" /> օգտագործելու համար</translation>
@@ -2366,7 +2365,6 @@
 <translation id="7407314802508944548">Դուք կարող եք տեսնել պատմությունը այլ հավելվածներից, որոնք հղումներ են բացում Jatter-ում։ Ձեր Google հաշվում կարող են լինել այցելությունների պատմության այլ ձևեր, որոնք կարող եք գտնել <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" /> էջում։</translation>
 <translation id="7420583121319002039">Ստացեք օգտակար խորհուրդներ այն մասին, թե ինչպես օգտվել Jatter-ի բոլոր հնարավորություններից</translation>
 <translation id="7450096356325567809">Չհաջողվեց թարմացնել Jatter-ը։ Այլ կարգավորումներ</translation>
-<translation id="7466115918882540787"><ph name="APP_NAME" /> հավելվածը կբացվի Jatter-ում։ Շարունակելով՝ դուք ընդունում եք <ph name="BEGIN_LINK1" />Google-ի օգտագործման պայմանները<ph name="END_LINK1" /> և <ph name="BEGIN_LINK2" />Jatter-ի և ChromeOS-ի օգտագործման լրացուցիչ պայմանները<ph name="END_LINK2" />։</translation>
 <translation id="7552252876490031259">Jatter-ի նոր տարբերակ է հասանելի</translation>
 <translation id="7600714523266456256">Jatter-ի պատմություն</translation>
 <translation id="7632410608333965308">Մուտք գործել Jatter, փակված է։</translation>

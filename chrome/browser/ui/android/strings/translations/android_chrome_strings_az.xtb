@@ -2266,7 +2266,6 @@ Bu ayarı dəyişmək üçün <ph name="BEGIN_LINK" />hesabda Jatter datasını 
 <translation id="3862973446390892166">Jatter bildirişlərdən sui-istifadə edən və ya son günlərdə daxil olmadığınız saytların icazələrini avtomatik silir</translation>
 <translation id="3910025696684415667">Jatter üçün <ph name="MODULE" /> quraşdırılır…</translation>
 <translation id="3927449161105893490">Jatter-dan maksimum yararlanın</translation>
-<translation id="3933338728326367998"><ph name="APP_NAME" /> Jatter'da açılacaq. Davam etməklə, <ph name="BEGIN_LINK1" />Google Xidmət Şərtləri<ph name="END_LINK1" /> və <ph name="BEGIN_LINK2" />Jatter və ChromeOS Əlavə Xidmət Şərtləri<ph name="END_LINK2" /> ilə razılaşırsınız. <ph name="BEGIN_LINK3" />Məxfilik Siyasəti<ph name="END_LINK3" /> də tətbiq edilir.</translation>
 <translation id="4023507350248216819">Jatter pəncərəsində açın</translation>
 <translation id="4024222779968167057">Anonim Jatter tabında açın</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />, <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> Bu yaxınlarda daxil olmadığınız üçün Jatter bu icazələri sildi</translation>
@@ -2366,7 +2365,6 @@ Jatter təcrübənizi təkmilləşdirmək məqsədilə datadan istifadə edən d
 <translation id="7407314802508944548">Jatter-da keçidləri açan digər tətbiqlərin tarixçəsinə baxa bilərsiniz. <ph name="BEGIN_LINK" />history.google.com<ph name="END_LINK" /> ünvanında Google Hesabının başqa brauzer tarixçəsi formaları ola bilər.</translation>
 <translation id="7420583121319002039">Jatter-dan maksimum yararlanmağınıza kömək edəcək faydalı ipucular üçün bildirişləri aktiv edin</translation>
 <translation id="7450096356325567809">Jatter güncəllənmədi. Digər seçimlər</translation>
-<translation id="7466115918882540787"><ph name="APP_NAME" /> Jatter'da açılacaq. Davam etməklə, <ph name="BEGIN_LINK1" />Google Xidmət Şərtləri<ph name="END_LINK1" /> və <ph name="BEGIN_LINK2" />Jatter və ChromeOS Əlavə Xidmət Şərtləri<ph name="END_LINK2" /> ilə razılaşırsınız.</translation>
 <translation id="7552252876490031259">Jatter-un yeni versiyası əlçatandır</translation>
 <translation id="7600714523266456256">Jatter tarixçəsi</translation>
 <translation id="7632410608333965308">Jatter'a giriş bağlıdır.</translation>

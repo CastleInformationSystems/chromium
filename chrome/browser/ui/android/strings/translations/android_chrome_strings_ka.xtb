@@ -2268,7 +2268,6 @@
 <translation id="3862973446390892166">Jatter ავტომატურად ამოშლის ნებართვებს საიტებიდან, რომლებიც უმართებულოდ იყენებს შეტყობინებებს, ან რომლებიც ბოლო პერიოდში არ მოგინახულებიათ</translation>
 <translation id="3910025696684415667">ინსტალირდება <ph name="MODULE" /> Jatter-ისთვის…</translation>
 <translation id="3927449161105893490">მაქსიმალურად გამოიყენეთ Jatter-ის შესაძლებლობები</translation>
-<translation id="3933338728326367998"><ph name="APP_NAME" /> გაიხსნება Jatter-ში. გაგრძელებით ეთანხმებით <ph name="BEGIN_LINK1" />Google-ის მომსახურების პირობებს<ph name="END_LINK1" />, ასევე, <ph name="BEGIN_LINK2" />Jatter-ისა და ChromeOS-ის მომსახურების დამატებით პირობებს<ph name="END_LINK2" />. გარდა ამისა, მოქმედებს <ph name="BEGIN_LINK3" />კონფიდენციალურობის დებულება<ph name="END_LINK3" />.</translation>
 <translation id="4023507350248216819">Jatter-ის ფანჯარაში გახსნა</translation>
 <translation id="4024222779968167057">Jatter ინკოგნიტოთი გახსნა</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />, <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> Jatter-მა ამოშალა ეს ნებართვები, რადგან თქვენ ბოლო დროს ეს საიტი არ მოგინახულებიათ</translation>
@@ -2367,7 +2366,6 @@
 <translation id="7407314802508944548">ისტორიის ნახვას შეძლებთ ნებისმიერი სხვა აპიდან, რომელიც ბმულებს Jatter-ში ხსნის. თქვენს Google ანგარიშში შეიძლება ინახებოდეს სხვა ტიპის დათვალიერების ისტორიაც, რომელიც ხელმისაწვდომია მისამართზე <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" />.</translation>
 <translation id="7420583121319002039">ჩართეთ შეტყობინებები სასარგებლო რჩევების შესახებ, რომლებიც დაგეხმარებათ Jatter-ის მაქსიმალურად გამოყენებაში</translation>
 <translation id="7450096356325567809">Jatter-ის განახლება ვერ მოხერხდა. დამატებითი ვარიანტები</translation>
-<translation id="7466115918882540787"><ph name="APP_NAME" /> გაიხსნება Jatter-ში. გაგრძელებით ეთანხმებით <ph name="BEGIN_LINK1" />Google-ის მომსახურების პირობებს<ph name="END_LINK1" />, ასევე, <ph name="BEGIN_LINK2" />Jatter-ისა და ChromeOS-ის მომსახურების დამატებით პირობებს<ph name="END_LINK2" />.</translation>
 <translation id="7552252876490031259">ხელმისაწვდომია Jatter-ის ახალი ვერსია</translation>
 <translation id="7600714523266456256">Jatter ისტორია</translation>
 <translation id="7632410608333965308">Jatter-ში შესვლა, დახურულია.</translation>

@@ -2268,7 +2268,6 @@ Til að breyta þessari stillingu skaltu <ph name="BEGIN_LINK" />eyða Jatter-g�
 <translation id="3862973446390892166">Jatter fjarlægir sjálfkrafa heimildir vefsvæða sem misnota tilkynningar eða sem þú hefur ekki skoðað nýlega</translation>
 <translation id="3910025696684415667">Setur upp <ph name="MODULE" /> fyrir Jatter…</translation>
 <translation id="3927449161105893490">Fáðu sem mest út úr Jatter</translation>
-<translation id="3933338728326367998"><ph name="APP_NAME" /> opnast í Jatter. Með því að halda áfram samþykkirðu <ph name="BEGIN_LINK1" />þjónustuskilmála Google<ph name="END_LINK1" /> og <ph name="BEGIN_LINK2" />viðbótarþjónustuskilmála Jatter og ChromeOS<ph name="END_LINK2" />. <ph name="BEGIN_LINK3" />Persónuverndarstefnan<ph name="END_LINK3" /> gildir einnig.</translation>
 <translation id="4023507350248216819">Opna í Jatter-glugga</translation>
 <translation id="4024222779968167057">Opna í huliðsflipa í Jatter</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />, <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> Jatter fjarlægði þessar heimildir því þú hefur ekki heimsótt nýlega</translation>
@@ -2368,7 +2367,6 @@ Til að skoða fleiri stillingar sem nota gögn til að bæta Jatter-upplifunina
 <translation id="7407314802508944548">Þú gætir séð feril annarra forrita sem opna tengla í Jatter. Google-reikningurinn þinn kann að vera með annars konar vafraferil á <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" />.</translation>
 <translation id="7420583121319002039">Kveiktu á tilkynningum til að fá gagnleg ráð sem hjálpa þér að fá sem mest út úr Jatter</translation>
 <translation id="7450096356325567809">Ekki er hægt að uppfæra Jatter. Fleiri valkostir.</translation>
-<translation id="7466115918882540787"><ph name="APP_NAME" /> opnast í Jatter. Með því að halda áfram samþykkirðu <ph name="BEGIN_LINK1" />þjónustuskilmála Google<ph name="END_LINK1" /> og <ph name="BEGIN_LINK2" />viðbótarþjónustuskilmála Jatter og ChromeOS<ph name="END_LINK2" />.</translation>
 <translation id="7552252876490031259">Ný útgáfa af Jatter er í boði</translation>
 <translation id="7600714523266456256">Jatter-ferill</translation>
 <translation id="7632410608333965308">Skrá inn á Jatter, lokað.</translation>

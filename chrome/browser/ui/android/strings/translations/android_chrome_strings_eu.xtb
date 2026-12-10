@@ -2268,7 +2268,6 @@ Ezarpen hori aldatzeko, <ph name="BEGIN_LINK" />ezabatu kontuko Jatter-ko datuak
 <translation id="3862973446390892166">Jatter-k automatikoki kentzen dizkie baimenak jakinarazpenak oker erabiltzen dituzten edo azkenaldian bisitatu ez dituzun webguneei</translation>
 <translation id="3910025696684415667"><ph name="MODULE" /> instalatzen Jatter-rako…</translation>
 <translation id="3927449161105893490">Atera ahalik eta etekin handiena Jatter-ri</translation>
-<translation id="3933338728326367998">Jatter-n irekiko da <ph name="APP_NAME" />. Aurrera egiten baduzu, onartu egingo dituzu <ph name="BEGIN_LINK1" />Google-ren Zerbitzu-baldintzak<ph name="END_LINK1" /> eta <ph name="BEGIN_LINK2" />Jatter-ren eta Jatter OS-ren Zerbitzu-baldintza gehigarriak<ph name="END_LINK2" />. <ph name="BEGIN_LINK3" />Pribatutasun-gidalerroak<ph name="END_LINK3" /> ere aplikatuko dira.</translation>
 <translation id="4023507350248216819">Ireki Jatter-ko leiho batean</translation>
 <translation id="4024222779968167057">Ireki Jatter-ko ezkutuko moduko fitxan</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />, <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> Jatter-k baimen horiek kendu ditu, azkenaldian ez duzulako bisitatu webgune hori</translation>
@@ -2367,7 +2366,6 @@ Jatter-ren erabilera hobetzeko datuak erabiltzen dituzten ezarpen gehiago ikuste
 <translation id="7407314802508944548">Jatter-n estekak irekitzen dituzten beste aplikazioen historiak ikusiko dituzu agian. Google-ko kontuko historia arakatzeko beste modu batzuk aurkitu nahi izanez gero, joan <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" /> webgunera.</translation>
 <translation id="7420583121319002039">Aktibatu Jatter-ri etekinik handiena ateratzen laguntzen dizuten aholku erabilgarriak jasotzeko jakinarazpenak</translation>
 <translation id="7450096356325567809">Ezin da eguneratu Jatter. Aukera gehiago.</translation>
-<translation id="7466115918882540787">Jatter-n irekiko da <ph name="APP_NAME" />. Aurrera egiten baduzu, onartu egingo dituzu <ph name="BEGIN_LINK1" />Google-ren Zerbitzu-baldintzak<ph name="END_LINK1" /> eta <ph name="BEGIN_LINK2" />Jatter-ren eta Jatter OS-ren Zerbitzu-baldintza gehigarriak<ph name="END_LINK2" />.</translation>
 <translation id="7552252876490031259">Jatter-ren bertsio berri bat erabilgarri dago</translation>
 <translation id="7600714523266456256">Jatter-ko historia</translation>
 <translation id="7632410608333965308">Hasi saioa Jatter-n, itxita.</translation>

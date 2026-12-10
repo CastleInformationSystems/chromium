@@ -2273,7 +2273,6 @@ Para baguhin ang setting na ito, <ph name="BEGIN_LINK" />i-delete ang data sa Ja
 <translation id="3869969743864329705">Isinara ang update sa Password Manager</translation>
 <translation id="3910025696684415667">Ini-install ang <ph name="MODULE" /> para sa Jatter…</translation>
 <translation id="3927449161105893490">Sulitin ang Jatter</translation>
-<translation id="3933338728326367998">Bubukas ang <ph name="APP_NAME" /> sa Jatter. Sa pamamagitan ng pagpapatuloy, sumasang-ayon ka sa <ph name="BEGIN_LINK1" />Mga Tuntunin ng Serbisyo ng Google<ph name="END_LINK1" />, at sa <ph name="BEGIN_LINK2" />Mga Karagdagang Tuntunin ng Serbisyo ng Jatter at ChromeOS<ph name="END_LINK2" />. Nalalapat din ang <ph name="BEGIN_LINK3" />Patakaran sa Privacy<ph name="END_LINK3" />.</translation>
 <translation id="4023507350248216819">Buksan sa window ng Jatter</translation>
 <translation id="4024222779968167057">Buksan sa Incognito Jatter tab</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />, <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> Inalis ng Jatter ang mga pahintulot na ito dahil hindi ka bumisita kamakailan</translation>
@@ -2378,7 +2377,6 @@ Para sa higit pang setting na gumagamit ng data para pahusayin ang iyong experie
 <translation id="7407314802508944548">Puwede mong makita ang history mula sa iba pang app na nagbubukas ng mga link sa Jatter. Posibleng may iba pang uri ng history ng pag-browse ang iyong Google Account sa <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" />.</translation>
 <translation id="7420583121319002039">I-on ang mga notification para sa mga kapaki-pakinabang na tip para matulungan kang masulit ang Jatter</translation>
 <translation id="7450096356325567809">Hindi ma-update ang Jatter. Higit pang opsyon</translation>
-<translation id="7466115918882540787">Bubukas ang <ph name="APP_NAME" /> sa Jatter. Sa pamamagitan ng pagpapatuloy, sumasang-ayon ka sa <ph name="BEGIN_LINK1" />Mga Tuntunin ng Serbisyo ng Google<ph name="END_LINK1" />, at sa <ph name="BEGIN_LINK2" />Mga Karagdagang Tuntunin ng Serbisyo ng Jatter at ChromeOS<ph name="END_LINK2" />.</translation>
 <translation id="7552252876490031259">May available na bagong bersyon ng Jatter</translation>
 <translation id="7600714523266456256">History sa Jatter</translation>
 <translation id="7632410608333965308">Nakasara ang pag-sign in sa Jatter.</translation>

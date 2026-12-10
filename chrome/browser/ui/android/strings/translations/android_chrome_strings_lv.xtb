@@ -2268,7 +2268,6 @@ Lai mainītu šo iestatījumu, <ph name="BEGIN_LINK" />izdzēsiet Jatter datus s
 <translation id="3862973446390892166">Pārlūkā Jatter tiek automātiski noņemtas atļaujas vietnēm, kurās tiek ļaunprātīgi izmantoti paziņojumi vai kuras pēdējā laikā neesat apmeklējis.</translation>
 <translation id="3910025696684415667">Notiek moduļa <ph name="MODULE" /> instalēšana pārlūkprogrammai Jatter…</translation>
 <translation id="3927449161105893490">Pārlūka Jatter pilnvērtīga izmantošana</translation>
-<translation id="3933338728326367998">Lietotne <ph name="APP_NAME" /> tiks atvērta pārlūkā Jatter. Turpinot jūs piekrītat <ph name="BEGIN_LINK1" />Google pakalpojumu sniegšanas noteikumiem<ph name="END_LINK1" />, kā arī <ph name="BEGIN_LINK2" />Jatter un Jatter OS pakalpojumu sniegšanas papildu noteikumiem<ph name="END_LINK2" />. Ir spēkā arī <ph name="BEGIN_LINK3" />konfidencialitātes politika<ph name="END_LINK3" />.</translation>
 <translation id="4023507350248216819">Atvērt Jatter logā</translation>
 <translation id="4024222779968167057">Atvērt Jatter inkognito cilnē</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />, <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> Pārlūkā Jatter tika noņemtas šīs atļaujas, jo pēdējā laikā neesat apmeklējis vietni</translation>
@@ -2368,7 +2367,6 @@ Lai skatītu citus iestatījumus, kuros dati tiek izmantoti Jatter lietošanas i
 <translation id="7407314802508944548">Var būt redzama vēsture no citām lietotnēm, kuru saites tiek atvērtas pārlūkā Jatter. Jūsu Google kontam var būt citu veidu pārlūkošanas vēstures dati vietnē <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" />.</translation>
 <translation id="7420583121319002039">Ieslēdziet paziņojumus, lai saņemtu noderīgus padomus par efektīvu Jatter izmantošanu.</translation>
 <translation id="7450096356325567809">Nevar atjaunināt Jatter — citas opcijas</translation>
-<translation id="7466115918882540787">Lietotne <ph name="APP_NAME" /> tiks atvērta pārlūkā Jatter. Turpinot jūs piekrītat <ph name="BEGIN_LINK1" />Google pakalpojumu sniegšanas noteikumiem<ph name="END_LINK1" />, kā arī <ph name="BEGIN_LINK2" />Jatter un Jatter OS pakalpojumu sniegšanas papildu noteikumiem<ph name="END_LINK2" />.</translation>
 <translation id="7552252876490031259">Ir pieejama jauna pārlūka Jatter versija.</translation>
 <translation id="7600714523266456256">Jatter vēsture</translation>
 <translation id="7632410608333965308">Lapa “Pierakstīšanās pārlūkā Jatter”, aizvērta.</translation>

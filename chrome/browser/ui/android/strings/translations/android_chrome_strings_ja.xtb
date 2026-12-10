@@ -2263,7 +2263,6 @@ Jatter を使いやすくするためにデータを使用するその他の設�
 <translation id="3846539935056169662">Jatter での <ph name="SITE_NAME" /> のログイン ステータス、閲覧データ、サイトデータが表示されます。</translation>
 <translation id="3910025696684415667">Jatter 用の <ph name="MODULE" /> をインストールしています…</translation>
 <translation id="3927449161105893490">Jatter を最大限に活用</translation>
-<translation id="3933338728326367998">Jatter で <ph name="APP_NAME" /> を開きます。続行すると、<ph name="BEGIN_LINK1" />Google 利用規約<ph name="END_LINK1" />と <ph name="BEGIN_LINK2" />Jatter および ChromeOS 追加利用規約<ph name="END_LINK2" />に同意したものと見なされます。また、<ph name="BEGIN_LINK3" />プライバシー ポリシー<ph name="END_LINK3" />も適用されます。</translation>
 <translation id="4023507350248216819">Jatter ウィンドウで開く</translation>
 <translation id="4024222779968167057">シークレット モードの Jatter タブで開く</translation>
 <translation id="4054947999161386580">このサイトと Jatter にログインすると、<ph name="DEVICE_TYPE" /> で保存したパスワードなどを使用できます</translation>
@@ -2356,7 +2355,6 @@ Jatter を使いやすくするためにデータを使用するその他の設�
 <translation id="7407314802508944548">Jatter でリンクを開く他のアプリの履歴が表示されることがあります。お使いの Google アカウントの <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" /> に、他の形式の閲覧履歴が記録されている場合があります。</translation>
 <translation id="7420583121319002039">Jatter を最大限に活用するためのヒントを受け取るには、通知をオンにしてください</translation>
 <translation id="7450096356325567809">Jatter を更新できません。その他のオプション</translation>
-<translation id="7466115918882540787">Jatter で <ph name="APP_NAME" /> を開きます。続行すると、<ph name="BEGIN_LINK1" />Google 利用規約<ph name="END_LINK1" />と <ph name="BEGIN_LINK2" />Jatter および ChromeOS 追加利用規約<ph name="END_LINK2" />に同意したものと見なされます。</translation>
 <translation id="7552252876490031259">Jatter の新しいバージョンを利用できます</translation>
 <translation id="7600714523266456256">Jatter 履歴</translation>
 <translation id="7632410608333965308">Jatter にログイン、の画面が閉じられました。</translation>

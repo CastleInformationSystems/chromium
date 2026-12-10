@@ -2268,7 +2268,6 @@
 <translation id="3862973446390892166">‏‫Jatter מסיר באופן אוטומטי הרשאות מאתרים שמשתמשים לרעה בהתראות או שלא ביקרת בהם לאחרונה</translation>
 <translation id="3910025696684415667">‏מתבצעת התקנה של <ph name="MODULE" /> ל-Jatter…</translation>
 <translation id="3927449161105893490">‏נהנים מהמיטב של Jatter</translation>
-<translation id="3933338728326367998">‏האפליקציה <ph name="APP_NAME" /> תיפתח ב-Jatter. המשך הפעולה מבטא הסכמה <ph name="BEGIN_LINK1" />לתנאים ולהגבלות של Google<ph name="END_LINK1" /> ו<ph name="BEGIN_LINK2" />לתנאים ולהגבלות הנוספים של Jatter ו-ChromeOS<ph name="END_LINK2" />. גם <ph name="BEGIN_LINK3" />מדיניות הפרטיות<ph name="END_LINK3" /> חלה.</translation>
 <translation id="4023507350248216819">‏פתיחה בחלון של Jatter</translation>
 <translation id="4024222779968167057">‏פתיחה בכרטיסייה פרטית ב-Jatter</translation>
 <translation id="4045630868933263054">‏‫<ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />, <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> Jatter הסיר את ההרשאות האלה כי לא נכנסת לאחרונה</translation>
@@ -2368,7 +2367,6 @@
 <translation id="7407314802508944548">‏יכול להיות שתוצג היסטוריה מאפליקציות אחרות שפותחות קישורים ב-Jatter. בחשבון שלך ב-Google עשויים להופיע סוגים אחרים של היסטוריית גלישה בכתובת <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" />.</translation>
 <translation id="7420583121319002039">‏כדאי להפעיל את ההתראות כדי לקבל טיפים שימושיים שיעזרו לך ליהנות מכל מה שיש ל-Jatter להציע</translation>
 <translation id="7450096356325567809">‏לא ניתן לעדכן את Jatter. אפשרויות נוספות</translation>
-<translation id="7466115918882540787">‏האפליקציה <ph name="APP_NAME" /> תיפתח ב-Jatter. המשך הפעולה מבטא הסכמה <ph name="BEGIN_LINK1" />לתנאים ולהגבלות של Google<ph name="END_LINK1" /> ו<ph name="BEGIN_LINK2" />לתנאים ולהגבלות הנוספים של Jatter ו-ChromeOS<ph name="END_LINK2" />.</translation>
 <translation id="7552252876490031259">‏גרסה חדשה של Jatter זמינה להורדה</translation>
 <translation id="7600714523266456256">‏היסטוריה של Jatter</translation>
 <translation id="7632410608333965308">‏כניסה ל-Jatter, סגור.</translation>

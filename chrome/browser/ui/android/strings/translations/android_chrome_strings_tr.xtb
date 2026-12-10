@@ -2268,7 +2268,6 @@ Bu ayarı değiştirmek için <ph name="BEGIN_LINK" />hesabınızdaki Jatter ver
 <translation id="3862973446390892166">Jatter, bildirimleri kötüye kullanan veya son zamanlarda ziyaret etmediğiniz sitelerin izinlerini otomatik olarak kaldırır</translation>
 <translation id="3910025696684415667">Jatter için <ph name="MODULE" /> yükleniyor…</translation>
 <translation id="3927449161105893490">Jatter'dan en iyi şekilde yararlanın</translation>
-<translation id="3933338728326367998"><ph name="APP_NAME" />, Jatter'da açılacak. Devam ederek <ph name="BEGIN_LINK1" />Google Hizmet Şartları<ph name="END_LINK1" /> ile <ph name="BEGIN_LINK2" />Jatter ve ChromeOS Ek Hizmet Şartları<ph name="END_LINK2" />'nı kabul etmiş olursunuz. Ayrıca <ph name="BEGIN_LINK3" />Gizlilik Politikası<ph name="END_LINK3" /> da geçerli olur.</translation>
 <translation id="4023507350248216819">Jatter penceresinde aç</translation>
 <translation id="4024222779968167057">Gizli Jatter sekmesinde aç</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />, <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> Jatter, yakın zamanda ziyaret etmediğiniz için bu izinleri kaldırdı</translation>
@@ -2368,7 +2367,6 @@ Veri kullanarak Jatter deneyiminizi iyileştiren daha fazla ayar görmek için <
 <translation id="7407314802508944548">Jatter'da bağlantı açan diğer uygulamalardaki geçmişi görebilirsiniz. Google Hesabınızın <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" /> adresinde başka biçimlerde tarama geçmişi olabilir.</translation>
 <translation id="7420583121319002039">Jatter'dan en iyi şekilde yararlanmanıza yardımcı olacak faydalı ipuçları için bildirimleri açın</translation>
 <translation id="7450096356325567809">Jatter güncellenemiyor. Diğer seçenekler</translation>
-<translation id="7466115918882540787"><ph name="APP_NAME" />, Jatter'da açılacak. Devam ederek <ph name="BEGIN_LINK1" />Google Hizmet Şartları<ph name="END_LINK1" /> ile <ph name="BEGIN_LINK2" />Jatter ve ChromeOS Ek Hizmet Şartları<ph name="END_LINK2" />'nı kabul etmiş olursunuz.</translation>
 <translation id="7552252876490031259">Jatter'un yeni bir sürümü mevcut</translation>
 <translation id="7600714523266456256">Jatter geçmişi</translation>
 <translation id="7632410608333965308">Jatter'da oturum açma sayfası kapatıldı.</translation>

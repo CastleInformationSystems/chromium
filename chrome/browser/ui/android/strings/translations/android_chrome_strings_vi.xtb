@@ -2267,7 +2267,6 @@ Ví dụ: một số trang web có thể phản hồi yêu cầu này bằng cá
 <translation id="3862973446390892166">Jatter tự động loại bỏ quyền của các trang web gửi thông báo sai mục đích hoặc các trang web mà gần đây bạn không truy cập</translation>
 <translation id="3910025696684415667">Đang cài đặt <ph name="MODULE" /> cho Jatter…</translation>
 <translation id="3927449161105893490">Khai thác tối đa Jatter</translation>
-<translation id="3933338728326367998"><ph name="APP_NAME" /> sẽ mở trong Jatter. Bằng việc tiếp tục, bạn đồng ý với <ph name="BEGIN_LINK1" />Điều khoản dịch vụ của Google<ph name="END_LINK1" /> cũng như <ph name="BEGIN_LINK2" />Điều khoản dịch vụ bổ sung của Jatter và ChromeOS<ph name="END_LINK2" />. <ph name="BEGIN_LINK3" />Chính sách quyền riêng tư<ph name="END_LINK3" /> cũng được áp dụng.</translation>
 <translation id="4023507350248216819">Mở trong cửa sổ Jatter</translation>
 <translation id="4024222779968167057">Mở trong thẻ Jatter ẩn danh</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />, <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> Jatter đã loại bỏ các quyền này vì gần đây bạn không truy cập</translation>
@@ -2367,7 +2366,6 @@ Ví dụ: một số trang web có thể phản hồi yêu cầu này bằng cá
 <translation id="7407314802508944548">Nhật ký có thể bao gồm các đường liên kết được mở trong Jatter từ các ứng dụng khác. Tài khoản Google của bạn có thể có các dạng nhật ký duyệt web khác tại <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" />.</translation>
 <translation id="7420583121319002039">Bật thông báo để nhận các mẹo hữu ích giúp bạn tận dụng Jatter</translation>
 <translation id="7450096356325567809">Jatter không thể cập nhật. Tùy chọn khác</translation>
-<translation id="7466115918882540787"><ph name="APP_NAME" /> sẽ mở trong Jatter. Bằng việc tiếp tục, bạn đồng ý với <ph name="BEGIN_LINK1" />Điều khoản dịch vụ của Google<ph name="END_LINK1" /> cũng như <ph name="BEGIN_LINK2" />Điều khoản dịch vụ bổ sung của Jatter và ChromeOS<ph name="END_LINK2" />.</translation>
 <translation id="7552252876490031259">Đã có phiên bản Jatter mới</translation>
 <translation id="7600714523266456256">Nhật ký duyệt web trên Jatter</translation>
 <translation id="7632410608333965308">Đã đóng trang Đăng nhập vào Jatter.</translation>

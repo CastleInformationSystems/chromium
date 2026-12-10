@@ -2268,7 +2268,6 @@ Pour modifier ce paramètre, <ph name="BEGIN_LINK" />supprimez les données Jatt
 <translation id="3862973446390892166">Jatter supprime automatiquement les autorisations des sites qui abusent des notifications ou que vous n'avez pas visités récemment</translation>
 <translation id="3910025696684415667">Installation du <ph name="MODULE" /> dans Jatter en cours…</translation>
 <translation id="3927449161105893490">Tirez le meilleur parti de Jatter</translation>
-<translation id="3933338728326367998"><ph name="APP_NAME" /> s'ouvrira dans Jatter. En continuant, vous acceptez les <ph name="BEGIN_LINK1" />conditions d'utilisation de Google<ph name="END_LINK1" /> et les <ph name="BEGIN_LINK2" />conditions d'utilisation supplémentaires de Jatter et de Jatter OS<ph name="END_LINK2" />. La <ph name="BEGIN_LINK3" />politique de confidentialité<ph name="END_LINK3" /> s'applique également.</translation>
 <translation id="4023507350248216819">Ouvrir dans une fenêtre Jatter</translation>
 <translation id="4024222779968167057">Ouvrir navig. privée Jatter</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />, <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> Jatter a retiré ces autorisations, car vous n'avez pas consulté ce site récemment</translation>
@@ -2368,7 +2367,6 @@ Afin d'accéder à plus de paramètres utilisant des données pour améliorer vo
 <translation id="7407314802508944548">Vous pourriez voir l'historique d'autres applis qui ouvrent des liens dans Jatter. Votre compte Google peut contenir d'autres formes d'historique de navigation sur la page <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" />.</translation>
 <translation id="7420583121319002039">Activez les notifications pour recevoir des conseils utiles qui vous aideront à tirer le plein potentiel de Jatter</translation>
 <translation id="7450096356325567809">Impossible de mettre à jour Jatter. Autres options</translation>
-<translation id="7466115918882540787"><ph name="APP_NAME" /> s'ouvrira dans Jatter. En continuant, vous acceptez les <ph name="BEGIN_LINK1" />conditions d'utilisation de Google<ph name="END_LINK1" /> et les <ph name="BEGIN_LINK2" />conditions d'utilisation supplémentaires de Jatter et de Jatter OS<ph name="END_LINK2" />.</translation>
 <translation id="7552252876490031259">Une nouvelle version de Jatter est offerte</translation>
 <translation id="7600714523266456256">Historique de Jatter</translation>
 <translation id="7632410608333965308">Se connecter à Jatter, fermé.</translation>

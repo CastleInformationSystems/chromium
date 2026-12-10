@@ -2268,7 +2268,6 @@ Aby zmienić to ustawienie, <ph name="BEGIN_LINK" />wyczyść dane Jatter na swo
 <translation id="3862973446390892166">Jatter automatycznie usuwa uprawnienia z witryn, które nadużywają powiadomień lub które nie były przez Ciebie ostatnio odwiedzane</translation>
 <translation id="3910025696684415667">Instaluję moduł <ph name="MODULE" /> do Jatter…</translation>
 <translation id="3927449161105893490">W pełni wykorzystuj potencjał Jatter</translation>
-<translation id="3933338728326367998">Aplikacja <ph name="APP_NAME" /> zostanie otwarta w Jatter. Przechodząc dalej, wyrażasz zgodę na <ph name="BEGIN_LINK1" />Warunki korzystania z usług Google<ph name="END_LINK1" /> oraz <ph name="BEGIN_LINK2" />Dodatkowe warunki korzystania z Jatter i Jatter OS<ph name="END_LINK2" />. Obowiązują też postanowienia <ph name="BEGIN_LINK3" />polityki prywatności<ph name="END_LINK3" />.</translation>
 <translation id="4023507350248216819">Otwórz w oknie Jatter</translation>
 <translation id="4024222779968167057">Otwórz na karcie incognito w Jatter</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />, <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> Przeglądarka Jatter usunęła te uprawnienia, ponieważ od jakiegoś czasu nie odwiedzasz tej witryny</translation>
@@ -2368,7 +2367,6 @@ W <ph name="BEGIN_LINK2" />usługach Google<ph name="END_LINK2" /> znajdziesz w
 <translation id="7407314802508944548">Możesz zobaczyć historię z innych aplikacji, które otwierają linki w Jatter. Inne rodzaje historii przeglądania mogą być nadal dostępne na Twoim koncie Google na <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" />.</translation>
 <translation id="7420583121319002039">Włącz powiadomienia, aby otrzymywać przydatne wskazówki, które pomogą Ci w pełni wykorzystać możliwości Jatter</translation>
 <translation id="7450096356325567809">Nie udało się zaktualizować Jatter. Więcej opcji</translation>
-<translation id="7466115918882540787">Aplikacja <ph name="APP_NAME" /> zostanie otwarta w Jatter. Przechodząc dalej, wyrażasz zgodę na <ph name="BEGIN_LINK1" />Warunki korzystania z usług Google<ph name="END_LINK1" /> oraz <ph name="BEGIN_LINK2" />Dodatkowe warunki korzystania z Jatter i Jatter OS<ph name="END_LINK2" />.</translation>
 <translation id="7552252876490031259">Jest dostępna nowa wersja Jatter.</translation>
 <translation id="7600714523266456256">Historia Jatter</translation>
 <translation id="7632410608333965308">Logowanie się w Jatter, zamknięte.</translation>

@@ -2269,7 +2269,6 @@ Tаны Google бүртгэл <ph name="BEGIN_LINK" />history.google.com<ph name
 <translation id="3862973446390892166">Jatter мэдэгдлийг зохисгүй байдлаар ашигладаг, сүүлийн үед зочлоогүй сайтаас зөвшөөрлийг автоматаар хасна</translation>
 <translation id="3910025696684415667"><ph name="MODULE" />-г Jatter-д суулгаж байна…</translation>
 <translation id="3927449161105893490">Jatter-г бүрэн ашиглаарай</translation>
-<translation id="3933338728326367998"><ph name="APP_NAME" />-г Jatter-д нээнэ. Үргэлжлүүлснээр та <ph name="BEGIN_LINK1" />Google-н үйлчилгээний нөхцөл<ph name="END_LINK1" /> болон <ph name="BEGIN_LINK2" />Jatter, ChromeOS-н үйлчилгээний нэмэлт нөхцөлийг<ph name="END_LINK2" /> зөвшөөрч байна. <ph name="BEGIN_LINK3" />Нууцлалын бодлого<ph name="END_LINK3" /> мөн хэрэгжинэ.</translation>
 <translation id="4023507350248216819">Jatter-н цонхонд нээх</translation>
 <translation id="4024222779968167057">Jatter-н нууцлалтай табд нээх</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />, <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> Та сүүлийн үед зочлоогүй тул Jatter эдгээр зөвшөөрлийг хассан</translation>
@@ -2371,7 +2370,6 @@ Tаны Google бүртгэл <ph name="BEGIN_LINK" />history.google.com<ph name
 <translation id="7407314802508944548">Jatter-р холбоос нээдэг бусад аппын хөтчийн түүх танд харагдаж болно. Таны Google Бүртгэл <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" /> дээр өөр хэлбэрийн хөтчийн түүхтэй байж магадгүй.</translation>
 <translation id="7420583121319002039">Jatter-н шилдэг хэрэглээг авахад тань туслах хэрэгтэй зөвлөгөөний мэдэгдлийг асаана уу</translation>
 <translation id="7450096356325567809">Jatter-г шинэчлэх боломжгүй байна. Бусад сонголт</translation>
-<translation id="7466115918882540787"><ph name="APP_NAME" />-г Jatter-д нээнэ. Үргэлжлүүлснээр та <ph name="BEGIN_LINK1" />Google-н үйлчилгээний нөхцөл<ph name="END_LINK1" /> болон <ph name="BEGIN_LINK2" />Jatter, ChromeOS-н үйлчилгээний нэмэлт нөхцөлийг<ph name="END_LINK2" /> зөвшөөрч байна.</translation>
 <translation id="7552252876490031259">Jatter-н шинэ хувилбар бэлэн байна</translation>
 <translation id="7600714523266456256">Jatter-н түүх</translation>
 <translation id="7632410608333965308">Jatter-д нэвтэрнэ үү, хаасан.</translation>

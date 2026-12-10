@@ -2271,7 +2271,6 @@
 <translation id="3869969743864329705">Password Manager အပ်ဒိတ်လုပ်ခြင်း ပိတ်ထားသည်</translation>
 <translation id="3910025696684415667"><ph name="MODULE" /> ကို Jatter အတွက် စနစ်ထည့်သွင်းနေသည်…</translation>
 <translation id="3927449161105893490">Jatter ကို အကောင်းဆုံးအသုံးချခြင်း</translation>
-<translation id="3933338728326367998"><ph name="APP_NAME" /> ကို Jatter တွင် ဖွင့်ပါမည်။ ရှေ့ဆက်ခြင်းဖြင့် သင်သည် <ph name="BEGIN_LINK1" />Google ဝန်ဆောင်မှုစည်းမျဉ်းများ<ph name="END_LINK1" /> နှင့် <ph name="BEGIN_LINK2" />Jatter နှင့် ChromeOS ထပ်တိုး ဝန်ဆောင်မှုစည်းမျဉ်းများ<ph name="END_LINK2" /> ကို သဘောတူရာရောက်သည်။ <ph name="BEGIN_LINK3" />ကိုယ်ရေးအချက်အလက်လုံခြုံမှုဆိုင်ရာ မူဝါဒ<ph name="END_LINK3" /> အတွက်လည်း အကျုံးဝင်သည်။</translation>
 <translation id="4023507350248216819">Jatter ဝင်းဒိုးတွင် ဖွင့်ရန်</translation>
 <translation id="4024222779968167057">ရုပ်ဖျက် Jatter တဘ်၌ ဖွင့်ရန်</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />၊ <ph name="PERMISSION_2" />၊ <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> လတ်တလော သင်ဝင်ကြည့်ခြင်းမရှိသဖြင့် Jatter က ဤခွင့်ပြုချက်များကို ဖယ်ရှားလိုက်သည်</translation>
@@ -2375,7 +2374,6 @@
 <translation id="7407314802508944548">Jatter တွင် လင့်ခ်များဖွင့်သော အခြားအက်ပ်များမှ မှတ်တမ်းများကို မြင်ရနိုင်သည်။ သင့် Google Account သည် <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" /> တွင် အခြားပုံစံဖြင့် ကြည့်ရှုခြင်းမှတ်တမ်းများ ရှိနေနိုင်သည်။</translation>
 <translation id="7420583121319002039">Jatter ကို အကောင်းဆုံးသုံးရန် ‘အသုံးဝင်သော အကြံပြုချက်များအတွက် အကြောင်းကြားချက်များ’ ကို ဖွင့်ပါ</translation>
 <translation id="7450096356325567809">Jatter ကို အပ်ဒိတ်လုပ်၍မရပါ။ နောက်ထပ်ရွေးချယ်စရာများ</translation>
-<translation id="7466115918882540787"><ph name="APP_NAME" /> ကို Jatter တွင် ဖွင့်ပါမည်။ ရှေ့ဆက်ခြင်းဖြင့် သင်သည် <ph name="BEGIN_LINK1" />Google ဝန်ဆောင်မှုစည်းမျဉ်းများ<ph name="END_LINK1" /> နှင့် <ph name="BEGIN_LINK2" />Jatter နှင့် ChromeOS ထပ်တိုး ဝန်ဆောင်မှုစည်းမျဉ်းများ<ph name="END_LINK2" /> ကို သဘောတူရာရောက်သည်။</translation>
 <translation id="7552252876490031259">Jatter ဗားရှင်းအသစ် ရနိုင်ပါပြီ</translation>
 <translation id="7600714523266456256">Jatter မှတ်တမ်း</translation>
 <translation id="7632410608333965308">Jatter သို့ လက်မှတ်ထိုးဝင်ရန်၊ ပိတ်ထားသည်။</translation>

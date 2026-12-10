@@ -2268,7 +2268,6 @@ Untuk mengubah setelan ini, <ph name="BEGIN_LINK" />hapus data Jatter di akun An
 <translation id="3862973446390892166">Jatter otomatis menghapus izin dari situs yang menyalahgunakan notifikasi atau yang tidak Anda buka baru-baru ini</translation>
 <translation id="3910025696684415667">Menginstal <ph name="MODULE" /> untuk Jatter…</translation>
 <translation id="3927449161105893490">Maksimalkan penggunaan Jatter</translation>
-<translation id="3933338728326367998"><ph name="APP_NAME" /> akan dibuka di Jatter. Dengan melanjutkan, Anda menyetujui <ph name="BEGIN_LINK1" />Persyaratan Layanan Google<ph name="END_LINK1" /> serta <ph name="BEGIN_LINK2" />Persyaratan Layanan Tambahan Jatter dan ChromeOS<ph name="END_LINK2" />. <ph name="BEGIN_LINK3" />Kebijakan Privasi<ph name="END_LINK3" /> juga akan berlaku.</translation>
 <translation id="4023507350248216819">Buka di jendela Jatter</translation>
 <translation id="4024222779968167057">Buka di tab Jatter Samaran</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />, <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> Jatter menghapus izin ini karena Anda tidak mengunjungi situs tersebut baru-baru ini</translation>
@@ -2368,7 +2367,6 @@ Untuk setelan lainnya yang menggunakan data guna meningkatkan pengalaman Jatter 
 <translation id="7407314802508944548">Anda mungkin melihat histori dari aplikasi lain yang membuka link di Jatter. Akun Google Anda mungkin memiliki bentuk histori penjelajahan lainnya di <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" />.</translation>
 <translation id="7420583121319002039">Aktifkan notifikasi untuk mendapatkan tips bermanfaat yang membantu Anda mengoptimalkan penggunaan Jatter</translation>
 <translation id="7450096356325567809">Jatter tidak dapat diupdate. Opsi lainnya</translation>
-<translation id="7466115918882540787"><ph name="APP_NAME" /> akan dibuka di Jatter. Dengan melanjutkan, Anda menyetujui <ph name="BEGIN_LINK1" />Persyaratan Layanan Google<ph name="END_LINK1" /> serta <ph name="BEGIN_LINK2" />Persyaratan Layanan Tambahan Jatter dan ChromeOS<ph name="END_LINK2" />.</translation>
 <translation id="7552252876490031259">Versi baru Jatter tersedia</translation>
 <translation id="7600714523266456256">Histori Jatter</translation>
 <translation id="7632410608333965308">Login ke Jatter, ditutup.</translation>

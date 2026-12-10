@@ -2268,7 +2268,6 @@ Als je deze instelling wilt wijzigen, <ph name="BEGIN_LINK" />verwijder je de Ja
 <translation id="3862973446390892166">Jatter verwijdert automatisch rechten voor sites die misbruik maken van meldingen of die je niet recent hebt bezocht</translation>
 <translation id="3910025696684415667"><ph name="MODULE" /> installeren voor Jatter…</translation>
 <translation id="3927449161105893490">Haal het maximale uit Jatter</translation>
-<translation id="3933338728326367998"><ph name="APP_NAME" /> wordt geopend in Jatter. Als je doorgaat, ga je akkoord met de <ph name="BEGIN_LINK1" />Servicevoorwaarden van Google<ph name="END_LINK1" /> en met de <ph name="BEGIN_LINK2" />Aanvullende servicevoorwaarden van Jatter en Jatter OS<ph name="END_LINK2" />. Het <ph name="BEGIN_LINK3" />Privacybeleid<ph name="END_LINK3" /> is ook van toepassing.</translation>
 <translation id="4023507350248216819">Openen in Jatter-venster</translation>
 <translation id="4024222779968167057">Openen in Jatter-incognitotabblad</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />, <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> Jatter heeft deze rechten verwijderd omdat je deze site niet recent hebt bezocht</translation>
@@ -2367,7 +2366,6 @@ Ga naar <ph name="BEGIN_LINK2" />Google-services<ph name="END_LINK2" /> voor mee
 <translation id="7407314802508944548">Je kunt de geschiedenis zien van andere apps die links openen in Jatter. Er kunnen andere vormen van browsegeschiedenis zijn opgeslagen voor je Google-account op <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" />.</translation>
 <translation id="7420583121319002039">Zet meldingen aan voor nuttige tips om het beste uit Jatter te halen</translation>
 <translation id="7450096356325567809">Jatter kan niet updaten. Meer opties</translation>
-<translation id="7466115918882540787"><ph name="APP_NAME" /> wordt geopend in Jatter. Als je doorgaat, ga je akkoord met de <ph name="BEGIN_LINK1" />Servicevoorwaarden van Google<ph name="END_LINK1" /> en met de <ph name="BEGIN_LINK2" />Aanvullende servicevoorwaarden van Jatter en Jatter OS<ph name="END_LINK2" />.</translation>
 <translation id="7552252876490031259">Er is een nieuwe versie van Jatter beschikbaar</translation>
 <translation id="7600714523266456256">Jatter-geschiedenis</translation>
 <translation id="7632410608333965308">Inloggen bij Jatter, gesloten.</translation>

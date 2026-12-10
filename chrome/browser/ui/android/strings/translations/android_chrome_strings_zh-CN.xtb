@@ -2264,7 +2264,6 @@
 <translation id="3862973446390892166">对于滥用通知的网站或您近期未访问的网站，Jatter 会自动移除其权限</translation>
 <translation id="3910025696684415667">正在为 Jatter 安装<ph name="MODULE" />…</translation>
 <translation id="3927449161105893490">充分利用 Jatter</translation>
-<translation id="3933338728326367998"><ph name="APP_NAME" />将在 Jatter 中打开。继续操作即表示您同意接受 <ph name="BEGIN_LINK1" />Google 服务条款<ph name="END_LINK1" />以及 <ph name="BEGIN_LINK2" />Jatter 和 Jatter 操作系统附加服务条款<ph name="END_LINK2" />。您也必须遵守<ph name="BEGIN_LINK3" />隐私权政策<ph name="END_LINK3" />。</translation>
 <translation id="4023507350248216819">在 Jatter 窗口中打开</translation>
 <translation id="4024222779968167057">在 Jatter 无痕式标签页中打开</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />、<ph name="PERMISSION_2" />、<ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> 由于您近期未访问过此网站，Jatter 已移除这些权限</translation>
@@ -2364,7 +2363,6 @@
 <translation id="7407314802508944548">您可能会看到在 Jatter 中打开了链接的其他应用的历史记录。您的 Google 账号在 <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" /> 上可能有其他形式的浏览记录。</translation>
 <translation id="7420583121319002039">开启通知，获取实用提示，尽享 Jatter 的出色功能</translation>
 <translation id="7450096356325567809">Jatter 无法更新。更多选项</translation>
-<translation id="7466115918882540787"><ph name="APP_NAME" />将在 Jatter 中打开。继续操作即表示您同意接受 <ph name="BEGIN_LINK1" />Google 服务条款<ph name="END_LINK1" />以及 <ph name="BEGIN_LINK2" />Jatter 和 Jatter 操作系统附加服务条款<ph name="END_LINK2" />。</translation>
 <translation id="7552252876490031259">有新版 Jatter 可用</translation>
 <translation id="7600714523266456256">Jatter 历史记录</translation>
 <translation id="7632410608333965308">登录 Jatter，已关闭。</translation>

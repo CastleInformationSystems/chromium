@@ -2268,7 +2268,6 @@ Da biste promenili ovo podešavanje, <ph name="BEGIN_LINK" />izbrišite Jatter p
 <translation id="3862973446390892166">Jatter automatski uklanja dozvole sa sajtova koji zloupotrebljavaju obaveštenja ili koje niste nedavno posećivali</translation>
 <translation id="3910025696684415667">Instalira se <ph name="MODULE" /> za Jatter…</translation>
 <translation id="3927449161105893490">Iskoristite sve prednosti Jatter-a</translation>
-<translation id="3933338728326367998"><ph name="APP_NAME" /> će se otvoriti u Jatter-u. Ako nastavite, prihvatate <ph name="BEGIN_LINK1" />Google uslove korišćenja usluge<ph name="END_LINK1" /> i <ph name="BEGIN_LINK2" />dodatne uslove korišćenja usluge za Jatter i Jatter OS<ph name="END_LINK2" />. Primenjuje se i <ph name="BEGIN_LINK3" />politika privatnosti<ph name="END_LINK3" />.</translation>
 <translation id="4023507350248216819">Otvori u Jatter prozoru</translation>
 <translation id="4024222779968167057">Jatter kartica bez arhiviranja</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />, <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> Jatter je uklonio dozvole za ove sajtove jer ih niste nedavno posećivali</translation>
@@ -2368,7 +2367,6 @@ Još podešavanja koja koriste podatke za poboljšanje doživljaja Jatter-a potr
 <translation id="7407314802508944548">Možete da vidite istoriju iz drugih aplikacija koje otvaraju linkove u Jatter-u. Google nalog može da ima druge oblike istorije pregledanja na <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" />.</translation>
 <translation id="7420583121319002039">Uključite obaveštenja o korisnim savetima koji će vam pomoći da iskoristite Jatter na najbolji način</translation>
 <translation id="7450096356325567809">Jatter ne može da se ažurira. Još opcija</translation>
-<translation id="7466115918882540787"><ph name="APP_NAME" /> će se otvoriti u Jatter-u. Ako nastavite, prihvatate <ph name="BEGIN_LINK1" />Google uslove korišćenja usluge<ph name="END_LINK1" /> i <ph name="BEGIN_LINK2" />dodatne uslove korišćenja usluge za Jatter i Jatter OS<ph name="END_LINK2" />.</translation>
 <translation id="7552252876490031259">Dostupna je nova verzija Jatter-a</translation>
 <translation id="7600714523266456256">Istorija Jatter-a</translation>
 <translation id="7632410608333965308">Prijavljivanje u Jatter, zatvoreno.</translation>

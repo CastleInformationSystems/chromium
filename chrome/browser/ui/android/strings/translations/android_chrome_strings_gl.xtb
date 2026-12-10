@@ -2268,7 +2268,6 @@ Para cambiar esta opción de configuración, <ph name="BEGIN_LINK" />elimina os 
 <translation id="3862973446390892166">Jatter quita automaticamente os permisos de sitios que abusan das notificacións ou que non visitaches recentemente</translation>
 <translation id="3910025696684415667">Instalando <ph name="MODULE" /> para Jatter…</translation>
 <translation id="3927449161105893490">Tira o máximo proveito de Jatter</translation>
-<translation id="3933338728326367998"><ph name="APP_NAME" /> abrirase en Jatter. Ao continuar, aceptas as <ph name="BEGIN_LINK1" />Condicións de servizo de Google<ph name="END_LINK1" />, así como as <ph name="BEGIN_LINK2" />Condicións de servizo adicionais de Jatter e Jatter OS<ph name="END_LINK2" />. Tamén é aplicable a <ph name="BEGIN_LINK3" />Política de privacidade<ph name="END_LINK3" />.</translation>
 <translation id="4023507350248216819">Abrir nunha ventá de Jatter</translation>
 <translation id="4024222779968167057">Abrir en incógnito en Jatter</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />, <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> Jatter quitou estes permisos porque levas tempo sen acceder</translation>
@@ -2368,7 +2367,6 @@ Se queres ver máis opcións de configuración que usen datos para mellorar a t�
 <translation id="7407314802508944548">Podes ver o historial doutras aplicacións que abran ligazóns en Jatter. Ademais, a túa Conta de Google pode ter outro contido do historial de navegación en <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" />.</translation>
 <translation id="7420583121319002039">Activa as notificacións para recibir consellos útiles que che axudarán a tirar o máximo proveito de Jatter</translation>
 <translation id="7450096356325567809">Jatter non se pode actualizar. Máis opcións</translation>
-<translation id="7466115918882540787"><ph name="APP_NAME" /> abrirase en Jatter. Ao continuar, aceptas as <ph name="BEGIN_LINK1" />Condicións de servizo de Google<ph name="END_LINK1" />, así como as <ph name="BEGIN_LINK2" />Condicións de servizo adicionais de Jatter e Jatter OS<ph name="END_LINK2" />.</translation>
 <translation id="7552252876490031259">Hai unha nova versión de Jatter dispoñible</translation>
 <translation id="7600714523266456256">Historial de Jatter</translation>
 <translation id="7632410608333965308">Panel Iniciar sesión en Jatter (pechado).</translation>

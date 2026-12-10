@@ -2230,7 +2230,6 @@
 <translation id="3689826345913015831">አንዳንድ ቅጥያዎች የፍለጋ ፕሮግራሞችን ወደ Jatter ማከል ይችላሉ።</translation>
 <translation id="3770354546666111421">ድርጅትዎ <ph name="MANAGED_DOMAIN" /> የሚገቡበትን መለያ እና Jatter እንዴት ጥቅም ላይ እንደሚውል ያስተዳድራል። አስተዳዳሪዎ የተወሰኑ ባህሪያትን ማቀናበር ወይም መገደብ ይችላል።</translation>
 <translation id="3862973446390892166">Jatter በራስ-ሰር ማሳወቂያዎችን አላግባብ ከሚጠቀሙ ወይም በቅርብ ጊዜ ካልጎበኟቸው ጣቢያዎች ፈቃዶችን ያስወግዳል</translation>
-<translation id="3933338728326367998"><ph name="APP_NAME" /> በChrome ውስጥ ይከፈታል። በመቀጠልዎ በ<ph name="BEGIN_LINK1" />Google አገልግሎት ውል<ph name="END_LINK1" /> እና <ph name="BEGIN_LINK2" />የJatter እና የChromeOS ተጨማሪ አገልግሎት ውል<ph name="END_LINK2" /> ይስማማሉ። እንዲሁም <ph name="BEGIN_LINK3" />የግላዊነት መመሪያው<ph name="END_LINK3" /> ይተገበራል።</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />፣ <ph name="PERMISSION_2" />፣ <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> እርስዎ በቅርብ ጊዜ ስላልጎበኙ Jatter እነዚህን ፈቃዶች አስወግዷል</translation>
 <translation id="4054947999161386580">የይለፍ ቃላትዎን እና ሌሎችንም ከ<ph name="DEVICE_TYPE" /> ለማግኘት ወደዚህ ጣቢያ እና Jatter ይግቡ</translation>
 <translation id="4076434079991030966">Jatter ከውሂብ ጥሰቶች፣ ደህንነታቸው ካልተጠበቁ ድር ጣቢያዎች እና ከተጨማሪ ነገሮች ደህንነትዎን ለመጠበቅ ሊያግዝዎት ይችላል</translation>
@@ -2276,7 +2275,6 @@
 <translation id="7322380466054643822">ወደ Jatter ሂድ</translation>
 <translation id="7334270407112190166">ሁልጊዜ ብጁ ትሮችን Jatter ውስጥ ክፈት</translation>
 <translation id="7450096356325567809">Jatter መዘመን አይችልም። ተጨማሪ አማራጮች</translation>
-<translation id="7466115918882540787"><ph name="APP_NAME" /> በChrome ውስጥ ይከፈታል። በመቀጠልዎ በ<ph name="BEGIN_LINK1" />Google አገልግሎት ውል<ph name="END_LINK1" /> እና <ph name="BEGIN_LINK2" />የJatter እና የChromeOS ተጨማሪ አገልግሎት ውል<ph name="END_LINK2" /> ይስማማሉ።</translation>
 <translation id="7632410608333965308">ወደ Jatter መግባት፣ ተዘግቷል።</translation>
 <translation id="7636755022327108814">ከ<ph name="DEVICE_TYPE" /> እልባቶችዎን እና ሌሎችንም ለማግኘት ወደዚህ ጣቢያ እና Jatter ይግቡ</translation>
 <translation id="7645471248006441600">Jatter ውስጥ ይግቡ</translation>

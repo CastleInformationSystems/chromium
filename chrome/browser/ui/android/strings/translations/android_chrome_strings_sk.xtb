@@ -2243,7 +2243,6 @@ Ak chcete toto nastavenie zmeniť, <ph name="BEGIN_LINK" />odstráňte údaje Ch
 <translation id="3862973446390892166">Jatter automaticky odstraňuje povolenia z webov, ktoré zneužívajú upozornenia, alebo z takých, ktoré ste v poslednom čase nenavštívili.</translation>
 <translation id="3910025696684415667">Inštaluje sa <ph name="MODULE" /> pre Jatter…</translation>
 <translation id="3927449161105893490">Využivajte Jatter naplno</translation>
-<translation id="3933338728326367998">Aplikácia <ph name="APP_NAME" /> sa otvorí v Jatter. Pokračovaním vyjadrujete súhlas so <ph name="BEGIN_LINK1" />zmluvnými podmienkami spoločnosti Google<ph name="END_LINK1" /> a <ph name="BEGIN_LINK2" />dodatočnými zmluvnými podmienkami prehliadača Jatter a systému Jatter OS<ph name="END_LINK2" />. Uplatňujú sa aj <ph name="BEGIN_LINK3" />pravidlá ochrany súkromia<ph name="END_LINK3" />.</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />, <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> Jatter odstránil tieto povolenia, pretože ste daný web v poslednom čase nenavštívili</translation>
 <translation id="4054947999161386580">Prihláste sa na tomto webe a v Jatter, aby ste mali k dispozícii svoje heslá a ďalšie položky zo zariadenia (<ph name="DEVICE_TYPE" />)</translation>
 <translation id="4076434079991030966">Jatter vás môže chrániť pred porušeniami ochrany údajov, nebezpečnými webmi a ďalšími hrozbami</translation>
@@ -2310,7 +2309,6 @@ Ak chcete toto nastavenie zmeniť, <ph name="BEGIN_LINK" />odstráňte údaje Ch
 <translation id="7407314802508944548">Môžete si zobraziť históriu z iných aplikácií, ktoré otvárajú odkazy v Jatter. Váš účet Google môže mať ďalšie formy histórie prehliadania na <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" />.</translation>
 <translation id="7420583121319002039">Zapnite upozornenia na užitočné tipy, ktoré vám pomôžu využívať Jatter naplno</translation>
 <translation id="7450096356325567809">Jatter sa nedá aktualizovať. Ďalšie možnosti</translation>
-<translation id="7466115918882540787">Aplikácia <ph name="APP_NAME" /> sa otvorí v Jatter. Pokračovaním vyjadrujete súhlas so <ph name="BEGIN_LINK1" />zmluvnými podmienkami spoločnosti Google<ph name="END_LINK1" /> a <ph name="BEGIN_LINK2" />dodatočnými zmluvnými podmienkami prehliadača Jatter a systému Jatter OS<ph name="END_LINK2" />.</translation>
 <translation id="7552252876490031259">K dispozícii je nová verzia prehliadača Jatter</translation>
 <translation id="7636755022327108814">Prihláste sa na tomto webe a v Jatter, aby ste mali k dispozícii svoje záložky a ďalšie položky zo zariadenia (<ph name="DEVICE_TYPE" />)</translation>
 <translation id="7661380540495661289">Jatter sa nedá aktualizovať</translation>

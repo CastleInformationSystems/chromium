@@ -2268,7 +2268,6 @@ Për ta ndryshuar këtë cilësim, <ph name="BEGIN_LINK" />fshi të dhënat e Ja
 <translation id="3862973446390892166">Jatter i heq automatikisht lejet nga sajtet që abuzojnë me njoftimet ose që nuk i ke vizituar së fundi</translation>
 <translation id="3910025696684415667">Po instalohet <ph name="MODULE" /> për Jatter…</translation>
 <translation id="3927449161105893490">Përfito sa më shumë nga Jatter</translation>
-<translation id="3933338728326367998"><ph name="APP_NAME" /> do të hapet në Jatter. Duke vazhduar, ti pranon <ph name="BEGIN_LINK1" />"Kushtet e shërbimit" të Google<ph name="END_LINK1" /> dhe <ph name="BEGIN_LINK2" />"Kushtet shtesë të shërbimit" të Jatter dhe të ChromeOS<ph name="END_LINK2" />. Zbatohet gjithashtu <ph name="BEGIN_LINK3" />Politika e privatësisë<ph name="END_LINK3" />.</translation>
 <translation id="4023507350248216819">Hape në dritaren e Jatter</translation>
 <translation id="4024222779968167057">Hape në skedë "të fshehtë" në Jatter</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />, <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> Jatter i hoqi këto leje sepse nuk e ke vizituar së fundi</translation>
@@ -2368,7 +2367,6 @@ Për më shumë cilësime që përdorin të dhënat për të përmirësuar përv
 <translation id="7407314802508944548">Mund të shikosh historikun nga aplikacionet e tjera që hapin lidhjet në Jatter. "Llogaria jote e Google" mund të ketë forma të tjera të historikut të shfletimit në <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" />.</translation>
 <translation id="7420583121319002039">Aktivizo njoftimet për këshilla të dobishme për të të ndihmuar të përfitosh sa më shumë nga Jatter</translation>
 <translation id="7450096356325567809">Jatter nuk mund të përditësohet. Më shumë opsione</translation>
-<translation id="7466115918882540787"><ph name="APP_NAME" /> do të hapet në Jatter. Duke vazhduar, ti pranon <ph name="BEGIN_LINK1" />"Kushtet e shërbimit" të Google<ph name="END_LINK1" /> dhe <ph name="BEGIN_LINK2" />"Kushtet shtesë të shërbimit" të Jatter dhe të ChromeOS<ph name="END_LINK2" />.</translation>
 <translation id="7552252876490031259">Ofrohet një version i ri i Jatter</translation>
 <translation id="7600714523266456256">Historiku i Jatter</translation>
 <translation id="7632410608333965308">"Identifikohu në Jatter", i mbyllur</translation>

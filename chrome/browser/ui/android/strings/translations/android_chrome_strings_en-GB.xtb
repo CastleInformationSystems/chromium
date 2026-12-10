@@ -2273,7 +2273,6 @@ To change this setting, <ph name="BEGIN_LINK" />delete the Jatter data in your a
 <translation id="3869969743864329705">Password Manager update closed</translation>
 <translation id="3910025696684415667">Installing <ph name="MODULE" /> for Jatter…</translation>
 <translation id="3927449161105893490">Get the most out of Jatter</translation>
-<translation id="3933338728326367998"><ph name="APP_NAME" /> will open in Jatter. By continuing, you agree to the <ph name="BEGIN_LINK1" />Google Terms of Service<ph name="END_LINK1" />, and the <ph name="BEGIN_LINK2" />Jatter and Jatter OS additional Terms of Service<ph name="END_LINK2" />. The <ph name="BEGIN_LINK3" />Privacy Policy<ph name="END_LINK3" /> also applies.</translation>
 <translation id="4023507350248216819">Open in Jatter window</translation>
 <translation id="4024222779968167057">Open in Incognito Jatter tab</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />, <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> Jatter removed these permissions because you haven't visited recently</translation>
@@ -2378,7 +2377,6 @@ For more settings that use data to improve your Jatter experience, go to <ph nam
 <translation id="7407314802508944548">You may see the history from other apps that open links in Jatter. Your Google Account may have other forms of browsing history at <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" />.</translation>
 <translation id="7420583121319002039">Turn on notifications for useful tips to help you get the best of Jatter</translation>
 <translation id="7450096356325567809">Jatter can’t update. More options</translation>
-<translation id="7466115918882540787"><ph name="APP_NAME" /> will open in Jatter. By continuing, you agree to the <ph name="BEGIN_LINK1" />Google Terms of Service<ph name="END_LINK1" />, and the <ph name="BEGIN_LINK2" />Jatter and Jatter OS additional Terms of Service<ph name="END_LINK2" />.</translation>
 <translation id="7552252876490031259">A new version of Jatter is available</translation>
 <translation id="7600714523266456256">Jatter history</translation>
 <translation id="7632410608333965308">Sign in to Jatter, closed.</translation>

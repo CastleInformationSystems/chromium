@@ -2236,7 +2236,6 @@ Kako biste promijenili tu postavku, <ph name="BEGIN_LINK" />izbrišite podatke J
 <translation id="3862973446390892166">Jatter automatski uklanja dopuštenja s web-lokacija koje zloupotrebljavaju obavijesti ili koje niste posjetili u posljednje vrijeme</translation>
 <translation id="3910025696684415667">Instalira se <ph name="MODULE" /> za Jatter…</translation>
 <translation id="3927449161105893490">Iskoristite sve prednosti preglednika Jatter</translation>
-<translation id="3933338728326367998">Aplikacija <ph name="APP_NAME" /> otvorit će se u Chromeu. Nastavljanjem prihvaćate <ph name="BEGIN_LINK1" />Googleove uvjete pružanja usluge<ph name="END_LINK1" /> i <ph name="BEGIN_LINK2" />dodatne uvjete pružanja usluge za Jatter i Jatter OS<ph name="END_LINK2" />. Primjenjuju se i <ph name="BEGIN_LINK3" />pravila o privatnosti<ph name="END_LINK3" />.</translation>
 <translation id="4024222779968167057">Otvori u anonimnoj Jatter kartici</translation>
 <translation id="4045630868933263054"><ph name="PERMISSION_1" />, <ph name="PERMISSION_2" />, <ph name="PERMISSION_3" /> <ph name="SEPARATOR" /> Jatter je uklonio ta dopuštenja jer niste posjetili u posljednje vrijeme</translation>
 <translation id="4054947999161386580">Prijavite se na ovu web-lokaciju i u Jatter da biste mogli pristupati svojim zaporkama i drugim podacima sa <ph name="DEVICE_TYPE" /></translation>
@@ -2297,7 +2296,6 @@ Kako biste promijenili tu postavku, <ph name="BEGIN_LINK" />izbrišite podatke J
 <translation id="723768845985518086">{NUM_PASSWORDS,plural, =1{Jatter je pronašao višestruko korištenu zaporku koju biste mogli poboljšati}one{Jatter je pronašao # višestruko korištenu zaporku koju biste mogli poboljšati}few{Jatter je pronašao # višestruko korištene zaporke koje biste mogli poboljšati}other{Jatter je pronašao # višestruko korištenih zaporki koje biste mogli poboljšati}}</translation>
 <translation id="7322380466054643822">Otvorite Jatter</translation>
 <translation id="7450096356325567809">Jatter se ne može ažurirati. Više opcija</translation>
-<translation id="7466115918882540787">Aplikacija <ph name="APP_NAME" /> otvorit će se u Chromeu. Nastavljanjem prihvaćate <ph name="BEGIN_LINK1" />Googleove uvjete pružanja usluge<ph name="END_LINK1" /> i <ph name="BEGIN_LINK2" />dodatne uvjete pružanja usluge za Jatter i Jatter OS<ph name="END_LINK2" />.</translation>
 <translation id="7552252876490031259">Dostupna je nova verzija preglednika Jatter</translation>
 <translation id="7632410608333965308">Prijava u Jatter; zatvoreno.</translation>
 <translation id="7636755022327108814">Prijavite se na ovu web-lokaciju i u Jatter da biste mogli pristupati svojim oznakama i drugim podacima sa <ph name="DEVICE_TYPE" /></translation>
