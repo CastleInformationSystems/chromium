@@ -19,8 +19,9 @@ namespace variations {
 //   with that experiment's other features;
 // - --enable-features and chrome://flags still turn a feature back on.
 //
-// Decisions D5 and D6 in docs/jatter/chromium-159-merge-plan.md. Each D6 entry
-// is explained in docs/jatter/m159-testing-config-review.md.
+// Decisions D5, D6 and D8 in docs/jatter/chromium-159-merge-plan.md. Each D6
+// entry is explained in docs/jatter/m159-testing-config-review.md, the D8
+// entry in docs/jatter/m159-strings-review.md.
 inline constexpr char kJatterDisabledFeatures[] =
     // D5: the first run is Jatter's own, as in M147, not Chrome's redesign.
     // The revamp needs FirstRunDesktopRefresh, which 159 enables by default
@@ -81,7 +82,12 @@ inline constexpr char kJatterDisabledFeatures[] =
     "AnnotatedPageContentExtraction,"
     "PageContentCache,"
     // 11.1c A Windows tip promoting Google's Search extension for Edge.
-    "IPH_SearchPromotionFeature";
+    "IPH_SearchPromotionFeature,"
+    // D8 4.2.12: Android notifications asking users to come back to the
+    // browser. One title is upstream's "Google recommends Chrome", which has
+    // no Jatter wording. Off by default in 159 and in no study; this keeps a
+    // later testing config from turning it on.
+    "ReengagementNotification";
 
 }  // namespace variations
 

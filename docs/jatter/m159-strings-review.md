@@ -2,7 +2,7 @@
 
 The Chromium 159 merge carried M147's rebranded strings forward and added 159's new ones (Phase 1 and 2 of `docs/jatter/chromium-159-merge-plan.md`). M147's rebranding removed "Google" from many messages. Some now name a Google service wrongly ("Jatter Wallet"), some hide where data goes ("Images are sent to to improve descriptions"), and some make false claims ("the same spell checker that's used in Jatter search"). Decision D8 (2026-12-08) set three rules. This document records what was changed under them and lists what is left for a decision.
 
-**Status (2026-12-09):** sections 1 to 3 are applied in every source, `components/autofill_strings.grdp` and `components/password_manager_strings.grdp` included. Section 4 needs your decision. Section 5 lists other branding problems found on the way; the "Chrome" left in the autofill and password manager messages is fixed.
+**Status (2026-12-10):** sections 1 to 3 are applied in every source, `components/autofill_strings.grdp` and `components/password_manager_strings.grdp` included. Section 4 was decided 2026-12-10 and applied: each item's **Decided** line says how. Section 5 lists other branding problems found on the way; the "Chrome" left in the autofill and password manager messages is fixed.
 
 ## How to read it
 
@@ -147,7 +147,7 @@ Whether each of these features can reach Google from a Jatter build depends on G
 - `IDS_CREDENTIAL_LEAK_CHECK_PASSWORDS_MESSAGE_GPM_BRANDED`: The password you just used was found in a data breach. To secure your accounts, Jatter Password Manager recommends checking your saved passwords.
 - `IDS_CSV_DOWNLOAD_DIALOG_NO_GMS_PARAGRAPH1`: To keep access to your passwords, export them now and then import them to your preferred password manager. Password Manager stopped working because Play servic…
 
-These are left as M147 wrote them ("Password Manager", sometimes "Jatter Password Manager"), following D8.3: the password manager is the browser's own feature. **Suggested:** keep. Two exceptions to consider, both on Android: Chrome on Android stores passwords in Google Play services, and messages such as `IDS_CSV_DOWNLOAD_DIALOG_NO_GMS_PARAGRAPH1` ("Password Manager stopped working because Google Play services isn't available") describe that Google backend. Jatter for Android without Google sign-in may never show them.
+These are left as M147 wrote them ("Password Manager", sometimes "Jatter Password Manager"), following D8.3: the password manager is the browser's own feature. **Suggested:** keep. **Decided (2026-12-10):** keep, Android messages included. Two exceptions to consider, both on Android: Chrome on Android stores passwords in Google Play services, and messages such as `IDS_CSV_DOWNLOAD_DIALOG_NO_GMS_PARAGRAPH1` ("Password Manager stopped working because Google Play services isn't available") describe that Google backend. Jatter for Android without Google sign-in may never show them.
 
 ### 4.2 AI and search entry points, and three Android messages
 
@@ -166,10 +166,10 @@ These are left as M147 wrote them ("Password Manager", sometimes "Jatter Passwor
 | 4.2.11 | `IDS_KEEP_GOOGLE` (android_chrome_strings) | Keep | Keep Google |
 | 4.2.12 | `IDS_CHROME_REENGAGEMENT_NOTIFICATION_3_TITLE` (android_chrome_strings) | recommends Jatter | Google recommends Jatter |
 
-- **4.2.1–4.2.9:** "Ask Google…" and "Search Google…" belong to AI Mode, Lens and the NTP search box. Jatter turns these surfaces off or sends them to Ask Jatter (D6 section 4). **Suggested:** keep M147's text.
-- **4.2.10:** **Suggested:** keep.
-- **4.2.11** is the button that keeps Google as the search engine in Android's search engine choice. "Keep" alone is unclear next to the other choice. **Suggested:** restore "Keep Google".
-- **4.2.12** is a re-engagement notification's title, upstream "Google recommends Chrome". Neither "recommends Jatter" nor "Google recommends Jatter" is right. **Suggested:** a Jatter-written title, or turn the notification off for Jatter.
+- **4.2.1–4.2.9:** "Ask Google…" and "Search Google…" belong to AI Mode, Lens and the NTP search box. Jatter turns these surfaces off or sends them to Ask Jatter (D6 section 4). **Suggested:** keep M147's text. **Decided (2026-12-10):** keep.
+- **4.2.10:** **Suggested:** keep. **Decided (2026-12-10):** keep.
+- **4.2.11** is the button that keeps Google as the search engine in Android's Sogou dialog (China), next to "Use Sogou". "Keep" alone is unclear next to the other choice. **Suggested:** restore "Keep Google". **Decided (2026-12-10):** restored, description included, so the message is upstream's again. All 81 languages already had upstream's translation, so `rekey` changes nothing.
+- **4.2.12** is a re-engagement notification's title, upstream "Google recommends Chrome". Neither "recommends Jatter" nor "Google recommends Jatter" is right. **Suggested:** a Jatter-written title, or turn the notification off for Jatter. **Decided (2026-12-10):** off. `ReengagementNotification` is off by default in 159 and in no testing-config study, so Jatter never showed it. It is now on Jatter's feature-off list (`jatter_feature_overrides.h`), so a later testing config can't turn it on. The title stays as M147 wrote it and is unused.
 
 ## 5. Other branding problems found
 
