@@ -9621,6 +9621,7 @@ Dit kan inligting oor geïnstalleerde sagteware, lêers, jou blaaier, die toeste
 <translation id="1185390929409005798">Jatter-apps het in Julie 2025 opgehou om op ChromeOS-toestelle te loop. Oorweeg ’n alternatiewe app.</translation>
 <translation id="1210408249244585551">Kry Jatter se sterkste beskerming</translation>
 <translation id="1373920417972778491">Herbegin Jatter en laat Keychain-toegang toe om Wagwoordbestuurder met macOS Keychain te gebruik. Jou oortjies sal weer oopmaak nadat jy herbegin het.</translation>
+<translation id="1398819543065060183">Gebruik hierdie kortpad buite Jatter</translation>
 <translation id="1408424856066664354">Nie van Jatter Webwinkel af nie.</translation>
 <translation id="1434576597265838244">Die gekose data is van Jatter en gesinkroniseerde toestelle af verwyder. Jou Google-rekening het dalk ander vorme van blaaigeskiedenis, soos soektogte en aktiwiteit, vanaf ander Google-dienste by <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" />.</translation>
 <translation id="1761418886209624091">Stel instellings terug?</translation>
@@ -9642,6 +9643,7 @@ Dit kan inligting oor geïnstalleerde sagteware, lêers, jou blaaier, die toeste
 <translation id="2485776874686424322">Jatter se sterkste sekuriteit doen meer om jou teen gevaarlike webwerwe, aflaaie en uitbreidings te beskerm</translation>
 <translation id="2507295425569780930">Wil jy jou huisadres uit Jatter-outovul verwyder?</translation>
 <translation id="2545195394210248852">Jatter vir Toetse v<ph name="BROWSER_VERSION" /> is net vir geoutomatiseerde toetse. Gebruik ’n standaardweergawe van Jatter wat outomaties opdateer vir gewone blaai-aktiwiteit.</translation>
+<translation id="2593931635842927546">Enigiemand met toegang tot jou Gemini-apps kan jou Jatter-blaaier beheer.</translation>
 <translation id="263128635831875590">Uitbreidings is byvoegings vir Jatter wat jou kan help om georganiseer te bly, take te vereenvoudig en jou webblaai te pasmaak</translation>
 <translation id="2746994204179541298">Soeknutsgoed</translation>
 <translation id="2751325613740026489">Hierdie uitbreiding oortree die Jatter Webwinkelbeleid.</translation>
@@ -9664,6 +9666,7 @@ Dit kan inligting oor geïnstalleerde sagteware, lêers, jou blaaier, die toeste
 <translation id="3369448265379599209">Ontdek verbeterde beskerming om Jatter se hoogste sekuriteitvlak vir aflaaie te kry</translation>
 <translation id="3378444662135202059">Jatter het hulp nodig om jou wagwoord te verander</translation>
 <translation id="3447544291381081918">Pasmaak jou blaaier nóg meer met uitbreidings vanaf die <ph name="BEGIN_LINK1" />Jatter Webwinkel<ph name="END_LINK1" /></translation>
+<translation id="3457911311644238510">Kry die beste van Google KI. Speld Gemini op jou nutsbalk vas vir maklike toegang, of maak dit enige tyd vanaf die Jatter-kieslys oop.</translation>
 <translation id="3483171970783747369">Jatter word deur geoutomatiseerde toetssagteware beheer</translation>
 <translation id="3511642839464563239">Jatter-wenk</translation>
 <translation id="3623874223136841757">Jatter het sopas ’n gevaarlike lêer geblokkeer om af te laai. Kry nog sterker sekuriteit met verbeterde beskerming.</translation>
@@ -9702,6 +9705,7 @@ Dit kan inligting oor geïnstalleerde sagteware, lêers, jou blaaier, die toeste
 <translation id="4823922329987868285">Laai PDF-lêers af, pleks daarvan om hulle in Jatter oop te maak</translation>
 <translation id="4909848106210035004">Jatter is opgedateer</translation>
 <translation id="4923847194953252459">’n Werf wat jy besoek, kan ’n klein hoeveelheid inligting met Jatter deel, hoofsaaklik om te bekragtig dat jy nie ’n bot is nie</translation>
+<translation id="4934314312404832925">Jou organisasie het beleide opgedateer en vereis dat jy Jatter herbegin om aan te hou om Gemini Enterprise in Chrome te gebruik</translation>
 <translation id="5139252708149565179">Jatter maak PDF’s beter</translation>
 <translation id="5148006457714230585">Jatter het óf nie meer geheue nie óf die proses vir die webwerf is om een of ander rede gestop. Om voort te gaan, herlaai of gaan na 'n ander bladsy.</translation>
 <translation id="5152081214682197718">Jy kan ouer kleure in die Jatter Webwinkel kry</translation>
@@ -9740,6 +9744,7 @@ Dit kan inligting oor geïnstalleerde sagteware, lêers, jou blaaier, die toeste
 <translation id="7090698290752279181">Maak Jatter jou eie</translation>
 <translation id="7121665275024722545">Jatter het inhoud verwyder om geheue te bespaar</translation>
 <translation id="7198045268433762141">Maak instellings oop en skakel Laat Jatter-aanmelding toe aan om oortjiegroepe te deel, by hulle aan te sluit of om saam met hulle te werk</translation>
+<translation id="7202360212901080946">Jatter word moontlik gemaak deur die Chromium-oopbronprojek en ander <ph name="BEGIN_HIGHLIGHT" />oopbronsagteware<ph name="END_HIGHLIGHT" />.</translation>
 <translation id="7254806808222796864"><ph name="FILENAME" /> kan gevaarlik wees. Voeg ’n wagwoord by as jy wil hê Jatter moet dit verifieer, of laai dit direk af.</translation>
 <translation id="7266534560956188919">Stuur ’n verdoeselde gedeelte van die URL na Google deur ’n privaatheidbediener wat jou IP-adres versteek. As ’n werf probeer om jou wagwoord te steel, of wanneer jy ’n skadelike lêer aflaai, sal Jatter dalk ook URL’e, insluitend stukkies bladsyinhoud, na Google toe stuur</translation>
 <translation id="7310422217257945801">Ouer weergawes van Jatter-programme sal nie ná Desember 2022 oopmaak nie. Jy kan kyk of daar ’n nuwe weergawe beskikbaar is.</translation>
@@ -9748,6 +9753,7 @@ Dit kan inligting oor geïnstalleerde sagteware, lêers, jou blaaier, die toeste
 <translation id="7772022194752379308">Jatter-data is uitgevee</translation>
 <translation id="7807391472119003224">Jy het Jatter se sterkste sekuriteit</translation>
 <translation id="7870508151999878913">Jatter-panele</translation>
+<translation id="7928527766548593184">Gemini kan outonavigeer op hierdie toestel gebruik slegs as die toestel wakker is en Jatter loop.</translation>
 <translation id="7969585368843629592">Herbegin Jatter</translation>
 <translation id="7970407206985139925">{NUM_EXTENSIONS,plural, =1{Verwyder of vervang dit met soortgelyke uitbreidings van die <ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" /> af.}other{Verwyder of vervang dit met soortgelyke uitbreidings van die <ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" /> af}}</translation>
 <translation id="7978464354593862733">Jatter verifieer tans die installasiebondel</translation>
@@ -9758,6 +9764,7 @@ Dit kan inligting oor geïnstalleerde sagteware, lêers, jou blaaier, die toeste
 <translation id="8418368777570987589">KI in Jatter</translation>
 <translation id="8485347637183449228">Donker</translation>
 <translation id="8520281386849436045">Kom meer te wete oor ongesteunde Jatter-programme</translation>
+<translation id="8547533567637633709">Laat Jatter vir jou blaai</translation>
 <translation id="8566528324820161129">Jy sien tans voorgestelde lêers om jou te help om maklik terug te kom by jou mees onlangse aktiwiteit in Microsoft SharePoint en OneDrive.
         <ph name="BREAK" />
         <ph name="BREAK" />
@@ -9779,5 +9786,6 @@ Dit kan inligting oor geïnstalleerde sagteware, lêers, jou blaaier, die toeste
 <translation id="9133711416320230922">Ouer weergawes van Jatter-apps sal nie ná Desember 2022 op Mac-toestelle oopmaak nie. Kontak jou admin om na ’n nuwe weergawe toe op te dateer of hierdie app te verwyder.</translation>
 <translation id="945453240230631788">Tema volgens verstek-Jatter opgedateer</translation>
 <translation id="968313571859608998">Om 'n spesifieke werf of deel van Jatter te deursoek, moet jy sy kortpad by die adresbalk intik gevolg deur jou voorkeurkortpadsleutel.</translation>
+<translation id="992880321364257636">Jatter moet herbegin word om oor te skakel.</translation>
 <!-- JATTER END -->
 </translationbundle>

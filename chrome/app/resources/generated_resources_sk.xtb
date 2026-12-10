@@ -9605,6 +9605,7 @@ Môže to zahŕňať informácie o nainštalovanom softvéri, súboroch, prehli
 <translation id="1135514386633190357">Prispôsobte si Jatter a dajte mu nový vzhľad</translation>
 <translation id="1185390929409005798">V júli 2025 prestali fungovať aplikácie pre Jatter v zariadeniach ChromeOS. Zvážte použitie alternatívnej aplikácie.</translation>
 <translation id="1373920417972778491">Ak chcete používať Správcu hesiel s Kľúčenkou systému macOS, znova spustite Jatter a povoľte prístup ku Kľúčenke. Po opätovnom spustení sa karty znova otvoria.</translation>
+<translation id="1398819543065060183">Používať túto skratku mimo Chromu</translation>
 <translation id="1408424856066664354">Nepochádza z Internetového obchodu Jatter.</translation>
 <translation id="1761418886209624091">Chcete resetovať nastavenia?</translation>
 <translation id="1771175125230136310">Ak Jatter zistí, že niektoré vaše heslo bolo odhalené pri verejnom porušení ochrany údajov a máte aktívne prihlásenie, môže vám ponúknuť zmenu hesla</translation>
@@ -9620,6 +9621,7 @@ Môže to zahŕňať informácie o nainštalovanom softvéri, súboroch, prehli
 <translation id="2375525547550108799">Ak neviete nájsť požadovaný obsah, prejdite do <ph name="BEGIN_LINK_CHROMIUM" />pomocníka Jatter<ph name="END_LINK_CHROMIUM" /></translation>
 <translation id="2507295425569780930">Chcete odstrániť adresu domova z automatického dopĺňania v Jatter?</translation>
 <translation id="2545195394210248852">Jatter na testovanie verzie <ph name="BROWSER_VERSION" /> je určený iba na automatické testovanie. Na bežné prehliadanie používajte štandardnú verziu Chromu, ktorá sa automaticky aktualizuje.</translation>
+<translation id="2593931635842927546">Váš Jatter môže ovládať ktokoľvek, kto má prístup k vašim aplikáciám Gemini.</translation>
 <translation id="2746994204179541298">Vyhľadávacie nástroje</translation>
 <translation id="2751325613740026489">Toto rozšírenie porušuje pravidlá Internetového obchodu Jatter.</translation>
 <translation id="2847084288701455806">Kliknite na Prispôsobiť Jatter.</translation>
@@ -9634,6 +9636,7 @@ Môže to zahŕňať informácie o nainštalovanom softvéri, súboroch, prehli
 <translation id="3357027883684822673">Staré verzie aplikácií pre Jatter sa po decembri 2022 nebudú dať otvoriť v zariadeniach so systémom Windows. Kontaktujte svojho správcu a požiadajte ho o inováciu na novú verziu alebo túto aplikáciu odstráňte.</translation>
 <translation id="3378444662135202059">Jatter potrebuje pomoc so zmenou hesla</translation>
 <translation id="3447544291381081918">Prispôsobte si prehliadač ešte viac pomocou rozšírení z <ph name="BEGIN_LINK1" />Internetového obchodu Jatter<ph name="END_LINK1" /></translation>
+<translation id="3457911311644238510">Získajte to najlepšie z umelej inteligencie od Googlu. Pripnite si Gemini na panel s nástrojmi, aby ste k nemu mali ľahký prístup, alebo ho kedykoľvek otvorte cez Ponuku Jatter.</translation>
 <translation id="3483171970783747369">Jatter je ovládaný automatizovaným testovacím softvérom</translation>
 <translation id="3511642839464563239">Tip pre Jatter</translation>
 <translation id="3623874223136841757">Jatter práve zablokoval sťahovanie nebezpečného súboru. Získajte ešte lepšie zabezpečenie s rozšírenou ochranou.</translation>
@@ -9661,6 +9664,7 @@ Môže to zahŕňať informácie o nainštalovanom softvéri, súboroch, prehli
 <translation id="4823922329987868285">Neotvárať súbory PDF automaticky v Jatter, ale radšej ich stiahnuť</translation>
 <translation id="4909848106210035004">Jatter bol aktualizovaný</translation>
 <translation id="4923847194953252459">Web, ktorý navštívite, môže v Jatter uložiť malé množstvo informácií, najmä na overenie, že nie ste robot</translation>
+<translation id="4934314312404832925">Vaša organizácia aktualizovala pravidlá. Ak chcete v prehliadači Chrome naďalej používať Gemini Enterprise, musíte ho znova spustiť.</translation>
 <translation id="5139252708149565179">Jatter zlepšuje súbory PDF</translation>
 <translation id="5148006457714230585">Prehliadač Jatter má nedostatok pamäte, alebo bol proces na webovej stránke z ukončený z iného dôvodu. Ak chcete pokračovať, obnovte stránku alebo prejdite na inú.</translation>
 <translation id="5152081214682197718">Staršie farby nájdete v Internetovom obchode Jatter</translation>
@@ -9680,10 +9684,12 @@ Môže to zahŕňať informácie o nainštalovanom softvéri, súboroch, prehli
 <translation id="7039049622199494980">Tieto nastavenia boli zmenené z prostredia mimo Chromu. Jatter ich resetoval, aby vás ochránil.</translation>
 <translation id="7090698290752279181">Upravte si Jatter podľa seba</translation>
 <translation id="7121665275024722545">Jatter odstránil niektorý obsah, aby ste mohli uložiť spomienku</translation>
+<translation id="7202360212901080946">Jatter je založený na open source projekte Chromium a ďalšom <ph name="BEGIN_HIGHLIGHT" />open source<ph name="END_HIGHLIGHT" /> softvéri.</translation>
 <translation id="7254806808222796864">Súbor <ph name="FILENAME" /> môže byť nebezpečný. Ak chcete, aby ho Jatter overil, pridajte heslo, prípadne ho môžete priamo stiahnuť.</translation>
 <translation id="7266534560956188919">Odošle znejasnenú časť webovej adresy Googlu prostredníctvom serveru chrániaceho súkromie, ktorý skryje vašu adresu IP. Ak sa vám určitý web pokúsi ukradnúť heslo alebo stiahnete škodlivý súbor, Jatter môže Googlu odoslať aj webové adresy vrátane častí obsahu stránok.</translation>
 <translation id="7310422217257945801">Staré verzie aplikácií pre Jatter sa od decembra 2022 nebudú otvárať. Môžete skontrolovať, či je dostupná nová verzia.</translation>
 <translation id="7528018549059689388">Ak obrázok nemá užitočný popis, Jatter sa vám ho pokúsi poskytnúť. Obrázky sa odosielajú Googlu, aby bolo možné vytvoriť popisy.</translation>
+<translation id="7928527766548593184">Gemini môže používať automatickú navigáciu v tomto zariadení, iba keď je zariadenie aktívne a Jatter je spustený.</translation>
 <translation id="7969585368843629592">Znova spustiť prehliadač Jatter</translation>
 <translation id="7970407206985139925">{NUM_EXTENSIONS,plural, =1{Odstráňte rozšírenie z <ph name="BEGIN_LINK" />Internetového obchodu Chrome<ph name="END_LINK" /> alebo ho nahraďte podobnými.}few{Odstráňte rozšírenia z <ph name="BEGIN_LINK" />Internetového obchodu Chrome<ph name="END_LINK" /> alebo ich nahraďte podobnými.}many{Remove or replace them with similar extensions from the <ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" />}other{Odstráňte rozšírenia z <ph name="BEGIN_LINK" />Internetového obchodu Chrome<ph name="END_LINK" /> alebo ich nahraďte podobnými.}}</translation>
 <translation id="7978464354593862733">Jatter overuje inštalačný balík</translation>
@@ -9692,6 +9698,7 @@ Môže to zahŕňať informácie o nainštalovanom softvéri, súboroch, prehli
 <translation id="8418368777570987589">Umelá inteligencia v Jatter</translation>
 <translation id="8485347637183449228">Tmavý</translation>
 <translation id="8520281386849436045">Ďalšie informácie o nepodporovaných aplikáciách pre Jatter</translation>
+<translation id="8547533567637633709">Nechajte Jatter prehliadať za vás</translation>
 <translation id="8705857078847382812">Stiahnite si Jatter pre iOS a získajte tak prístup ku kartám, záložkám a heslám vo svojom telefóne.</translation>
 <translation id="8720022400943378883">{NUM_SITES,plural, =1{Jatter odstránil povolenia z 1 webu}few{Jatter odstránil povolenia z {NUM_SITES} webov}many{Jatter removed permissions from {NUM_SITES} sites}other{Jatter odstránil povolenia z {NUM_SITES} webov}}</translation>
 <translation id="8747381738915028127">Jatter s týmto účtom Google</translation>
@@ -9700,5 +9707,6 @@ Môže to zahŕňať informácie o nainštalovanom softvéri, súboroch, prehli
 <translation id="8978131520631102067">Iný program v počítači pridal motív, ktorý môže zmeniť spôsob fungovania prehliadača Jatter.</translation>
 <translation id="9133711416320230922">Staré verzie aplikácií pre Jatter sa po decembri 2022 nebudú dať otvoriť v zariadeniach so systémom Mac. Kontaktujte svojho správcu a požiadajte ho o inováciu na novú verziu alebo túto aplikáciu odstráňte.</translation>
 <translation id="945453240230631788">Motív bol aktualizovaný na predvolený v Jatter</translation>
+<translation id="992880321364257636">Na prepnutie je potrebné znova spustiť Jatter.</translation>
 <!-- JATTER END -->
 </translationbundle>

@@ -9599,6 +9599,7 @@ Besteak beste, instalatutako softwareari, fitxategiei, arakatzaileari, sistema e
 <translation id="1185390929409005798">Jatter-ren aplikazioek ChromeOS-eko gailuetan exekutatzeari utzi diote 2025ko uztailean. Erabili beste aplikazio bat.</translation>
 <translation id="1210408249244585551">Lortu Jatter-ren segurtasun-aukerarik sendoena</translation>
 <translation id="1373920417972778491">Google-ren Pasahitz-kudeatzailea macOS Keychain-ekin erabiltzeko, exekutatu berriro Jatter eta eman Keychain erabiltzeko baimena. Berriro exekutatu ondoren, berriro irekiko dira fitxak.</translation>
+<translation id="1398819543065060183">Erabili lasterbide hau Jatter-tik kanpo</translation>
 <translation id="1408424856066664354">Ez da Jatter Web Store-koa.</translation>
 <translation id="1434576597265838244">Kendu dira hautatutako datuak Jatter-tik eta sinkronizatutako gailuetatik. Hala ere, Google-ko kontuaren arakatze-historiako bestelako datu batzuk (adibidez, bilaketak eta Google-ren beste zerbitzu batzuetako jarduerak) gera litezke <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" /> webgunean.</translation>
 <translation id="1761418886209624091">Ezarpenak berrezarri nahi dituzu?</translation>
@@ -9620,6 +9621,7 @@ Besteak beste, instalatutako softwareari, fitxategiei, arakatzaileari, sistema e
 <translation id="2485776874686424322">Jatter-ren segurtasun sendoenak are gehiago babesten zaitu webgune, deskarga eta luzapen arriskutsuen aurka</translation>
 <translation id="2507295425569780930">Jatter-ren betetze automatikotik etxeko helbidea kendu nahi duzu?</translation>
 <translation id="2545195394210248852">Jatter for Testing-en <ph name="BROWSER_VERSION" /> bertsioak proba automatizatuetarako soilik balio du. Sarea ohi bezala arakatzeko, erabili automatikoki eguneratzen den Jatter-ren bertsio arrunt bat.</translation>
+<translation id="2593931635842927546">Zure Gemini aplikazioetarako sarbidea duen edonork Jatter arakatzailea kontrola dezake.</translation>
 <translation id="263128635831875590">Dena antolatuta izaten, zereginak sinplifikatzen eta arakatzea pertsonalizatzen laguntzen dizuten Jatter-rako gehigarriak dira luzapenak</translation>
 <translation id="2746994204179541298">Bilaketa-tresnak</translation>
 <translation id="2751325613740026489">Luzapenak Jatter Web-dendaren gidalerroak urratzen ditu.</translation>
@@ -9642,6 +9644,7 @@ Besteak beste, instalatutako softwareari, fitxategiei, arakatzaileari, sistema e
 <translation id="3369448265379599209">Ezagutu babes hobetua Jatter-ren deskargetarako segurtasun-mailarik handiena lortzeko</translation>
 <translation id="3378444662135202059">Jatter-ek pasahitza aldatzeko laguntza behar du</translation>
 <translation id="3447544291381081918">Pertsonalizatu arakatzailea are gehiago <ph name="BEGIN_LINK1" />Jatter Web Store-ko<ph name="END_LINK1" /> luzapenekin</translation>
+<translation id="3457911311644238510">Lortu Google-ren AAren onena. Ainguratu Gemini tresna-barran, erraz atzitzeko. Bestela, ireki Jatter-ko menutik.</translation>
 <translation id="3483171970783747369">Probako software automatikoa ari da Jatter kontrolatzen</translation>
 <translation id="3511642839464563239">Jatter-ri buruzko aholkua</translation>
 <translation id="3623874223136841757">Jatter-k fitxategi arriskutsu baten deskarga blokeatu berri du. Lortu segurtasun are sendoagoa babes hobetuarekin.</translation>
@@ -9682,6 +9685,7 @@ Besteak beste, instalatutako softwareari, fitxategiei, arakatzaileari, sistema e
 <translation id="4823922329987868285">Jatter-n automatikoki ireki beharrean, deskargatu PDF fitxategiak</translation>
 <translation id="4909848106210035004">Eguneratu da Jatter</translation>
 <translation id="4923847194953252459">Bisitatzen dituzun webguneek informazio pixka bat gorde dezakete Jatter-rekin, batez ere robot bat ez zarela egiaztatzeko.</translation>
+<translation id="4934314312404832925">Zure erakundeak gidalerroak eguneratu ditu, eta Chrome berriro exekutatzeko behar duzu Chrome-n Gemini Enterprise erabiltzen jarraitzeko</translation>
 <translation id="4949006391524401372">Enpresaren gidalerroak direla eta, luzapena desgaitu egin da, jadanik ez dagoelako Web Store-n.</translation>
 <translation id="5139252708149565179">Jatter-k PDFak hobetzen ditu</translation>
 <translation id="5148006457714230585">Edo Jatter memoriarik gabe geratu da, edo web-orriaren prozesua beste arrazoi batengatik amaitu da. Jarraitzeko, kargatu orria berriro edo joan beste batera.</translation>
@@ -9723,6 +9727,7 @@ Besteak beste, instalatutako softwareari, fitxategiei, arakatzaileari, sistema e
 <translation id="7105797926520356314">Jatter-ren segurtasun-aukerarik sendoena darabilzu webgune, deskarga eta luzapen arriskutsuen aurka</translation>
 <translation id="7121665275024722545">Memoria aurrezteko, Jatter-k eduki batzuk kendu ditu</translation>
 <translation id="7198045268433762141">Fitxa taldeak partekatzeko, haietan sartzeko eta elkarlanean jarduteko, ireki Ezarpenak eta aktibatu Eman Jatter-n saioa hasteko baimena</translation>
+<translation id="7202360212901080946">Chromium-en kode irekiko proiektuari eta <ph name="BEGIN_HIGHLIGHT" />kode irekiko<ph name="END_HIGHLIGHT" /> beste software batzuei esker da posible Jatter.</translation>
 <translation id="7254806808222796864">Baliteke <ph name="FILENAME" /> arriskutsua izatea. Jatter-k fitxategia egiaztatzea nahi baduzu, gehitu pasahitz bat. Bestela, deskarga ezazu zuzenean.</translation>
 <translation id="7266534560956188919">URLaren zati nahasi bat bidaltzen dio Google-ri, zure IP helbidea ezkutatzen duen pribatutasun-zerbitzari baten bidez. Webguneren bat pasahitza lapurtzen saiatzen bada edo fitxategi kaltegarriren bat deskargatzen baduzu, baliteke Jatter-k URLak ere bidaltzea (orriko edukiaren zati batzuk barne) Google-ri.</translation>
 <translation id="7301533237762923855">Desaktibatuta • Luzapenak Web Store-ren gidalerroak urratzen ditu</translation>
@@ -9733,6 +9738,7 @@ Besteak beste, instalatutako softwareari, fitxategiei, arakatzaileari, sistema e
 <translation id="7772022194752379308">Ezabatu Jatter-ko datuak</translation>
 <translation id="7807391472119003224">Jatter-ren segurtasun sendoena daukazu</translation>
 <translation id="7870508151999878913">Jatter-ko panelak</translation>
+<translation id="7928527766548593184">Gemini-k arakatze automatikoa gailu honetan soilik erabil dezake gailua aktibo badago eta Jatter exekutatzen ari bada.</translation>
 <translation id="7969585368843629592">Berrabiarazi Jatter</translation>
 <translation id="7970407206985139925">{NUM_EXTENSIONS,plural, =1{Ken ezazu edo ordez ezazu <ph name="BEGIN_LINK" />Web Store-ko<ph name="END_LINK" /> antzeko luzapenekin}other{Ken itzazu edo ordez itzazu <ph name="BEGIN_LINK" />Web Store-ko<ph name="END_LINK" /> antzeko luzapenekin}}</translation>
 <translation id="7978464354593862733">Jatter instalazio-paketea egiaztatzen ari da</translation>
@@ -9743,6 +9749,7 @@ Besteak beste, instalatutako softwareari, fitxategiei, arakatzaileari, sistema e
 <translation id="8418368777570987589">Jatter-ko AA</translation>
 <translation id="8485347637183449228">Iluna</translation>
 <translation id="8520281386849436045">Lortu bateragarriak ez diren Jatter-ren aplikazioei buruzko informazio gehiago</translation>
+<translation id="8547533567637633709">Eman zure izenean arakatzeko baimena Jatter-ri</translation>
 <translation id="8566528324820161129">Iradokitako fitxategiak ikusten ari zara, azkenaldiko jardueretara itzultzea errazagoa izan dadin Microsoft SharePoint-en eta OneDrive-n.
         <ph name="BREAK" />
         <ph name="BREAK" />
@@ -9765,5 +9772,6 @@ Besteak beste, instalatutako softwareari, fitxategiei, arakatzaileari, sistema e
 <translation id="9133877508558459162">Aktibatuta • Luzapenak Web Store-ren gidalerroak urratzen ditu</translation>
 <translation id="945453240230631788">Gaia eguneratu da, eta Jatter-ko gai lehenetsia ezarri</translation>
 <translation id="968313571859608998">Bilaketak webgune zehatz batean edo Jatter-ren zati batean egiteko, idatzi atal horren lasterbidea helbide-barran eta, ondoren, sakatu erabili ohi duzun lasterbidea.</translation>
+<translation id="992880321364257636">Aldatzeko, Jatter berriro exekutatu behar da.</translation>
 <!-- JATTER END -->
 </translationbundle>

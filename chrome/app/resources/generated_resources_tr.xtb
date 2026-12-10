@@ -9606,6 +9606,7 @@ Yüklü yazılımlar, dosyalar, tarayıcınız, cihazın işletim sistemi ve IP 
 <translation id="1185390929409005798">ChromeOS cihazlarında Jatter uygulamalarının çalışması Temmuz 2025'ten itibaren durdurulmuştur. Başka bir uygulamayı deneyin.</translation>
 <translation id="1210408249244585551">Jatter’un en güçlü güvenlik özelliklerinden faydalanın</translation>
 <translation id="1373920417972778491">Şifre Yöneticisi'ni macOS Anahtar Zinciri ile kullanmak için Jatter'u yeniden başlatıp Anahtar Zinciri'ne erişim izni verin. Jatter yeniden başlatıldıktan sonra sekmeleriniz tekrar açılır.</translation>
+<translation id="1398819543065060183">Bu kısayolu Jatter dışında kullan</translation>
 <translation id="1408424856066664354">Jatter Web Mağazası'ndan değil.</translation>
 <translation id="1434576597265838244">Seçilen veriler Jatter'dan ve senkronize edilen cihazlardan kaldırıldı. <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" /> adresinde, diğer Google hizmetlerinden yapılan aramalar ve etkinlikler gibi Google Hesabınızla ilişkili başka biçimlerde tarama geçmişi bulunabilir.</translation>
 <translation id="1761418886209624091">Ayarlar sıfırlansın mı?</translation>
@@ -9627,6 +9628,7 @@ Yüklü yazılımlar, dosyalar, tarayıcınız, cihazın işletim sistemi ve IP 
 <translation id="2485776874686424322">Jatter’un en güçlü güvenlik özelliği sizi tehlikeli web sitelerinden, indirmelerden ve uzantılardan korumak için daha fazlasını yapar</translation>
 <translation id="2507295425569780930">Ev adresiniz, Jatter otomatik doldurma özelliğinden kaldırılsın mı?</translation>
 <translation id="2545195394210248852">Jatter for Testing <ph name="BROWSER_VERSION" /> sürümü, yalnızca otomatik test amaçlıdır. Normal tarama için Jatter'un otomatik olarak güncellenen standart bir sürümünü kullanın.</translation>
+<translation id="2593931635842927546">Gemini uygulamalarınıza erişimi olan herkes Jatter tarayıcınızı kontrol edebilir.</translation>
 <translation id="263128635831875590">Uzantılar, Jatter'a ekleyip düzenli kalmanıza, görevleri basitleştirmenize ve tarama deneyiminizi özelleştirmenize yardımcı olabilecek eklentilerdir</translation>
 <translation id="2746994204179541298">Arama araçları</translation>
 <translation id="2751325613740026489">Bu uzantı Jatter Web Mağazası politikasını ihlal ediyor.</translation>
@@ -9649,6 +9651,7 @@ Yüklü yazılımlar, dosyalar, tarayıcınız, cihazın işletim sistemi ve IP 
 <translation id="3369448265379599209">İndirme işlemlerinde Jatter'un en yüksek güvenlik düzeyinden yararlanmak için gelişmiş korumayı keşfedin</translation>
 <translation id="3378444662135202059">Jatter'un şifrenizi değiştirmesi için yardıma ihtiyacı var</translation>
 <translation id="3447544291381081918"><ph name="BEGIN_LINK1" />Jatter Web Mağazası<ph name="END_LINK1" />'ndaki uzantıları kullanarak tarayıcınızı daha fazla özelleştirin</translation>
+<translation id="3457911311644238510">Google AI'ın en iyi özelliklerinden yararlanın. Kolay erişim için Gemini'ı araç çubuğunuza sabitleyin veya istediğiniz zaman Jatter menüsünden açın.</translation>
 <translation id="3483171970783747369">Jatter otomatik test yazılımı tarafından kontrol ediliyor</translation>
 <translation id="3511642839464563239">Jatter ipucu</translation>
 <translation id="3623874223136841757">Jatter az önce tehlikeli bir dosyanın indirilmesini engelledi. Gelişmiş koruma ile daha güçlü güvenlikten yararlanın.</translation>
@@ -9686,6 +9689,7 @@ Yüklü yazılımlar, dosyalar, tarayıcınız, cihazın işletim sistemi ve IP 
 <translation id="4823922329987868285">PDF dosyalarını Jatter'da otomatik olarak açmak yerine indir</translation>
 <translation id="4909848106210035004">Jatter güncellendi</translation>
 <translation id="4923847194953252459">Ziyaret ettiğiniz bir site, esasen bot olmadığınızı doğrulayan az miktarda bilgiyi Jatter'a kaydedebilir</translation>
+<translation id="4934314312404832925">Kuruluşunuz politikaları güncellediği için Chrome'da Gemini Enterprise'ı kullanmaya devam etmek için Chrome'u yeniden başlatmanız gerekiyor</translation>
 <translation id="5139252708149565179">Jatter, PDF'leri daha iyi hale getirir</translation>
 <translation id="5148006457714230585">Ya Jatter'da bellek kalmadı ya da web sayfasına ait işlem başka bir nedenden dolayı sonlandırıldı. Devam etmek için yeniden yükleyin veya başka bir sayfaya gidin.</translation>
 <translation id="5152081214682197718">Eski renkleri Jatter Web Mağazası'nda bulabilirsiniz</translation>
@@ -9725,6 +9729,7 @@ Yüklü yazılımlar, dosyalar, tarayıcınız, cihazın işletim sistemi ve IP 
 <translation id="7105797926520356314">Tehlikeli web siteleri, indirmeler ve uzantılara karşı Jatter'un en güçlü güvenlik avantajına sahipsiniz.</translation>
 <translation id="7121665275024722545">Jatter, bellekten tasarruf etmek için bazı içerikleri kaldırdı</translation>
 <translation id="7198045268433762141">Sekme gruplarını paylaşmak, bunlara katılmak ve gruplarda ortak çalışma yapmak için ayarları açıp Jatter'da oturum açmaya izin ver ayarını açın</translation>
+<translation id="7202360212901080946">Jatter, Chromium açık kaynak projesi ve diğer <ph name="BEGIN_HIGHLIGHT" />açık kaynak <ph name="END_HIGHLIGHT" />yazılımlar ile oluşturulmuştur.</translation>
 <translation id="7254806808222796864"><ph name="FILENAME" /> tehlikeli olabilir. Jatter'un doğrulamasını istiyorsanız bir şifre ekleyebilir veya dosyayı doğrudan indirebilirsiniz.</translation>
 <translation id="7266534560956188919">IP adresinizi gizleyen bir gizlilik sunucusu aracılığıyla URL'nin kodu karartılmış bir kısmını Google'a gönderir. Jatter, bir sitenin şifrenizi çalmaya çalışması veya zararlı bir dosya indirmeniz halinde de Google'a sayfa içeriğinden parçalarla birlikte URL'ler gönderebilir.</translation>
 <translation id="7310422217257945801">Jatter uygulamalarının eski sürümleri Aralık 2022'den sonra açılmayacaktır. Yeni bir sürümün olup olmadığını kontrol edebilirsiniz.</translation>
@@ -9733,6 +9738,7 @@ Yüklü yazılımlar, dosyalar, tarayıcınız, cihazın işletim sistemi ve IP 
 <translation id="7772022194752379308">Jatter verileri silindi</translation>
 <translation id="7807391472119003224">Jatter'un en güçlü güvenlik avantajına sahipsiniz</translation>
 <translation id="7870508151999878913">Jatter Panelleri</translation>
+<translation id="7928527766548593184">Gemini, bu cihazda otomatik gezinme özelliğini yalnızca cihaz uyanıkken ve Jatter çalışırken kullanabilir.</translation>
 <translation id="7969585368843629592">Jatter'u Yeniden Başlat</translation>
 <translation id="7978464354593862733">Jatter, yükleme paketini doğruluyor</translation>
 <translation id="8067641145951735763">Senkronize edilen verileri kendi <ph name="BEGIN_LINK" />senkronizasyon parolanızla<ph name="END_LINK" /> şifreleyin. Google Pay'deki ödeme yöntemleri ve adresler şifrelenmez. Jatter'daki tarama geçmişi senkronize edilmez.</translation>
@@ -9742,6 +9748,7 @@ Yüklü yazılımlar, dosyalar, tarayıcınız, cihazın işletim sistemi ve IP 
 <translation id="8418368777570987589">Jatter'da yapay zeka</translation>
 <translation id="8485347637183449228">Koyu</translation>
 <translation id="8520281386849436045">Desteklenmeyen Jatter uygulamaları hakkında daha fazla bilgi edinin</translation>
+<translation id="8547533567637633709">Jatter'un sizin adınıza gezinmesine izin verin</translation>
 <translation id="8566528324820161129">Microsoft SharePoint ve OneDrive'daki en son etkinliğinize kolayca geri dönmenizi sağlayacak önerilen dosyaları görüyorsunuz.
         <ph name="BREAK" />
         <ph name="BREAK" />
@@ -9763,5 +9770,6 @@ Yüklü yazılımlar, dosyalar, tarayıcınız, cihazın işletim sistemi ve IP 
 <translation id="9133711416320230922">Jatter Uygulamalarının eski sürümleri Aralık 2022'den sonra Mac cihazlarda açılmayacaktır. Yeni sürüme güncellemek veya bu uygulamayı kaldırmak için yöneticinizle iletişime geçin.</translation>
 <translation id="945453240230631788">Tema, varsayılan Jatter temasına güncellendi</translation>
 <translation id="968313571859608998">Belirli bir sitede veya Jatter'un bir bölümünde arama yapmak için ilgili kısayolu adres çubuğuna yazdıktan sonra tercih ettiğiniz klavye kısayoluna basın.</translation>
+<translation id="992880321364257636">Geçiş yapmak için Jatter'un yeniden başlatılması gerekir.</translation>
 <!-- JATTER END -->
 </translationbundle>

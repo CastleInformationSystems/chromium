@@ -9623,6 +9623,7 @@ This can include information about installed software, files, your browser, the 
 <translation id="1210408249244585551">Get Jatter's strongest security</translation>
 <translation id="1250925384032505794">To save your password to Password Manager, click the key</translation>
 <translation id="1373920417972778491">To use Password Manager with macOS Keychain, relaunch Jatter and allow Keychain access. Your tabs will reopen after relaunching.</translation>
+<translation id="1398819543065060183">Use this shortcut outside of Jatter</translation>
 <translation id="1408424856066664354">Not from Jatter Web Store.</translation>
 <translation id="1434576597265838244">The selected data has been removed from Jatter and synced devices. Your Google Account may have other forms of browsing history such as searches and activity from other Google services at <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" />.</translation>
 <translation id="1599104992885099253">Create an alphanumeric recovery PIN for Password Manager</translation>
@@ -9651,6 +9652,7 @@ This can include information about installed software, files, your browser, the 
 <translation id="2485776874686424322">Jatter’s strongest security does more to protect you against dangerous websites, downloads and extensions</translation>
 <translation id="2507295425569780930">Remove your home address from Jatter autofill?</translation>
 <translation id="2545195394210248852">Jatter for Testing v<ph name="BROWSER_VERSION" /> is only for automated testing. For regular browsing, use a standard version of Jatter that updates automatically.</translation>
+<translation id="2593931635842927546">Anybody with access to your Gemini apps could control your Jatter browser.</translation>
 <translation id="263128635831875590">Extensions are add-ons to Jatter that can help you stay organised, simplify tasks and customise your browsing</translation>
 <translation id="2746994204179541298">Search tools</translation>
 <translation id="2751325613740026489">This extension violates the Jatter Web Store policy.</translation>
@@ -9678,6 +9680,7 @@ You have # more compromised passwords. Password Manager recommends checking thes
 <translation id="3369448265379599209">Discover enhanced protection to get Jatter's highest level of security for downloads</translation>
 <translation id="3378444662135202059">Jatter needs help changing your password</translation>
 <translation id="3447544291381081918">Customise your browser even more with extensions from the <ph name="BEGIN_LINK1" />Jatter Web Store<ph name="END_LINK1" /></translation>
+<translation id="3457911311644238510">Get the best of Google AI. Pin Gemini to your toolbar for easy access or open it at any time from the Jatter menu.</translation>
 <translation id="3483171970783747369">Jatter is being controlled by automated test software</translation>
 <translation id="3511642839464563239">Jatter tip</translation>
 <translation id="3547084041104711763">Can't reach Password Manager</translation>
@@ -9724,6 +9727,7 @@ You have # more compromised passwords. Password Manager recommends checking thes
 <translation id="4823922329987868285">Download PDF files instead of automatically opening them in Jatter</translation>
 <translation id="4909848106210035004">Jatter was updated</translation>
 <translation id="4923847194953252459">A site that you visit can save a small amount of info with Jatter, mainly to validate that you're not a bot</translation>
+<translation id="4934314312404832925">Your organisation has updated policies and requires you to relaunch Jatter to continue using Gemini Enterprise in Chrome</translation>
 <translation id="4949006391524401372">This extension has been disabled by enterprise policy because it is no longer available on the Web Store.</translation>
 <translation id="5026663555059905120">To create this passkey with Password Manager, verify that it's you</translation>
 <translation id="5139252708149565179">Jatter makes PDFs better</translation>
@@ -9768,6 +9772,7 @@ You have # more compromised passwords. Password Manager recommends checking thes
 <translation id="7105797926520356314">You have Jatter's strongest security against dangerous websites, downloads and extensions</translation>
 <translation id="7121665275024722545">To save memory, Jatter removed some content</translation>
 <translation id="7198045268433762141">To share, join, and collaborate in tab groups, open settings and turn on Allow Jatter sign-in</translation>
+<translation id="7202360212901080946">Jatter is made possible by the Chromium open-source project and other <ph name="BEGIN_HIGHLIGHT" />open-source<ph name="END_HIGHLIGHT" /> software.</translation>
 <translation id="7254806808222796864"><ph name="FILENAME" /> may be dangerous. Add a password if you want Jatter to verify it or you can download it directly.</translation>
 <translation id="7266534560956188919">Sends an obfuscated portion of the URL to Google through a privacy server that hides your IP address. If a site tries to steal your password, or when you download a harmful file, Jatter may also send URLs, including bits of page content, to Google.</translation>
 <translation id="7301533237762923855">Off • This extension violates the Web Store policy</translation>
@@ -9780,6 +9785,7 @@ You have # more compromised passwords. Password Manager recommends checking thes
 <translation id="778539601824871508">In Password Manager for <ph name="ACCOUNT" /></translation>
 <translation id="7807391472119003224">You have Jatter's strongest security</translation>
 <translation id="7870508151999878913">Jatter panels</translation>
+<translation id="7928527766548593184">Gemini can only use auto browse on this device if the device is awake and Jatter is running.</translation>
 <translation id="7969585368843629592">Relaunch Jatter</translation>
 <translation id="7970407206985139925">{NUM_EXTENSIONS,plural, =1{Remove or replace it with similar extensions from the <ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" />.}other{Remove or replace them with similar extensions from the <ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" />}}</translation>
 <translation id="7978464354593862733">Jatter is verifying the installation bundle</translation>
@@ -9790,6 +9796,7 @@ You have # more compromised passwords. Password Manager recommends checking thes
 <translation id="8418368777570987589">AI in Jatter</translation>
 <translation id="8485347637183449228">Dark</translation>
 <translation id="8520281386849436045">Learn more about unsupported Jatter Apps</translation>
+<translation id="8547533567637633709">Let Jatter browse for you</translation>
 <translation id="8566528324820161129">You're seeing suggested files to help you easily get back to your most recent activity in Microsoft SharePoint and OneDrive.
         <ph name="BREAK" />
         <ph name="BREAK" />
@@ -9814,5 +9821,6 @@ You have # more compromised passwords. Password Manager recommends checking thes
 <translation id="9133877508558459162">On • This extension violates the Web Store policy</translation>
 <translation id="945453240230631788">Theme updated to Default Jatter</translation>
 <translation id="968313571859608998">To search a specific site or part of Jatter, type its shortcut in the address bar, followed by your preferred keyboard shortcut.</translation>
+<translation id="992880321364257636">Switching requires relaunching Jatter.</translation>
 <!-- JATTER END -->
 </translationbundle>

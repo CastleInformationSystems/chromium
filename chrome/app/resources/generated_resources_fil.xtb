@@ -9627,6 +9627,7 @@ Puwedeng kasama rito ang impormasyon tungkol sa naka-install na software, mga fi
 <translation id="1210408249244585551">Kunin ang pinakamahusay na seguridad ng Jatter</translation>
 <translation id="1250925384032505794">Para i-save ang iyong password sa Password Manager, i-click ang key</translation>
 <translation id="1373920417972778491">Para magamit ang Password Manager sa macOS Keychain, ilunsad ulit ang Jatter at payagan ang access sa Keychain. Bubukas ulit ang iyong mga tab pagkatapos malunsad ulit.</translation>
+<translation id="1398819543065060183">Gamitin ang shortcut na ito sa labas ng Jatter</translation>
 <translation id="1408424856066664354">Hindi mula sa Jatter Web Store.</translation>
 <translation id="1434576597265838244">Inalis sa Jatter at sa mga naka-sync na device ang napiling data. Maaaring may iba pang anyo ng history ng pag-browse ang iyong Google Account tulad ng mga paghahanap at aktibidad mula sa iba pang serbisyo ng Google sa <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" />.</translation>
 <translation id="1599104992885099253">Gumawa ng alphanumeric na PIN sa pag-recover para sa Password Manager</translation>
@@ -9655,6 +9656,7 @@ Puwedeng kasama rito ang impormasyon tungkol sa naka-install na software, mga fi
 <translation id="2485776874686424322">Marami pang ginagawa ang pinakamalakas na seguridad ng Jatter para maprotektahan ka laban sa mga mapanganib na website, download, at extension</translation>
 <translation id="2507295425569780930">Alisin ang iyong address ng tahanan sa autofill sa Jatter?</translation>
 <translation id="2545195394210248852">Ang Jatter for Testing v<ph name="BROWSER_VERSION" /> ay para lang sa naka-automate na pagsubok. Para sa regular na pag-browse, gumamit ng standard na bersyon ng Jatter na awtomatikong nag-a-update.</translation>
+<translation id="2593931635842927546">Puwedeng kontrolin ng sinumang may access sa iyong mga Gemini app ang Jatter browser mo.</translation>
 <translation id="263128635831875590">Ang mga extension ay mga add-on sa Jatter na makakatulong sa iyong manatiling organisado, padaliin ang mga gawain, at i-customize ang pag-browse mo</translation>
 <translation id="2746994204179541298">Mga tool sa paghahanap</translation>
 <translation id="2751325613740026489">Lumalabag ang extension na ito sa patakaran ng Jatter Web Store.</translation>
@@ -9684,6 +9686,7 @@ May # ka pang nakompromisong password. Inirerekomenda ng Password Manager na tin
 <translation id="3369448265379599209">Alamin ang pinaigting na proteksyon para makuha ang pinakamataas na level ng seguridad ng Jatter para sa mga pag-download</translation>
 <translation id="3378444662135202059">Kailangan ng Jatter ng tulong sa pagpapalit ng iyong password</translation>
 <translation id="3447544291381081918">I-customize pa ang iyong browser gamit ang mga extension mula sa <ph name="BEGIN_LINK1" />Jatter Web Store<ph name="END_LINK1" /></translation>
+<translation id="3457911311644238510">Sulitin ang Google AI. I-pin ang Gemini sa iyong toolbar para sa madaling pag-access, o buksan ito anumang oras mula sa menu ng Jatter.</translation>
 <translation id="3483171970783747369">Kinokontrol ang Jatter ng naka-automate na software na pang-test</translation>
 <translation id="3511642839464563239">Tip sa Jatter</translation>
 <translation id="3547084041104711763">Hindi makakonekta sa Password Manager</translation>
@@ -9730,6 +9733,7 @@ May # ka pang nakompromisong password. Inirerekomenda ng Password Manager na tin
 <translation id="4823922329987868285">I-download ang mga PDF file sa halip na awtomatikong buksan ang mga ito sa Jatter</translation>
 <translation id="4909848106210035004">Na-update ang Jatter</translation>
 <translation id="4923847194953252459">Puwedeng mag-save ng kaunting impormasyon sa Jatter ang isang site na binibisita mo, para lang ma-validate na hindi ka bot</translation>
+<translation id="4934314312404832925">Nag-update ng mga patakaran ang iyong organisasyon at nire-require ka nitong ilunsad ulit ang Chrome para patuloy na magamit ang Gemini Enterprise sa Chrome</translation>
 <translation id="4949006391524401372">Na-disable ng patakaran sa enterprise ang extension na ito dahil hindi na ito available sa Web Store.</translation>
 <translation id="5026663555059905120">Para magawa ang passkey na ito gamit ang Password Manager, i-verify na ikaw ito</translation>
 <translation id="5139252708149565179">Pinapahusay ng Jatter ang mga PDF</translation>
@@ -9774,6 +9778,7 @@ May # ka pang nakompromisong password. Inirerekomenda ng Password Manager na tin
 <translation id="7105797926520356314">Nasa iyo ang pinakamaigting na seguridad ng Jatter laban sa mga mapanganib na website, download, at extension</translation>
 <translation id="7121665275024722545">Para makatipid ng memory, nag-alis ang Jatter ng ilang content</translation>
 <translation id="7198045268433762141">Para mag-share ng, sumali sa, at mag-collaborate sa mga grupo ng tab, buksan ang mga setting at i-on ang Payagan ang pag-sign in sa Jatter</translation>
+<translation id="7202360212901080946">Nagiging posible ang Jatter sa pamamagitan ng open source na proyektong Chromium at iba pang <ph name="BEGIN_HIGHLIGHT" />open source<ph name="END_HIGHLIGHT" /> na software.</translation>
 <translation id="7254806808222796864">Posibleng mapanganib ang <ph name="FILENAME" />. Magdagdag ng password kung gusto mong i-verify ito ng Jatter o puwede mo itong i-download nang direkta.</translation>
 <translation id="7266534560956188919">Magpapadala ng na-obfuscate na bahagi ng URL sa Google sa pamamagitan ng server ng privacy na nagha-hide ng iyong IP address. Kung susubukan ng site na nakawin ang iyong password, o kapag nag-download ka ng mapaminsalang file, posible ring magpadala ang Jatter sa Google ng mga URL, kabilang ang ilang content ng page</translation>
 <translation id="7301533237762923855">Naka-off • Lumalabag ang extension na ito sa patakaran ng Web Store</translation>
@@ -9786,6 +9791,7 @@ May # ka pang nakompromisong password. Inirerekomenda ng Password Manager na tin
 <translation id="778539601824871508">Sa Password Manager para sa <ph name="ACCOUNT" /></translation>
 <translation id="7807391472119003224">Ginagamit mo ang pinakamaigting na seguridad ng Jatter</translation>
 <translation id="7870508151999878913">Mga Panel ng Jatter</translation>
+<translation id="7928527766548593184">Magagamit lang ng Gemini ang awtomatikong pag-browse sa device na ito kung nakabukas ang device at tumatakbo ang Jatter.</translation>
 <translation id="7969585368843629592">Muling ilunsad ang Jatter</translation>
 <translation id="7970407206985139925">{NUM_EXTENSIONS,plural, =1{Alisin o palitan ito ng mga katulad na extension mula sa <ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" />.}one{Alisin o palitan ang mga ito ng mga katulad na extension mula sa <ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" />}other{Alisin o palitan ang mga ito ng mga katulad na extension mula sa <ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" />}}</translation>
 <translation id="7978464354593862733">Vine-verify ng Jatter ang bundle ng pag-install</translation>
@@ -9796,6 +9802,7 @@ May # ka pang nakompromisong password. Inirerekomenda ng Password Manager na tin
 <translation id="8418368777570987589">AI sa Jatter</translation>
 <translation id="8485347637183449228">Madilim</translation>
 <translation id="8520281386849436045">Matuto pa tungkol sa mga hindi sinusuportahang Jatter app</translation>
+<translation id="8547533567637633709">Hayaan ang Jatter na mag-browse para sa iyo</translation>
 <translation id="8566528324820161129">Nakikita mo ang mga iminumungkahing file para madali mong mabalikan ang iyong pinakakamakailang aktibidad sa Microsoft SharePoint at OneDrive.
         <ph name="BREAK" />
         <ph name="BREAK" />
@@ -9820,5 +9827,6 @@ May # ka pang nakompromisong password. Inirerekomenda ng Password Manager na tin
 <translation id="9133877508558459162">Naka-on • Lumalabag ang extension na ito sa patakaran ng Web Store</translation>
 <translation id="945453240230631788">In-update ang tema sa Default na Jatter</translation>
 <translation id="968313571859608998">Para maghanap sa partikular na site o bahagi ng Jatter, i-type ang shortcut nito sa address bar, kasunod ang iyong gustong keyboard shortcut.</translation>
+<translation id="992880321364257636">Nire-require sa paglipat na ilunsad ulit ang Jatter.</translation>
 <!-- JATTER END -->
 </translationbundle>

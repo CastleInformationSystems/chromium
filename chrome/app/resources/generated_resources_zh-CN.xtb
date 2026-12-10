@@ -9600,6 +9600,7 @@
 <translation id="1185390929409005798">自 2025 年 7 月起，Jatter 应用已停止在 ChromeOS 设备上运行。请考虑使用其他应用。</translation>
 <translation id="1210408249244585551">获享 Jatter 最强大的安全保护</translation>
 <translation id="1373920417972778491">若要将密码管理工具与 macOS 钥匙串搭配使用，请重新启动 Jatter 并允许访问钥匙串。您的标签页会在重新启动后重新打开。</translation>
+<translation id="1398819543065060183">在 Jatter 之外使用此快捷键</translation>
 <translation id="1408424856066664354">并非来自 Jatter 应用商店。</translation>
 <translation id="1434576597265838244">系统已从 Jatter 和同步的设备中移除了您所选的数据。不过，您的 Google 账号在 <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" /> 上可能还有其他形式的浏览记录（例如，在其他 Google 服务中的搜索记录和活动记录）。</translation>
 <translation id="1761418886209624091">重置设置？</translation>
@@ -9620,6 +9621,7 @@
 <translation id="2485776874686424322">Jatter 强大的安全防护功能有助于保护您免受危险的网站、下载内容和扩展程序的侵害</translation>
 <translation id="2507295425569780930">要从 Jatter 自动填充中移除住址吗？</translation>
 <translation id="2545195394210248852">Jatter 测试版 v<ph name="BROWSER_VERSION" /> 仅适用于自动测试。若要进行常规浏览，请使用可自动更新的标准版 Jatter。</translation>
+<translation id="2593931635842927546">任何有权访问您的 Gemini 应用的用户都能控制您的 Jatter 浏览器。</translation>
 <translation id="263128635831875590">扩展程序是 Jatter 的插件，可帮助您保持井然有序、简化任务和自定义浏览体验</translation>
 <translation id="2746994204179541298">搜索工具</translation>
 <translation id="2751325613740026489">此扩展程序违反了 Jatter 应用商店政策。</translation>
@@ -9642,6 +9644,7 @@
 <translation id="3369448265379599209">了解增强型保护，为下载内容提供最高级别的 Jatter 安全防护</translation>
 <translation id="3378444662135202059">Jatter 需要您协助更改密码</translation>
 <translation id="3447544291381081918">使用 <ph name="BEGIN_LINK1" />Jatter 应用商店<ph name="END_LINK1" />中的扩展程序进一步自定义您的浏览器</translation>
+<translation id="3457911311644238510">尽享 Google AI 的强大功能。将 Gemini 固定到工具栏，即可轻松访问；或者随时从 Jatter 菜单中打开 Gemini。</translation>
 <translation id="3483171970783747369">自动测试软件正在控制 Jatter</translation>
 <translation id="3511642839464563239">Jatter 小窍门</translation>
 <translation id="3623874223136841757">Jatter 刚刚阻止了下载某个危险文件。借助增强型保护功能，您可以获享更强大的安全保护。</translation>
@@ -9679,6 +9682,7 @@
 <translation id="4823922329987868285">下载 PDF 文件，而不是在 Jatter 中自动打开它们</translation>
 <translation id="4909848106210035004">Jatter 已更新</translation>
 <translation id="4923847194953252459">您访问的网站可将少量信息保存在 Jatter 中，主要用于验证您不是机器人</translation>
+<translation id="4934314312404832925">您的组织已更新政策，要求您重新启动 Chrome 才能继续在 Chrome 中使用 Gemini Enterprise</translation>
 <translation id="5139252708149565179">Jatter 让 PDF 文件的使用体验更佳</translation>
 <translation id="5148006457714230585">Jatter 浏览器内存不足或因其他原因网页进程终止。要继续，请重新加载或转到其他网页。</translation>
 <translation id="5152081214682197718">您可在 Jatter 应用商店中找到较旧的色彩</translation>
@@ -9717,6 +9721,7 @@
 <translation id="7105797926520356314">Jatter 正在为您提供极强大的安全保护，帮助您防范危险的网站、下载内容和扩展程序</translation>
 <translation id="7121665275024722545">为节省内存，Jatter 移除了部分内容</translation>
 <translation id="7198045268433762141">如需分享、加入标签页分组并在其中协作，请打开“设置”并开启“允许登录 Jatter”</translation>
+<translation id="7202360212901080946">Jatter 的诞生离不开 Chromium 开源项目以及其他<ph name="BEGIN_HIGHLIGHT" />开源<ph name="END_HIGHLIGHT" />软件。</translation>
 <translation id="7254806808222796864"><ph name="FILENAME" /> 可能含有危险内容。如果您想让 Jatter 验证该文件，请添加密码；或者您也可以直接下载该文件。</translation>
 <translation id="7266534560956188919">通过可隐藏 IP 地址的隐私保护服务器将经过混淆处理的网址片段发送给 Google。如果某个网站企图窃取您的密码，或者您下载了有害的文件，Jatter 可能还会将相应网址连同少量网页内容发送给 Google。</translation>
 <translation id="7310422217257945801">2022 年 12 月之后，多款旧版 Jatter 应用将无法开启。您可查看是否有可用的新版本。</translation>
@@ -9725,7 +9730,8 @@
 <translation id="7772022194752379308">已删除 Jatter 数据</translation>
 <translation id="7807391472119003224">您已获享 Jatter 的最强安全保护</translation>
 <translation id="7870508151999878913">Jatter 面板</translation>
-<translation id="7969585368843629592">重新启动 Jatter</translation>
+<translation id="7928527766548593184">仅当此设备处于唤醒状态且 Jatter 正在运行时，Gemini 才能在此设备上使用自动浏览功能。</translation>
+<translation id="7969585368843629592">重启 Jatter</translation>
 <translation id="7978464354593862733">Jatter 正在验证安装包</translation>
 <translation id="8067641145951735763">使用您自己的<ph name="BEGIN_LINK" />同步口令<ph name="END_LINK" />加密已同步的数据。Google Pay 中的付款方式和地址不会加密。Jatter 中的浏览记录不会同步。</translation>
 <translation id="8219950517453934779">2022 年 12 月之后，旧版 Jatter 应用将无法在 Linux 设备上开启。您可查看是否有可用的新版本。</translation>
@@ -9734,6 +9740,7 @@
 <translation id="8418368777570987589">Jatter 中的 AI</translation>
 <translation id="8485347637183449228">深色</translation>
 <translation id="8520281386849436045">详细了解不受支持的 Jatter 应用</translation>
+<translation id="8547533567637633709">让 Jatter 代您浏览</translation>
 <translation id="8566528324820161129">这里显示的是推荐的文件，方便您轻松继续最近在 Microsoft SharePoint 和 OneDrive 中进行的活动。
         <ph name="BREAK" />
         <ph name="BREAK" />
@@ -9755,5 +9762,6 @@
 <translation id="9133711416320230922">2022 年 12 月之后，旧版 Jatter 应用将无法在 Mac 设备上开启。请联系您的管理员以更新到新版本或移除此应用。</translation>
 <translation id="945453240230631788">主题已更新为默认 Jatter 主题</translation>
 <translation id="968313571859608998">若要在某一特定网站或 Jatter 的某个部分中进行搜索，请先在地址栏中输入相应的快捷字词，然后按您的首选键盘快捷键。</translation>
+<translation id="992880321364257636">切换需要重新启动 Jatter。</translation>
 <!-- JATTER END -->
 </translationbundle>

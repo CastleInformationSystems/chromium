@@ -9601,6 +9601,7 @@ Op <ph name="BEGIN_LINK2" />policies.google.com<ph name="END_LINK2" /> vind je m
 <translation id="1185390929409005798">Jatter-apps worden vanaf juli 2025 niet meer uitgevoerd op ChromeOS-apparaten. Overweeg een alternatieve app.</translation>
 <translation id="1210408249244585551">Gebruik het hoogste beveiligingsniveau van Jatter</translation>
 <translation id="1373920417972778491">Als je Wachtwoordmanager wilt gebruiken met macOS-sleutelhanger, herstart je Jatter en sta je sleutelhangertoegang toe. Je tabbladen worden opnieuw geopend na de herstart.</translation>
+<translation id="1398819543065060183">Deze sneltoets buiten Jatter gebruiken</translation>
 <translation id="1408424856066664354">Niet via de Jatter Web Store.</translation>
 <translation id="1434576597265838244">De geselecteerde gegevens zijn verwijderd uit Jatter en van gesynchroniseerde apparaten. Voor je Google-account kunnen andere vormen van browsegeschiedenis (zoals zoekopdrachten en activiteit uit andere Google-services) beschikbaar zijn via <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" />.</translation>
 <translation id="1761418886209624091">Instellingen resetten?</translation>
@@ -9622,6 +9623,7 @@ Op <ph name="BEGIN_LINK2" />policies.google.com<ph name="END_LINK2" /> vind je m
 <translation id="2485776874686424322">De krachtigste beveiliging van Jatter doet meer om je te beschermen tegen gevaarlijke websites, downloads en extensies</translation>
 <translation id="2507295425569780930">Je woonadres verwijderen uit automatisch invullen in Jatter?</translation>
 <translation id="2545195394210248852">Jatter for Testing v<ph name="BROWSER_VERSION" /> is alleen voor geautomatiseerde tests. Gebruik de standaardversie van Jatter die automatisch wordt geüpdatet voor normaal browsen.</translation>
+<translation id="2593931635842927546">Iedereen met toegang tot je Gemini-apps kan je Jatter-browser bedienen.</translation>
 <translation id="263128635831875590">Extensies zijn add-ons voor Jatter waarmee je georganiseerd blijft, taken vereenvoudigt en je browsen kunt aanpassen</translation>
 <translation id="2746994204179541298">Zoekhulpmiddelen</translation>
 <translation id="2751325613740026489">Deze extensie schendt het beleid voor de Jatter Web Store.</translation>
@@ -9644,6 +9646,7 @@ Je kunt instellingen beheren via het kaartmenu of meer opties bekijken in het ge
 <translation id="3369448265379599209">Ontdek Geoptimaliseerde beveiliging voor het hoogste beveiligingsniveau van Jatter voor downloads</translation>
 <translation id="3378444662135202059">Jatter heeft hulp nodig om je wachtwoord te wijzigen</translation>
 <translation id="3447544291381081918">Pas je browser verder aan met extensies uit de <ph name="BEGIN_LINK1" />Jatter Web Store<ph name="END_LINK1" /></translation>
+<translation id="3457911311644238510">Gebruik het beste van de AI van Google. Zet Gemini vast op je werkbalk voor snelle toegang of open het op elk moment via het Jatter-menu.</translation>
 <translation id="3483171970783747369">Jatter wordt beheerd door geautomatiseerde testsoftware.</translation>
 <translation id="3511642839464563239">Jatter-tip</translation>
 <translation id="3623874223136841757">Jatter heeft zojuist het downloaden van een gevaarlijk bestand geblokkeerd. Krijg nog betere bescherming met Geoptimaliseerde beveiliging.</translation>
@@ -9683,6 +9686,7 @@ Je kunt instellingen beheren via het kaartmenu of meer opties bekijken in het ge
 <translation id="4823922329987868285">Download pdf-bestanden in plaats van ze automatisch te openen in Jatter</translation>
 <translation id="4909848106210035004">Jatter-update voltooid</translation>
 <translation id="4923847194953252459">Een site die je bezoekt, kan een kleine hoeveelheid informatie opslaan in Jatter, voornamelijk om te bevestigen dat je geen bot bent</translation>
+<translation id="4934314312404832925">Je organisatie heeft beleidsregels aangepast en vereist dat je Jatter herstart om Gemini Enterprise in Chrome te blijven gebruiken</translation>
 <translation id="4949006391524401372">Deze extensie is uitgezet op basis van bedrijfsbeleid omdat de extensie niet meer beschikbaar is in de Web Store.</translation>
 <translation id="5139252708149565179">Jatter maakt pdf's beter</translation>
 <translation id="5148006457714230585">Jatter beschikt over onvoldoende geheugen of het webpaginaproces is om een andere reden beëindigd. Laad de pagina opnieuw of ga naar een andere pagina om door te gaan.</translation>
@@ -9724,6 +9728,7 @@ Je kunt instellingen op deze kaart altijd beheren of meer opties bekijken in het
 <translation id="7105797926520356314">Je hebt de krachtigste beveiliging van Jatter tegen gevaarlijke websites, downloads en extensies</translation>
 <translation id="7121665275024722545">Jatter heeft wat content verwijderd om geheugen te besparen</translation>
 <translation id="7198045268433762141">Als je tabbladgroepen wilt delen, eraan deelnemen en eraan wilt samenwerken in tabbladgroepen, open je de instellingen en zet je Inloggen bij Jatter toestaan aan</translation>
+<translation id="7202360212901080946">Jatter wordt mogelijk gemaakt door het opensource-project Chromium en andere <ph name="BEGIN_HIGHLIGHT" />opensource<ph name="END_HIGHLIGHT" />-software.</translation>
 <translation id="7254806808222796864"><ph name="FILENAME" /> is misschien gevaarlijk. Voeg een wachtwoord toe als je wilt dat Jatter het verifieert. Je kunt het bestand ook rechtstreeks downloaden.</translation>
 <translation id="7266534560956188919">Stuurt een geobfusceerd gedeelte van de URL naar Google via een privacyserver die je IP-adres verbergt. Als een site je wachtwoord probeert te stelen of als je een schadelijk bestand downloadt, kan Jatter ook URL's, inclusief delen van de paginacontent, naar Google sturen.</translation>
 <translation id="7301533237762923855">Uit • Deze extensie schendt het beleid voor de Web Store</translation>
@@ -9734,6 +9739,7 @@ Je kunt instellingen op deze kaart altijd beheren of meer opties bekijken in het
 <translation id="7772022194752379308">Verwijderde Jatter-gegevens</translation>
 <translation id="7807391472119003224">Je hebt de krachtigste beveiliging van Jatter</translation>
 <translation id="7870508151999878913">Jatter-deelvensters</translation>
+<translation id="7928527766548593184">Gemini kan automatisch browsen alleen gebruiken op dit apparaat als het apparaat aanstaat en Jatter actief is.</translation>
 <translation id="7969585368843629592">Jatter opnieuw starten</translation>
 <translation id="7970407206985139925">{NUM_EXTENSIONS,plural, =1{Verwijder de extensie of vervang deze door een vergelijkbare extensie uit de <ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" />.}other{Verwijder de extensies of vervang ze door vergelijkbare extensies uit de <ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" />}}</translation>
 <translation id="7978464354593862733">Jatter verifieert de installatiebundel</translation>
@@ -9744,6 +9750,7 @@ Je kunt instellingen op deze kaart altijd beheren of meer opties bekijken in het
 <translation id="8418368777570987589">AI in Jatter</translation>
 <translation id="8485347637183449228">Donker</translation>
 <translation id="8520281386849436045">Meer informatie over niet-ondersteunde Jatter-apps</translation>
+<translation id="8547533567637633709">Laat Jatter voor je browsen</translation>
 <translation id="8566528324820161129">Je ziet voorgestelde bestanden zodat je makkelijk terug kunt gaan naar je meest recente activiteit in Microsoft SharePoint en OneDrive.
         <ph name="BREAK" />
 <ph name="BREAK" />
@@ -9766,5 +9773,6 @@ Je kunt instellingen beheren via het kaartmenu of meer opties bekijken in het ge
 <translation id="9133877508558459162">Aan • Deze extensie schendt het beleid voor de Web Store</translation>
 <translation id="945453240230631788">Thema geüpdatet naar Jatter-standaard</translation>
 <translation id="968313571859608998">Als je een specifieke site of een deel van Jatter wilt doorzoeken, typ je de bijbehorende snelkoppeling in de adresbalk gevolgd door de gewenste sneltoets.</translation>
+<translation id="992880321364257636">Als je wilt overschakelen, moet je Jatter herstarten.</translation>
 <!-- JATTER END -->
 </translationbundle>

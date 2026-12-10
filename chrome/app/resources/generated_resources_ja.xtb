@@ -9602,6 +9602,7 @@
 <translation id="1185390929409005798">Jatter アプリは 2025 年 7 月以降 ChromeOS デバイスで使用できなくなりました。別のアプリをご検討ください。</translation>
 <translation id="1210408249244585551">Jatter の最強の保護機能を利用</translation>
 <translation id="1373920417972778491">macOS キーチェーンでパスワード マネージャーを使用するには、Jatter を再起動してキーチェーンへのアクセスを許可してください。再起動すると、タブが再度開きます。</translation>
+<translation id="1398819543065060183">Jatter 以外でこのショートカットを使用する</translation>
 <translation id="1408424856066664354">Jatter ウェブストア以外の場所からインストールされました。</translation>
 <translation id="1434576597265838244">選択したデータが Jatter から削除され、同期されたデバイスからも削除されました。他の Google サービスでの検索や操作など、Google アカウントの他の形式の閲覧履歴が <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" /> に残ることがあります。</translation>
 <translation id="1761418886209624091">設定をリセットしますか？</translation>
@@ -9621,6 +9622,7 @@
 <translation id="2485776874686424322">Jatter の最高水準のセキュリティで、危険なウェブサイト、ダウンロード、拡張機能から保護します</translation>
 <translation id="2507295425569780930">Jatter の自動入力から自宅の住所を削除しますか？</translation>
 <translation id="2545195394210248852">Jatter for Testing v<ph name="BROWSER_VERSION" /> は、自動テスト専用です。通常のブラウジングには、自動的に更新される標準版の Jatter をご使用ください。</translation>
+<translation id="2593931635842927546">Gemini アプリにアクセスできるすべてのユーザーが Jatter ブラウザを操作できます。</translation>
 <translation id="263128635831875590">拡張機能は Jatter に追加できるアドオンで、情報を整理したり、タスクを簡素化したり、ブラウジング環境をカスタマイズしたりできます</translation>
 <translation id="2746994204179541298">検索ツール</translation>
 <translation id="2751325613740026489">この拡張機能は Jatter ウェブストアのポリシーに違反しています。</translation>
@@ -9643,6 +9645,7 @@
 <translation id="3369448265379599209">Jatter の最高レベルのセキュリティでダウンロードを保護する保護強化機能について確認する</translation>
 <translation id="3378444662135202059">パスワード変更の操作が必要です</translation>
 <translation id="3447544291381081918"><ph name="BEGIN_LINK1" />Jatter ウェブストア<ph name="END_LINK1" />の拡張機能でブラウザをさらにカスタマイズできます</translation>
+<translation id="3457911311644238510">最先端の Google AI をお試しください。Gemini をツールバーに固定して簡単にアクセスできます。また、Jatter メニューからいつでも開くことができます。</translation>
 <translation id="3483171970783747369">Jatter は自動テスト ソフトウェアによって制御されています</translation>
 <translation id="3511642839464563239">Jatter のヒント</translation>
 <translation id="3623874223136841757">Jatter で危険なファイルのダウンロードがブロックされました。保護強化機能を使用すると。セキュリティを強化できます。</translation>
@@ -9679,6 +9682,7 @@
 <translation id="4823922329987868285">PDF ファイルを Jatter で自動的に開く代わりにダウンロードする</translation>
 <translation id="4909848106210035004">Jatter を更新しました</translation>
 <translation id="4923847194953252459">アクセス先のサイトは、主にあなたが bot でないことを確認する少量の情報を Jatter に保存できます。</translation>
+<translation id="4934314312404832925">組織によってポリシーが更新されたため、Gemini Enterprise in Chrome を引き続き使用するには、Jatter を再起動する必要があります</translation>
 <translation id="5139252708149565179">Jatter で PDF が使いやすく</translation>
 <translation id="5148006457714230585">Jatter のメモリが不足しているか、ウェブページのプロセスが何らかの原因で終了しました。続行するには、ページを再読み込みするか別のページに移動してください。</translation>
 <translation id="5152081214682197718">以前の色は Jatter ウェブストアから入手できます</translation>
@@ -9717,6 +9721,7 @@
 <translation id="7105797926520356314">Jatter の強化されたセキュリティ機能で、危険なウェブサイト、ダウンロード、拡張機能から保護します。</translation>
 <translation id="7121665275024722545">メモリを節約するため、Jatter により一部のコンテンツが削除されました</translation>
 <translation id="7198045268433762141">タブグループの共有、参加、共同作業を行うには、設定を開いて [Jatter へのログインを許可する] をオンにしてください</translation>
+<translation id="7202360212901080946">Jatter は、Chromium オープンソース プロジェクトやその他の<ph name="BEGIN_HIGHLIGHT" />オープンソース<ph name="END_HIGHLIGHT" /> ソフトウェアによって実現しました。</translation>
 <translation id="7254806808222796864"><ph name="FILENAME" /> は危害を及ぼす可能性があります。Jatter でこのファイルをチェックする、もしくは直接ダウンロードするには、パスワードを追加してください。</translation>
 <translation id="7310422217257945801">古いバージョンの Jatter アプリを使用できるのは、2022 年 12 月までです。新しいバージョンが利用可能かどうか確認してみてください。</translation>
 <translation id="7470583050503067969">Jatter を最新の状態に保つ方法の詳細</translation>
@@ -9724,7 +9729,8 @@
 <translation id="7772022194752379308">Jatter データを削除しました</translation>
 <translation id="7807391472119003224">Jatter の最高強度のセキュリティで保護されています</translation>
 <translation id="7870508151999878913">Jatter パネル</translation>
-<translation id="7969585368843629592">Jatter を再起動します</translation>
+<translation id="7928527766548593184">Gemini は、デバイスが起動していて Jatter が実行されている場合にのみ、このデバイスで自動ブラウジングを使用できます。</translation>
+<translation id="7969585368843629592">Jatter の再起動</translation>
 <translation id="7978464354593862733">Jatter がインストールするバンドルを確認しています</translation>
 <translation id="8067641145951735763">同期データを<ph name="BEGIN_LINK" />同期パスフレーズ<ph name="END_LINK" />で暗号化します。Google Pay のお支払い方法と住所は暗号化されません。また、Jatter の閲覧履歴は同期されません。</translation>
 <translation id="8219950517453934779">古いバージョンの Jatter アプリを Linux デバイスで使用できるのは、2022 年 12 月までです。新しいバージョンが利用可能かどうか確認してみてください。</translation>
@@ -9733,6 +9739,7 @@
 <translation id="8418368777570987589">Jatter の AI</translation>
 <translation id="8485347637183449228">ダーク</translation>
 <translation id="8520281386849436045">サポートされていない Jatter アプリの詳細</translation>
+<translation id="8547533567637633709">Jatter のブラウジング サポート</translation>
 <translation id="8566528324820161129">Microsoft SharePoint と OneDrive の最近のアクティビティに簡単にアクセスできるよう、ファイル候補が表示されています。
         <ph name="BREAK" />
         <ph name="BREAK" />
@@ -9753,5 +9760,6 @@
 <translation id="9133711416320230922">古いバージョンの Jatter アプリを Mac デバイスで使用できるのは、2022 年 12 月までです。管理者にお問い合わせのうえ、新しいバージョンに更新するか、アプリを削除してください。</translation>
 <translation id="945453240230631788">テーマが Jatter のデフォルトに更新されました</translation>
 <translation id="968313571859608998">特定のサイトや Jatter のセクションを検索するには、アドレスバーにそれらのショートカットを入力して、設定したキーボード ショートカットを押します。</translation>
+<translation id="992880321364257636">切り替えるには、Jatter を再起動する必要があります。</translation>
 <!-- JATTER END -->
 </translationbundle>

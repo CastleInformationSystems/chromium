@@ -9621,6 +9621,7 @@ Thông tin này có thể bao gồm thông tin về phần mềm đã cài đặ
 <translation id="1185390929409005798">Ứng dụng Jatter đã ngừng chạy trên các thiết bị ChromeOS từ tháng 7 năm 2025. Hãy cân nhắc sử dụng ứng dụng khác.</translation>
 <translation id="1210408249244585551">Lớp bảo mật mạnh nhất của Jatter</translation>
 <translation id="1373920417972778491">Để sử dụng Trình quản lý mật khẩu cùng với macOS Keychain, hãy chạy lại Jatter và cho phép truy cập Keychain. Các thẻ sẽ mở lại sau khi bạn chạy lại Chrome.</translation>
+<translation id="1398819543065060183">Sử dụng phím tắt này bên ngoài Jatter</translation>
 <translation id="1408424856066664354">Không phải từ Cửa hàng Jatter trực tuyến.</translation>
 <translation id="1434576597265838244">Dữ liệu được chọn đã bị xóa khỏi Jatter và các thiết bị được đồng bộ hóa. Tài khoản Google của bạn có thể có các dạng nhật ký duyệt web khác, chẳng hạn như tìm kiếm và hoạt động từ các dịch vụ khác của Google tại <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" />.</translation>
 <translation id="1761418886209624091">Đặt lại chế độ cài đặt</translation>
@@ -9642,6 +9643,7 @@ Thông tin này có thể bao gồm thông tin về phần mềm đã cài đặ
 <translation id="2485776874686424322">Tính năng bảo mật mạnh nhất của Jatter hoạt động hiệu quả hơn giúp bảo vệ bạn khỏi các trang web, nội dung tải xuống và tiện ích nguy hiểm</translation>
 <translation id="2507295425569780930">Xoá địa chỉ nhà riêng của bạn khỏi dữ liệu tự động điền của Jatter?</translation>
 <translation id="2545195394210248852">Jatter for Testing v<ph name="BROWSER_VERSION" /> chỉ dành cho kiểm thử tự động. Để duyệt web bình thường, hãy sử dụng phiên bản Jatter chuẩn có thể tự động cập nhật.</translation>
+<translation id="2593931635842927546">Bất kỳ ai có quyền truy cập vào các ứng dụng Gemini đều có thể kiểm soát trình duyệt Jatter của bạn.</translation>
 <translation id="263128635831875590">Tiện ích là các ứng dụng bổ sung cho Jatter có thể giúp bạn sắp xếp khoa học, đơn giản hoá nhiệm vụ và tuỳ chỉnh trải nghiệm duyệt web</translation>
 <translation id="2746994204179541298">Các công cụ tìm kiếm</translation>
 <translation id="2751325613740026489">Tiện ích này vi phạm chính sách của Cửa hàng Jatter trực tuyến.</translation>
@@ -9664,6 +9666,7 @@ Thông tin này có thể bao gồm thông tin về phần mềm đã cài đặ
 <translation id="3369448265379599209">Khám phá chế độ bảo vệ nâng cao để có được cấp độ bảo mật cao nhất của Jatter đối với nội dung tải xuống</translation>
 <translation id="3378444662135202059">Jatter cần trợ giúp để đổi mật khẩu của bạn</translation>
 <translation id="3447544291381081918">Tuỳ chỉnh trình duyệt cho phù hợp với bạn hơn nữa bằng các tiện ích trên <ph name="BEGIN_LINK1" />Cửa hàng Jatter trực tuyến<ph name="END_LINK1" /></translation>
+<translation id="3457911311644238510">Khai thác tối đa AI của Google. Ghim Gemini vào thanh công cụ để dễ dàng truy cập hoặc mở Gemini bất cứ lúc nào từ trình đơn Jatter.</translation>
 <translation id="3483171970783747369">Jatter đang được phần mềm kiểm tra tự động kiểm soát</translation>
 <translation id="3511642839464563239">Mẹo dùng Jatter</translation>
 <translation id="3623874223136841757">Jatter vừa chặn hành động tải một tệp nguy hiểm xuống. Chế độ bảo vệ nâng cao sẽ mang đến khả năng bảo mật mạnh mẽ hơn nữa.</translation>
@@ -9701,6 +9704,7 @@ Thông tin này có thể bao gồm thông tin về phần mềm đã cài đặ
 <translation id="4823922329987868285">Tải tệp PDF xuống thay vì tự động mở trong Jatter</translation>
 <translation id="4909848106210035004">Jatter đã được cập nhật</translation>
 <translation id="4923847194953252459">Trang web bạn truy cập có thể lưu một lượng nhỏ thông tin với Jatter, chủ yếu để xác thực rằng bạn không phải là bot</translation>
+<translation id="4934314312404832925">Tổ chức của bạn đã cập nhật các chính sách và yêu cầu bạn chạy lại Chrome để tiếp tục sử dụng Gemini Enterprise trong Chrome</translation>
 <translation id="5139252708149565179">Jatter giúp cải thiện tệp PDF</translation>
 <translation id="5148006457714230585">Hoặc Jatter đã hết bộ nhớ hoặc việc xử lý trang web đã bị chấm dứt vì lý do nào đó khác. Để tiếp tục, hãy tải lại hoặc truy cập vào trang khác.</translation>
 <translation id="5152081214682197718">Bạn có thể tìm các màu cũ hơn trong Cửa hàng Jatter trực tuyến</translation>
@@ -9740,6 +9744,7 @@ Thông tin này có thể bao gồm thông tin về phần mềm đã cài đặ
 <translation id="7105797926520356314">Biện pháp bảo mật mạnh mẽ nhất của Jatter sẽ bảo vệ bạn khỏi các trang web, nội dung tải xuống và tiện ích nguy hiểm</translation>
 <translation id="7121665275024722545">Jatter đã xóa một số nội dung để tiết kiệm bộ nhớ</translation>
 <translation id="7198045268433762141">Để chia sẻ, tham gia và cộng tác trong nhóm thẻ, vui lòng mở phần cài đặt rồi bật chế độ Cho phép đăng nhập vào Jatter</translation>
+<translation id="7202360212901080946">Jatter được tạo ra nhờ dự án nguồn mở Chromium và các phần mềm <ph name="BEGIN_HIGHLIGHT" />nguồn mở<ph name="END_HIGHLIGHT" /> khác.</translation>
 <translation id="7254806808222796864"><ph name="FILENAME" /> có thể nguy hiểm. Hãy thêm mật khẩu nếu bạn muốn Jatter xác minh tệp hoặc bạn có thể trực tiếp tải tệp xuống.</translation>
 <translation id="7266534560956188919">Gửi một phần URL đã làm rối mã nguồn đến Google thông qua một máy chủ đảm bảo quyền riêng tư giúp ẩn địa chỉ IP của bạn. Nếu một trang web tìm cách đánh cắp mật khẩu của bạn hoặc nếu bạn tải một tệp gây hại xuống, thì Jatter cũng có thể gửi các URL (bao gồm cả các đoạn nội dung trên trang) cho Google.</translation>
 <translation id="7310422217257945801">Các phiên bản cũ của Ứng dụng Jatter sẽ không mở sau tháng Mười hai năm 2022. Bạn có thể kiểm tra xem liệu đã có phiên bản mới hay chưa theo các bước sau.</translation>
@@ -9748,6 +9753,7 @@ Thông tin này có thể bao gồm thông tin về phần mềm đã cài đặ
 <translation id="7772022194752379308">Đã xoá dữ liệu Jatter</translation>
 <translation id="7807391472119003224">Bạn đang dùng chế độ bảo mật mạnh nhất của Jatter</translation>
 <translation id="7870508151999878913">Bảng điều khiển Jatter</translation>
+<translation id="7928527766548593184">Gemini chỉ có thể dùng tính năng tự động duyệt web trên thiết bị này nếu thiết bị đang ở chế độ bật và Jatter đang chạy.</translation>
 <translation id="7969585368843629592">Chạy lại Jatter</translation>
 <translation id="7978464354593862733">Jatter đang xác minh gói cài đặt</translation>
 <translation id="8067641145951735763">Mã hoá dữ liệu đã đồng bộ hoá bằng <ph name="BEGIN_LINK" />cụm mật khẩu đồng bộ hoá<ph name="END_LINK" /> của riêng bạn. Các địa chỉ và phương thức thanh toán từ Google Pay sẽ không được mã hoá. Nhật ký duyệt web trên Jatter sẽ không đồng bộ hoá.</translation>
@@ -9757,6 +9763,7 @@ Thông tin này có thể bao gồm thông tin về phần mềm đã cài đặ
 <translation id="8418368777570987589">AI trong Jatter</translation>
 <translation id="8485347637183449228">Tối</translation>
 <translation id="8520281386849436045">Tìm hiểu thêm về ứng dụng Jatter không được hỗ trợ</translation>
+<translation id="8547533567637633709">Để Jatter duyệt web giúp bạn</translation>
 <translation id="8566528324820161129">Bạn đang xem các tệp được đề xuất giúp bạn dễ dàng quay lại hoạt động gần đây nhất trong Microsoft SharePoint và OneDrive.
         <ph name="BREAK" />
         <ph name="BREAK" />
@@ -9778,5 +9785,6 @@ Thông tin này có thể bao gồm thông tin về phần mềm đã cài đặ
 <translation id="9133711416320230922">Sau tháng 12 năm 2022, các phiên bản cũ của Ứng dụng Jatter sẽ không mở trên các thiết bị Mac. Hãy liên hệ với quản trị viên để cập nhật lên phiên bản mới hoặc xoá ứng dụng này.</translation>
 <translation id="945453240230631788">Giao diện đã được cập nhật thành Jatter mặc định</translation>
 <translation id="968313571859608998">Để tìm kiếm trong một trang web cụ thể hoặc một phần của Jatter, hãy nhập lối tắt của trang web hoặc phần đó vào thanh địa chỉ, sau đó nhập phím tắt ưu tiên của bạn.</translation>
+<translation id="992880321364257636">Bạn cần chạy lại Jatter để chuyển đổi.</translation>
 <!-- JATTER END -->
 </translationbundle>

@@ -9607,6 +9607,7 @@ Cela peut inclure des informations sur les logiciels installés, les fichiers, v
 <translation id="1185390929409005798">Les applis Jatter ne fonctionneront plus sur les appareils ChromeOS en juillet 2025. Envisagez d'utiliser une autre appli.</translation>
 <translation id="1210408249244585551">Sécurité Jatter renforcée</translation>
 <translation id="1373920417972778491">Pour utiliser le Gestionnaire de mots de passe avec le trousseau macOS, relancez Jatter et autorisez l'accès au trousseau. Vos onglets s'ouvriront alors de nouveau.</translation>
+<translation id="1398819543065060183">Utiliser ce raccourci en dehors de Jatter</translation>
 <translation id="1408424856066664354">Pas depuis le Jatter Web Store</translation>
 <translation id="1434576597265838244">Les données sélectionnées ont été supprimées de Jatter et des appareils synchronisés. Votre compte Google conserve peut-être d'autres formes d'historique de navigation, comme vos recherches ou vos activités via d'autres services Google sur la page <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" />.</translation>
 <translation id="1761418886209624091">Réinitialiser les paramètres ?</translation>
@@ -9628,6 +9629,7 @@ Cela peut inclure des informations sur les logiciels installés, les fichiers, v
 <translation id="2485776874686424322">La fonctionnalité de sécurité la plus forte de Jatter vous protège davantage contre les téléchargements, les extensions et les sites Web malveillants</translation>
 <translation id="2507295425569780930">Supprimer l'adresse de votre domicile de la saisie automatique Jatter ?</translation>
 <translation id="2545195394210248852">Jatter for Testing v<ph name="BROWSER_VERSION" /> est réservé aux tests automatisés. Pour une navigation normale, utilisez une version standard de Jatter qui se met à jour automatiquement.</translation>
+<translation id="2593931635842927546">Toute personne ayant accès à vos applis Gemini pourrait contrôler votre navigateur Jatter.</translation>
 <translation id="263128635831875590">Les extensions sont des modules complémentaires de Jatter qui peuvent vous aider à rester organisé, à simplifier les tâches et à personnaliser votre navigation</translation>
 <translation id="2746994204179541298">Outils de recherche</translation>
 <translation id="2751325613740026489">Cette extension ne respecte pas les règles du Jatter Web Store.</translation>
@@ -9650,6 +9652,7 @@ Cela peut inclure des informations sur les logiciels installés, les fichiers, v
 <translation id="3369448265379599209">Découvrir la protection renforcée pour bénéficier du plus haut niveau de sécurité de Jatter pour les téléchargements</translation>
 <translation id="3378444662135202059">Jatter a besoin d'aide pour modifier votre mot de passe</translation>
 <translation id="3447544291381081918">Personnalisez davantage votre navigateur avec des extensions du <ph name="BEGIN_LINK1" />Jatter Web Store<ph name="END_LINK1" /></translation>
+<translation id="3457911311644238510">Profitez du meilleur de l'IA de Google. Épinglez Gemini à votre barre d'outils pour y accéder facilement, ou ouvrez-le à tout moment depuis le menu Jatter.</translation>
 <translation id="3483171970783747369">Jatter est contrôlé par un logiciel de test automatisé</translation>
 <translation id="3511642839464563239">Astuce Jatter</translation>
 <translation id="3623874223136841757">Jatter vient de bloquer le téléchargement d'un fichier dangereux. Bénéficiez d'un niveau de sécurité encore plus élevé grâce à la protection renforcée.</translation>
@@ -9687,6 +9690,7 @@ Cela peut inclure des informations sur les logiciels installés, les fichiers, v
 <translation id="4823922329987868285">Télécharger les fichiers PDF au lieu de les ouvrir automatiquement dans Jatter</translation>
 <translation id="4909848106210035004">Jatter a été mis à jour</translation>
 <translation id="4923847194953252459">Un site auquel vous accédez peut enregistrer une petite quantité d'informations dans Jatter, principalement pour confirmer que vous n'êtes pas un robot</translation>
+<translation id="4934314312404832925">Votre organisation a mis à jour ses règles et vous demande de relancer Chrome pour que vous puissiez continuer à utiliser Gemini Enterprise dans Chrome</translation>
 <translation id="5139252708149565179">Jatter améliore les PDF</translation>
 <translation id="5148006457714230585">Jatter n'avait pas suffisamment de mémoire ou le processus de la page Web a été arrêté pour une autre raison. Pour continuer, actualisez la page ou ouvrez-en une autre.</translation>
 <translation id="5152081214682197718">Vous trouverez les anciennes couleurs sur le Jatter Web Store</translation>
@@ -9726,6 +9730,7 @@ Cela peut inclure des informations sur les logiciels installés, les fichiers, v
 <translation id="7105797926520356314">Vous disposez du niveau de sécurité le plus avancée de Jatter contre les téléchargements, les extensions et les sites Web dangereux</translation>
 <translation id="7121665275024722545">Jatter a supprimé certains contenus afin de libérer de la mémoire</translation>
 <translation id="7198045268433762141">Pour rejoindre des groupes d'onglets, en partager et collaborer dessus, accédez aux paramètres et activez "Autoriser la connexion à Jatter"</translation>
+<translation id="7202360212901080946">Jatter fonctionne grâce au projet Open Source Chromium et à d'autres logiciels <ph name="BEGIN_HIGHLIGHT" />Open Source<ph name="END_HIGHLIGHT" />.</translation>
 <translation id="7254806808222796864"><ph name="FILENAME" /> est peut-être dangereux. Vous pouvez télécharger ce fichier directement ou ajouter un mot de passe si vous souhaitez que Jatter le valide.</translation>
 <translation id="7266534560956188919">Envoie une partie obscurcie de l'URL à Google via un serveur de confidentialité qui masque votre adresse IP. Si un site tente de voler votre mot de passe ou si vous téléchargez un fichier dangereux, Jatter peut également envoyer les URL concernées, y compris des extraits du contenu des pages, à Google.</translation>
 <translation id="7310422217257945801">Les anciennes versions des applis Jatter ne s'ouvriront plus après décembre 2022. Vous pouvez vérifier si une nouvelle version est disponible.</translation>
@@ -9734,6 +9739,7 @@ Cela peut inclure des informations sur les logiciels installés, les fichiers, v
 <translation id="7772022194752379308">Données Jatter supprimées</translation>
 <translation id="7807391472119003224">Vous bénéficiez du plus haut niveau de sécurité de Jatter</translation>
 <translation id="7870508151999878913">Panneaux Jatter</translation>
+<translation id="7928527766548593184">Gemini peut uniquement utiliser la navigation automatique sur cet appareil s'il est allumé et si Jatter est en cours d'exécution.</translation>
 <translation id="7969585368843629592">Relancer Jatter</translation>
 <translation id="7978464354593862733">Jatter valide le package d'installation</translation>
 <translation id="8067641145951735763">Chiffrer les données synchronisées avec votre propre <ph name="BEGIN_LINK" />phrase secrète de synchronisation<ph name="END_LINK" />. Les adresses et les modes de paiement Google Pay ne seront pas chiffrés. L'historique de navigation de Jatter ne sera pas synchronisé.</translation>
@@ -9743,6 +9749,7 @@ Cela peut inclure des informations sur les logiciels installés, les fichiers, v
 <translation id="8418368777570987589">IA dans Jatter</translation>
 <translation id="8485347637183449228">Sombre</translation>
 <translation id="8520281386849436045">En savoir plus sur les applis Jatter non compatibles</translation>
+<translation id="8547533567637633709">Laissez Jatter naviguer pour vous</translation>
 <translation id="8566528324820161129">Des fichiers vous sont suggérés pour vous aider à retrouver facilement votre dernière activité dans Microsoft SharePoint et OneDrive.
         <ph name="BREAK" />
         <ph name="BREAK" />
@@ -9764,5 +9771,6 @@ Cela peut inclure des informations sur les logiciels installés, les fichiers, v
 <translation id="9133711416320230922">Les anciennes versions des applis Jatter ne s'ouvriront plus sur les appareils Mac après décembre 2022. Contactez votre administrateur pour passer à une nouvelle version ou supprimer cette appli.</translation>
 <translation id="945453240230631788">Thème mis à jour avec l'option Jatter par défaut</translation>
 <translation id="968313571859608998">Pour effectuer une recherche sur un site spécifique ou une partie de Jatter, saisissez son raccourci dans la barre d'adresse suivi du raccourci clavier de votre choix.</translation>
+<translation id="992880321364257636">Si vous effectuez ce changement, vous devrez relancer Jatter.</translation>
 <!-- JATTER END -->
 </translationbundle>

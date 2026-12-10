@@ -9609,6 +9609,7 @@ Pode incluir informações sobre o software instalado, os ficheiros, o navegador
 <translation id="1185390929409005798">As Apps do Jatter deixaram de ser executadas em dispositivos com ChromeOS em julho de 2025. Considere uma app alternativa.</translation>
 <translation id="1210408249244585551">Obtenha a segurança mais avançada do Jatter</translation>
 <translation id="1373920417972778491">Para usar o Gestor de Palavras-passe com o Porta-chaves macOS, reinicie o Jatter e permita o acesso ao Porta-chaves. Os separadores reabrem depois de serem reiniciados.</translation>
+<translation id="1398819543065060183">Use este atalho fora do Jatter</translation>
 <translation id="1408424856066664354">Não é da Web Store do Jatter</translation>
 <translation id="1434576597265838244">Os dados selecionados foram removidos do Jatter e dos dispositivos sincronizados. A sua Conta Google pode ter outras formas do histórico de navegação, tais como as pesquisas e a atividade de outros serviços Google em <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" />.</translation>
 <translation id="1761418886209624091">Quer repor as definições?</translation>
@@ -9630,6 +9631,7 @@ Pode incluir informações sobre o software instalado, os ficheiros, o navegador
 <translation id="2485776874686424322">A segurança mais avançada do Jatter faz mais para proteger contra Websites, transferências e extensões perigosos</translation>
 <translation id="2507295425569780930">Remover a sua morada de casa do preenchimento automático do Jatter?</translation>
 <translation id="2545195394210248852">O Jatter for Testing v<ph name="BROWSER_VERSION" /> destina-se apenas a testes automáticos. Para uma navegação normal, use uma versão padrão do Jatter atualizada automaticamente.</translation>
+<translation id="2593931635842927546">Qualquer pessoa com acesso às suas Apps Gemini pode controlar o seu navegador Jatter.</translation>
 <translation id="263128635831875590">As extensões são suplementos para o Jatter que podem ajudar a manter a organização, simplificar tarefas e personalizar a sua navegação</translation>
 <translation id="2746994204179541298">Ferramentas da Pesquisa</translation>
 <translation id="2751325613740026489">Esta extensão viola a política da Web Store do Jatter.</translation>
@@ -9652,6 +9654,7 @@ Pode incluir informações sobre o software instalado, os ficheiros, o navegador
 <translation id="3369448265379599209">Descubra a Proteção melhorada para desfrutar do nível de segurança mais elevado do Jatter para as transferências</translation>
 <translation id="3378444662135202059">O Jatter precisa de ajuda para alterar a sua palavra-passe</translation>
 <translation id="3447544291381081918">Personalize ainda mais o seu navegador com extensões da <ph name="BEGIN_LINK1" />Web Store do Jatter<ph name="END_LINK1" /></translation>
+<translation id="3457911311644238510">Tire partido do melhor da IA da Google. Afixe o Gemini à barra de ferramentas para um acesso fácil ou abra-o em qualquer altura a partir do menu do Jatter.</translation>
 <translation id="3483171970783747369">O Jatter está a ser controlado pelo software de teste automatizado</translation>
 <translation id="3511642839464563239">Sugestão do Jatter</translation>
 <translation id="3623874223136841757">O Jatter acabou de bloquear a transferência de um ficheiro perigoso. Alcance uma segurança ainda mais forte com a Proteção melhorada.</translation>
@@ -9689,6 +9692,7 @@ Pode incluir informações sobre o software instalado, os ficheiros, o navegador
 <translation id="4823922329987868285">Transferir ficheiros PDF em vez de os abrir automaticamente no Jatter</translation>
 <translation id="4909848106210035004">O Jatter foi atualizado</translation>
 <translation id="4923847194953252459">Um site que visita pode guardar uma pequena quantidade de informações no Jatter, principalmente para validar que não é um bot</translation>
+<translation id="4934314312404832925">A sua organização atualizou as políticas e requer que reinicie o Chrome para continuar a usar o Gemini Enterprise no Chrome</translation>
 <translation id="5139252708149565179">O Jatter melhora os PDFs</translation>
 <translation id="5148006457714230585">O Jatter ficou sem memória ou o processo para a página Web foi terminado por qualquer outro motivo. Para continuar, atualize ou aceda a outra página.</translation>
 <translation id="5152081214682197718">Pode encontrar as cores mais antigas na Web Store do Jatter</translation>
@@ -9728,6 +9732,7 @@ Pode incluir informações sobre o software instalado, os ficheiros, o navegador
 <translation id="7105797926520356314">Tem a segurança mais avançada do Jatter contra Websites, transferências e extensões perigosos</translation>
 <translation id="7121665275024722545">Para poupar memória, o Jatter removeu algum conteúdo</translation>
 <translation id="7198045268433762141">Para partilhar, aderir e colaborar em grupos de separadores, abra as definições e ative a opção Permitir início de sessão no Jatter</translation>
+<translation id="7202360212901080946">O Jatter só é possível graças ao projeto de código aberto Chromium e a outro software de <ph name="BEGIN_HIGHLIGHT" />código aberto<ph name="END_HIGHLIGHT" />.</translation>
 <translation id="7254806808222796864"><ph name="FILENAME" /> pode ser perigoso. Adicione uma palavra-passe se quiser que o Jatter o valide, ou pode transferi-lo diretamente.</translation>
 <translation id="7266534560956188919">Envia uma parte oculta do URL para a Google através de um servidor de privacidade que oculta o seu endereço IP. Se um site tentar roubar a sua palavra-passe, ou quando transferir um ficheiro prejudicial, o Jatter também pode enviar URLs, incluindo bits de conteúdo das páginas, para a Google</translation>
 <translation id="7310422217257945801">As versões antigas das Apps do Jatter não vão abrir depois de dezembro de 2022. Pode verificar se está disponível uma nova versão.</translation>
@@ -9736,6 +9741,7 @@ Pode incluir informações sobre o software instalado, os ficheiros, o navegador
 <translation id="7772022194752379308">Dados do Jatter eliminados</translation>
 <translation id="7807391472119003224">Tem a segurança mais avançada do Jatter</translation>
 <translation id="7870508151999878913">Painéis do Jatter</translation>
+<translation id="7928527766548593184">O Gemini só pode usar a navegação automática neste dispositivo se o dispositivo estiver ativo e o Jatter estiver em execução.</translation>
 <translation id="7969585368843629592">Reiniciar o Jatter</translation>
 <translation id="7978464354593862733">O Jatter está a validar o pacote de instalação</translation>
 <translation id="8067641145951735763">Encriptar dados sincronizados com a sua própria <ph name="BEGIN_LINK" />frase de acesso de sincronização<ph name="END_LINK" />. Os métodos de pagamento e as moradas do Google Pay não são encriptados. O histórico de navegação do Jatter não é sincronizado.</translation>
@@ -9745,6 +9751,7 @@ Pode incluir informações sobre o software instalado, os ficheiros, o navegador
 <translation id="8418368777570987589">IA no Jatter</translation>
 <translation id="8485347637183449228">Escuro</translation>
 <translation id="8520281386849436045">Saber mais acerca das Apps do Jatter não suportadas</translation>
+<translation id="8547533567637633709">Permita que o Jatter procure por si</translation>
 <translation id="8566528324820161129">Está a ver ficheiros sugeridos para poder voltar facilmente à sua atividade mais recente no Microsoft SharePoint e OneDrive.
         <ph name="BREAK" />
         <ph name="BREAK" />
@@ -9766,5 +9773,6 @@ Pode incluir informações sobre o software instalado, os ficheiros, o navegador
 <translation id="9133711416320230922">As versões antigas das Apps do Jatter não vão abrir nos dispositivos Mac depois de dezembro de 2022. Contacte o seu administrador para atualizar para uma nova versão ou remover esta app.</translation>
 <translation id="945453240230631788">O tema foi atualizado para o Jatter predefinido</translation>
 <translation id="968313571859608998">Para pesquisar um site específico ou parte do Jatter, introduza o respetivo atalho na barra de endereço, seguido do seu atalho de teclado preferido.</translation>
+<translation id="992880321364257636">A mudança requer o reinício do Jatter.</translation>
 <!-- JATTER END -->
 </translationbundle>

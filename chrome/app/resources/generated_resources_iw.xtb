@@ -9625,6 +9625,7 @@
 <translation id="1185390929409005798">‏ההפעלה של אפליקציות Jatter הופסקה במכשירי ChromeOS ביולי 2025. כדאי לנסות אפליקציה אחרת.</translation>
 <translation id="1210408249244585551">‏רוצה להשיג את רמת האבטחה הגבוהה ביותר של Jatter?</translation>
 <translation id="1373920417972778491">‏כדי להשתמש במנהל הסיסמאות של Google עם מערכת 'צרור מפתחות של macOS', צריך להפעיל מחדש את Jatter ולהתיר גישה אל 'צרור מפתחות'. הכרטיסיות ייפתחו מחדש אחרי ההפעלה.</translation>
+<translation id="1398819543065060183">‏שימוש בקיצור הדרך הזה מחוץ ל-Jatter</translation>
 <translation id="1408424856066664354">‏לא מחנות האינטרנט של Jatter.</translation>
 <translation id="1434576597265838244">‏הנתונים שבחרת הוסרו מ-Jatter ומהמכשירים המסונכרנים. ייתכן שבכתובת <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" /> עדיין יתאפשר לך לגשת לסוגים אחרים של היסטוריית גלישה בחשבון Google, כמו חיפושים ופעילות משירותים אחרים של Google.</translation>
 <translation id="1761418886209624091">האם לאפס את ההגדרות?</translation>
@@ -9646,6 +9647,7 @@
 <translation id="2485776874686424322">‏האבטחה הכי יעילה של Jatter מגינה עליך טוב יותר מפני תוספים, הורדות ואתרים מסוכנים</translation>
 <translation id="2507295425569780930">‏להסיר את כתובת המגורים מהמילוי האוטומטי של Jatter?</translation>
 <translation id="2545195394210248852">‏גרסה <ph name="BROWSER_VERSION" /> של Jatter for Testing מיועדת רק לבדיקות אוטומטיות. לגלישה רגילה, יש להשתמש בגרסה רגילה של Jatter שמתעדכנת באופן אוטומטי.</translation>
+<translation id="2593931635842927546">‏כל מי שיש לו גישה לממשקי Gemini שלך יכול לשלוט בדפדפן Jatter שלך.</translation>
 <translation id="263128635831875590">‏תוספים הם רכיבים נוספים ל-Jatter שיכולים לעזור לך לשמור על סדר וארגון, לפשט משימות ולהתאים אישית את הגלישה</translation>
 <translation id="2746994204179541298">כלי החיפוש</translation>
 <translation id="2751325613740026489">‏התוסף מפר את המדיניות בחנות האינטרנט של Jatter.</translation>
@@ -9668,6 +9670,7 @@
 <translation id="3369448265379599209">‏כדאי להכיר את ההגנה המשופרת כדי ליהנות מרמת האבטחה הגבוהה ביותר ב-Jatter להורדות</translation>
 <translation id="3378444662135202059">‏‫Jatter צריך עזרה כדי לשנות את הסיסמה</translation>
 <translation id="3447544291381081918">‏אפשר להתאים אישית את הדפדפן עוד יותר באמצעות תוספים מ<ph name="BEGIN_LINK1" />חנות האינטרנט של Jatter<ph name="END_LINK1" />.</translation>
+<translation id="3457911311644238510">‏נהנים מהמיטב של Google AI. כדי לגשת ל-Gemini בצורה נוחה, אפשר להצמיד אותו לסרגל הכלים או לפתוח אותו בכל שלב מתפריט Jatter.</translation>
 <translation id="3483171970783747369">‏תוכנת בדיקה אוטומטית מבצעת בקרה על Jatter.</translation>
 <translation id="3511642839464563239">‏טיפ ל-Jatter</translation>
 <translation id="3623874223136841757">‏Jatter חסם עכשיו הורדה של קובץ מסוכן. עם הגנה משופרת, נהנים מאבטחה ברמה עוד יותר חזקה.</translation>
@@ -9705,6 +9708,7 @@
 <translation id="4823922329987868285">‏הורדת קובצי PDF במקום פתיחה אוטומטית שלהם ב-Jatter</translation>
 <translation id="4909848106210035004">‏‫Jatter עודכן</translation>
 <translation id="4923847194953252459">‏אתר כלשהו שמבקרים בו יכול לשמור כמות נתונים קטנה ב-Jatter, בעיקר כדי לאמת שלא מדובר בבוט.</translation>
+<translation id="4934314312404832925">‏הארגון עדכן את כללי המדיניות. כדי להמשיך להשתמש ב-Gemini Enterprise ב-Chrome, צריך להפעיל מחדש את Chrome.</translation>
 <translation id="5139252708149565179">‏‫Jatter מקל על העבודה עם קובצי PDF</translation>
 <translation id="5148006457714230585">‏ייתכן שהזיכרון של Jatter אזל או שתהליך שפעל על דף האינטרנט הופסק מסיבה כלשהי. כדי להמשיך, יש לטעון מחדש או לעבור לדף אחר.</translation>
 <translation id="5152081214682197718">‏אפשר למצוא צבעים ישנים יותר בחנות האינטרנט של Jatter</translation>
@@ -9744,6 +9748,7 @@
 <translation id="7105797926520356314">‏בחשבון פועלת האבטחה החזקה ביותר של Jatter מפני אתרים, הורדות ותוספים מסוכנים</translation>
 <translation id="7121665275024722545">‏כדי לחסוך בזיכרון, Jatter הסיר חלק מהתוכן</translation>
 <translation id="7198045268433762141">‏כדי לשתף, להצטרף ולשתף פעולה בקבוצות של כרטיסיות, צריך לפתוח את ההגדרות ולהפעיל את האפשרות 'התרת כניסה אל Jatter'</translation>
+<translation id="7202360212901080946">‏מערכת Jatter פותחה באמצעות פרויקט הקוד הפתוח של Chromium ותוכנות <ph name="BEGIN_HIGHLIGHT" />קוד פתוח<ph name="END_HIGHLIGHT" /> אחרות.</translation>
 <translation id="7254806808222796864">‏הקובץ <ph name="FILENAME" /> עלול להיות מסוכן. כדאי להוסיף סיסמה אם רוצים ש-Jatter יאמת את הקובץ, או שאפשר להוריד אותו ישירות.</translation>
 <translation id="7266534560956188919">‏שליחת קטע קוד מעורפל מכתובת ה-URL ל-Google דרך שרת פרטיות שמסתיר את כתובת ה-IP. אם באתר כלשהו מתבצע ניסיון לגנוב את הסיסמה שלך, או אם המערכת מזהה הורדה של קובץ מזיק, Jatter עשוי גם לשלוח כתובות URL לבדיקה באמצעות 'גלישה בטוחה'. הנתונים שנשלחים לבדיקה כוללים קטעי תוכן מדפים.</translation>
 <translation id="7310422217257945801">‏גרסאות ישנות של אפליקציות Jatter לא ייפתחו אחרי דצמבר 2022. ניתן לבדוק אם יש גרסה חדשה להורדה.</translation>
@@ -9752,6 +9757,7 @@
 <translation id="7772022194752379308">‏הנתונים של Jatter נמחקו</translation>
 <translation id="7807391472119003224">‏במכשיר שלך פועלים אמצעי האבטחה הכי חזקים של Jatter</translation>
 <translation id="7870508151999878913">‏חלוניות ב-Jatter</translation>
+<translation id="7928527766548593184">‏‫Gemini יכול להשתמש בפעולות אוטומטיות בדפדפן רק אם המכשיר לא במצב שינה ו-Jatter פועל.</translation>
 <translation id="7969585368843629592">‏הפעלה מחדש של Jatter</translation>
 <translation id="7978464354593862733">‏Jatter מאמת את חבילת ההתקנה</translation>
 <translation id="8067641145951735763">‏הצפנת נתונים מסונכרנים בעזרת <ph name="BEGIN_LINK" />ביטוי סיסמה אישי לסנכרון<ph name="END_LINK" />. אמצעי תשלום וכתובות שנשמרו ב-Google Pay לא יוצפנו. היסטוריית הגלישה ב-Jatter לא תסונכרן.</translation>
@@ -9761,6 +9767,7 @@
 <translation id="8418368777570987589">‏‫AI ב-Jatter</translation>
 <translation id="8485347637183449228">כהה</translation>
 <translation id="8520281386849436045">‏מידע נוסף על אפליקציות Jatter שלא נתמכות</translation>
+<translation id="8547533567637633709">‏רוצה ש-Jatter יחפש בשבילך?</translation>
 <translation id="8566528324820161129">‏מוצגות לך הצעות לקבצים כדי שיהיה לך קל לחזור לפעילות האחרונה שלך ב-Microsoft SharePoint וב-OneDrive.
         <ph name="BREAK" />
         <ph name="BREAK" />
@@ -9782,5 +9789,6 @@
 <translation id="9133711416320230922">‏גרסאות ישנות של אפליקציות Jatter לא ייפתחו במכשירי Mac אחרי דצמבר 2022. עליך לפנות לאדמין כדי לעדכן לגרסה חדשה או להסיר את האפליקציה הזו.</translation>
 <translation id="945453240230631788">‏העיצוב עודכן לברירת המחדל של Jatter</translation>
 <translation id="968313571859608998">‏כדי לחפש באתר ספציפי או בחלק כלשהו של Jatter, מקלידים את קיצור הדרך שלהם בסרגל הכתובות ולאחר מכן מקישים על מקש הקיצור המועדף.</translation>
+<translation id="992880321364257636">‏כדי לעבור אליו, צריך להפעיל מחדש את Jatter.</translation>
 <!-- JATTER END -->
 </translationbundle>

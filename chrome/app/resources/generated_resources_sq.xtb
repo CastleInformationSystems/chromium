@@ -9605,6 +9605,7 @@ Kjo mund të përfshijë informacione për softuerët e instaluar, skedarët, sh
 <translation id="1185390929409005798">Aplikacionet e Jatter ndaluan së funksionuari në pajisjet me ChromeOS në korrik 2025. Merr në konsideratë një aplikacion alternativ.</translation>
 <translation id="1210408249244585551">Merr sigurinë më të fortë të Jatter</translation>
 <translation id="1373920417972778491">Për të përdorur "Menaxherin e fjalëkalimeve" me macOS Keychain, rihap Jatter dhe lejo qasjen për Keychain. Skedat e tua do të hapen përsëri pas rihapjes.</translation>
+<translation id="1398819543065060183">Përdore këtë shkurtore jashtë Jatter</translation>
 <translation id="1408424856066664354">Nuk është nga "Dyqani i uebit i Jatter"</translation>
 <translation id="1434576597265838244">Të dhënat e zgjedhura janë hequr nga Jatter dhe nga pajisjet e sinkronizuara. Llogaria jote e Google mund të ketë forma të tjera të historikut të shfletimit, si kërkimet dhe aktivitetet nga shërbimet e tjera të Google, në <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" />.</translation>
 <translation id="1761418886209624091">Të rivendosen cilësimet?</translation>
@@ -9625,6 +9626,7 @@ Kjo mund të përfshijë informacione për softuerët e instaluar, skedarët, sh
 <translation id="2485776874686424322">Siguria më e fortë e Jatter bën më shumë për të të mbrojtur nga uebsajtet, shkarkimet dhe shtesat e rrezikshme</translation>
 <translation id="2507295425569780930">Të hiqet adresa jote e shtëpisë nga plotësimi automatik i Jatter?</translation>
 <translation id="2545195394210248852">Jatter for Testing v<ph name="BROWSER_VERSION" /> është vetëm për testim të automatizuar. Për shfletimin e zakonshëm, përdor një version standard të Jatter që përditësohet automatikisht.</translation>
+<translation id="2593931635842927546">Çdo person që ka qasje tek aplikacionet Gemini mund të kontrollojë shfletuesin tënd të Jatter.</translation>
 <translation id="263128635831875590">Shtesat janë veçori shtesë për Jatter që mund të të ndihmojnë të qëndrosh i organizuar, të thjeshtosh detyrat dhe të personalizosh shfletimin</translation>
 <translation id="2746994204179541298">Kërko veglat</translation>
 <translation id="2751325613740026489">Kjo shtesë shkel politikën e Dyqanit të uebit të Jatter.</translation>
@@ -9647,6 +9649,7 @@ Kjo mund të përfshijë informacione për softuerët e instaluar, skedarët, sh
 <translation id="3369448265379599209">Zbulo mbrojtjen e përmirësuar për të marrë nivelin më të lartë të sigurisë të Jatter për shkarkimet</translation>
 <translation id="3378444662135202059">Jatter ka nevojë për ndihmë për të ndryshuar fjalëkalimin tënd</translation>
 <translation id="3447544291381081918">Personalizoje edhe më shumë shfletuesin tënd me shtesat nga <ph name="BEGIN_LINK1" />Dyqani i uebit i Jatter<ph name="END_LINK1" /></translation>
+<translation id="3457911311644238510">Merr më të mirën nga IA-ja e Google. Gozhdo Gemini në shiritin e veglave për qasje të lehtë ose hape atë në çdo kohë nga menyja e Jatter.</translation>
 <translation id="3483171970783747369">Jatter po kontrollohet nga një softuer testues i automatizuar</translation>
 <translation id="3511642839464563239">Këshillë për Jatter</translation>
 <translation id="3623874223136841757">Jatter sapo bllokoi shkarkimin e një skedari të rrezikshëm. Merr një siguri edhe më të fortë me mbrojtjen e përmirësuar.</translation>
@@ -9684,6 +9687,7 @@ Kjo mund të përfshijë informacione për softuerët e instaluar, skedarët, sh
 <translation id="4823922329987868285">Shkarkoji skedarët PDF në vend që t'i hapësh automatikisht në Jatter</translation>
 <translation id="4909848106210035004">Jatter u përditësua</translation>
 <translation id="4923847194953252459">Një sajt që ti viziton mund të ruajë një sasi të vogël informacionesh me Jatter, kryesisht për të vërtetuar që nuk je një robot</translation>
+<translation id="4934314312404832925">Organizata jote ka përditësuar politikat dhe kërkon që të nisësh sërish Chrome për të vazhduar të përdorësh Gemini Enterprise në Chrome</translation>
 <translation id="5139252708149565179">Jatter i përmirëson skedarët PDF</translation>
 <translation id="5148006457714230585">Jatter nuk ka më memorie ose procesi për faqen e uebit u ndërpre për disa arsye. Për të vazhduar, ngarkoje përsëri ose shko te një faqe tjetër.</translation>
 <translation id="5152081214682197718">Mund t'i gjesh ngjyrat më të vjetra te "Dyqani i uebit i Jatter"</translation>
@@ -9722,6 +9726,7 @@ Kjo mund të përfshijë informacione për softuerët e instaluar, skedarët, sh
 <translation id="7090698290752279181">Bëje Jatter shfletuesin tënd</translation>
 <translation id="7121665275024722545">Për të ruajtur memorien, Jatter ka hequr disa përmbajtje</translation>
 <translation id="7198045268433762141">Për të ndarë, për t'u bashkuar dhe për të bashkëpunuar në grupet e skedave, hap cilësimet dhe aktivizo "Lejo identifikimin në Jatter"</translation>
+<translation id="7202360212901080946">Jatter mundësohet nga projekti me burim të hapur Chromium dhe softuerë të tjerë <ph name="BEGIN_HIGHLIGHT" />me burim të hapur<ph name="END_HIGHLIGHT" />.</translation>
 <translation id="7254806808222796864"><ph name="FILENAME" /> mund të jetë i rrezikshëm. Shto një fjalëkalim nëse dëshiron që Jatter të verifikojë që je ti ose mund ta shkarkosh drejtpërdrejt.</translation>
 <translation id="7266534560956188919">Dërgon një pjesë të pakuptueshme të URL-së te Google nëpërmjet një serveri të privatësisë që e fsheh adresën tënde IP. Nëse një sajt përpiqet të vjedhë fjalëkalimin tënd ose kur shkarkon një skedar të dëmshëm, Jatter mund t'i dërgojë gjithashtu URL-të, duke përfshirë pjesë të përmbajtjes së faqeve, te Google.</translation>
 <translation id="7310422217257945801">Versionet e vjetra të aplikacioneve të Jatter nuk do të hapen pas dhjetorit 2022. Mund të kontrollosh nëse ofrohet një version i ri.</translation>
@@ -9730,6 +9735,7 @@ Kjo mund të përfshijë informacione për softuerët e instaluar, skedarët, sh
 <translation id="7772022194752379308">Të dhënat e Jatter u fshinë</translation>
 <translation id="7807391472119003224">Ti ke sigurinë më të fortë të Jatter</translation>
 <translation id="7870508151999878913">Panelet e Jatter</translation>
+<translation id="7928527766548593184">Gemini mund të përdorë shfletimin automatik në këtë pajisje vetëm nëse pajisja është e ndezur dhe Jatter po ekzekutohet.</translation>
 <translation id="7969585368843629592">Rinis Jatter</translation>
 <translation id="7978464354593862733">Jatter po verifikon paketën e instalimit</translation>
 <translation id="8067641145951735763">Enkripto të gjitha të dhënat e sinkronizuara me <ph name="BEGIN_LINK" />frazën tënde të kalimit për sinkronizimin<ph name="END_LINK" />. Mënyrat e pagesës dhe adresat nga Google Pay nuk do të enkriptohen. Historiku i shfletimit nga Jatter nuk do të sinkronizohet.</translation>
@@ -9739,6 +9745,7 @@ Kjo mund të përfshijë informacione për softuerët e instaluar, skedarët, sh
 <translation id="8418368777570987589">IA-ja në Jatter</translation>
 <translation id="8485347637183449228">I errët</translation>
 <translation id="8520281386849436045">Mëso më shumë rreth aplikacioneve të pambështetura të Jatter</translation>
+<translation id="8547533567637633709">Lejo që Jatter të shfletojë për ty</translation>
 <translation id="8566528324820161129">Po shikon skedarët e sugjeruar për të të ndihmuar të kthehesh me lehtësi në aktivitetet e tua të fundit në Microsoft SharePoint dhe OneDrive.
         <ph name="BREAK" />
         <ph name="BREAK" />
@@ -9760,5 +9767,6 @@ Kjo mund të përfshijë informacione për softuerët e instaluar, skedarët, sh
 <translation id="9133711416320230922">Versionet e vjetra të aplikacioneve të Jatter nuk do të hapen në pajisjet Mac pas dhjetorit 2022. Kontakto me administratorin për ta përditësuar me një version të ri ose hiqe këtë aplikacion.</translation>
 <translation id="945453240230631788">Tema u përditësua me parazgjedhjen e Jatter</translation>
 <translation id="968313571859608998">Për të kërkuar një sajt ose pjesë specifike të Jatter, shkruaj shkurtoren e saj në shiritin e adresave, të ndjekur nga shkurtorja jote e preferuar e tastierës.</translation>
+<translation id="992880321364257636">Ndërrimi kërkon nisjen sërish të Jatter.</translation>
 <!-- JATTER END -->
 </translationbundle>

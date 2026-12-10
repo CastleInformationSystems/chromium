@@ -9628,6 +9628,7 @@ Gall hyn gynnwys gwybodaeth am feddalwedd sydd wedi'i gosod, ffeiliau, eich porw
 <translation id="1185390929409005798">Stopiodd apiau Jatter redeg ar ddyfeisiau ChromeOS ym mis Gorffennaf 2025. Ystyriwch ap arall.</translation>
 <translation id="1210408249244585551">Cael diogelwch cryfaf Jatter</translation>
 <translation id="1373920417972778491">I ddefnyddio'r Rheolwr Cyfrineiriau gyda macOS Keychain, ail-lansiwch Jatter a chaniatewch fynediad Keychain. Bydd eich tabiau yn ailagor ar ôl ail-lansio.</translation>
+<translation id="1398819543065060183">Defnyddiwch y llwybr byr hwn y tu allan i Jatter</translation>
 <translation id="1408424856066664354">Nid yw'n dod o Jatter Web Store.</translation>
 <translation id="1434576597265838244">Mae'r data a ddewiswyd wedi'u tynnu o Jatter a dyfeisiau sydd wedi'u cysoni. Mae'n bosib y bydd gan eich Cyfrif Google fathau eraill o hanes pori megis chwiliadau a gweithgarwch gan wasanaethau Google eraill yn <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" />.</translation>
 <translation id="1761418886209624091">Ailosod gosodiadau?</translation>
@@ -9649,6 +9650,7 @@ Gall hyn gynnwys gwybodaeth am feddalwedd sydd wedi'i gosod, ffeiliau, eich porw
 <translation id="2485776874686424322">Mae diogelwch cryfaf Jatter yn gwneud rhagor i'ch amddiffyn rhag gwefannau, lawrlwythiadau ac estyniadau peryglus</translation>
 <translation id="2507295425569780930">Tynnu eich cyfeiriad cartref o awtolenwi Jatter?</translation>
 <translation id="2545195394210248852">Dim ond ar gyfer profion awtomataidd y mae Jatter for Testing v<ph name="BROWSER_VERSION" />. Ar gyfer pori arferol, defnyddiwch fersiwn safonol o Jatter sy'n diweddaru'n awtomatig.</translation>
+<translation id="2593931635842927546">Gallai unrhyw un sydd â mynediad at eich apiau Gemini reoli eich porwr Jatter.</translation>
 <translation id="263128635831875590">Mae estyniadau yn ychwanegion i Jatter a all eich helpu i aros yn drefnus, symleiddio tasgau, ac addasu eich pori</translation>
 <translation id="2746994204179541298">Offer chwilio</translation>
 <translation id="2751325613740026489">Mae'r estyniad hwn yn mynd yn groes i bolisi Jatter Web Store.</translation>
@@ -9671,6 +9673,7 @@ Gall hyn gynnwys gwybodaeth am feddalwedd sydd wedi'i gosod, ffeiliau, eich porw
 <translation id="3369448265379599209">Darganfyddwch well amddiffyniad i gael y lefel uchaf o ddiogelwch Jatter ar gyfer lawrlwythiadau</translation>
 <translation id="3378444662135202059">Mae angen help ar Jatter i newid eich cyfrinair</translation>
 <translation id="3447544291381081918">Addaswch eich porwr hyd yn oed yn fwy gydag estyniadau o'r <ph name="BEGIN_LINK1" />Jatter Web Store<ph name="END_LINK1" /></translation>
+<translation id="3457911311644238510">Cael y gorau o Google AI. Pinio Gemini i'ch bar offer i gael mynediad hawdd, neu ei agor unrhyw bryd o'r ddewislen Jatter.</translation>
 <translation id="3483171970783747369">Mae Jatter yn cael ei reoli gan feddalwedd prawf awtomataidd</translation>
 <translation id="3511642839464563239">Awgrym Jatter</translation>
 <translation id="3623874223136841757">Mae Jatter newydd rwystro ffeil beryglus rhag cael ei lawrlwytho. Cewch ddiogelwch cryfach fyth gyda gwell amddiffyniad.</translation>
@@ -9711,6 +9714,7 @@ Gall hyn gynnwys gwybodaeth am feddalwedd sydd wedi'i gosod, ffeiliau, eich porw
 <translation id="4823922329987868285">Lawrlwytho ffeiliau PDF yn lle eu hagor yn Jatter yn awtomatig</translation>
 <translation id="4909848106210035004">Diweddarwyd Jatter</translation>
 <translation id="4923847194953252459">Gall gwefan rydych chi'n ymweld â hi gadw ychydig o wybodaeth gyda Jatter, yn bennaf i gadarnhau nad bot ydych chi</translation>
+<translation id="4934314312404832925">Mae eich sefydliad wedi diweddaru polisïau ac yn gofyn i chi ail-lansio Chrome i barhau i ddefnyddio Gemini Enterprise yn Chrome</translation>
 <translation id="4949006391524401372">Mae'r estyniad hwn wedi'i analluogi gan bolisi Enterprise gan nad yw ar gael bellach ar Web Store.</translation>
 <translation id="5139252708149565179">Mae Jatter yn gwneud PDFs yn well</translation>
 <translation id="5148006457714230585">Naill ai gwnaeth Jatter redeg allan o gof neu cafodd y broses ar gyfer y dudalen we ei therfynu am ryw reswm arall.  I barhau, ail-lwythwch neu ewch i dudalen arall.</translation>
@@ -9752,6 +9756,7 @@ Gall hyn gynnwys gwybodaeth am feddalwedd sydd wedi'i gosod, ffeiliau, eich porw
 <translation id="7105797926520356314">Mae gennych ddiogelwch cryfaf Jatter yn erbyn gwefannau, lawrlwythiadau ac estyniadau peryglus</translation>
 <translation id="7121665275024722545">I arbed cof, gwaeth Jatter dynnu rhywfaint o gynnwys</translation>
 <translation id="7198045268433762141">I rannu, ymuno a chydweithio mewn grwpiau tabiau, agorwch osodiadau a throi Caniatáu mewngofnodi i Jatter ymlaen</translation>
+<translation id="7202360212901080946">Mae Jatter yn bosib oherwydd prosiect ffynhonnell agored Chromium a meddalwedd <ph name="BEGIN_HIGHLIGHT" />ffynhonnell agored<ph name="END_HIGHLIGHT" /> eraill.</translation>
 <translation id="7254806808222796864">Gallai <ph name="FILENAME" /> fod yn beryglus. Ychwanegwch gyfrinair os ydych chi am i Jatter ei ddilysu neu gallwch ei lawrlwytho'n uniongyrchol.</translation>
 <translation id="7266534560956188919">Yn anfon rhan o'r URL sydd wedi'i dwyllo at Google drwy weinydd preifatrwydd sy'n cuddio eich cyfeiriad IP. Os yw gwefan yn ceisio dwyn eich cyfrinair, neu pan fyddwch yn lawrlwytho ffeil niweidiol, gall Jatter hefyd anfon cyfeiriadau URL, gan gynnwys darnau o gynnwys tudalen, i Google.</translation>
 <translation id="7301533237762923855">Wedi diffodd • Mae'r estyniad hwn yn torri polisi Web Store</translation>
@@ -9762,6 +9767,7 @@ Gall hyn gynnwys gwybodaeth am feddalwedd sydd wedi'i gosod, ffeiliau, eich porw
 <translation id="7772022194752379308">Wedi dileu data Jatter</translation>
 <translation id="7807391472119003224">Mae gennych ddiogelwch cryfaf Jatter</translation>
 <translation id="7870508151999878913">Paneli Jatter</translation>
+<translation id="7928527766548593184">Dim ond os yw'r ddyfais yn effro ac os yw Jatter yn rhedeg y gall Gemini ddefnyddio awto-bori ar y ddyfais hon.</translation>
 <translation id="7969585368843629592">Ail-lansio Jatter</translation>
 <translation id="7970407206985139925">{NUM_EXTENSIONS,plural, =1{Tynnwch neu amnewidiwch ef gydag estyniadau tebyg o <ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" />.}zero{Tynnwch neu amnewidiwch nhw gydag estyniadau tebyg o <ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" />}two{Tynnwch neu amnewidiwch nhw gydag estyniadau tebyg o <ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" />}few{Tynnwch neu amnewidiwch nhw gydag estyniadau tebyg o <ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" />}many{Tynnwch neu amnewidiwch nhw gydag estyniadau tebyg o <ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" />}other{Tynnwch neu amnewidiwch nhw gydag estyniadau tebyg o <ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" />}}</translation>
 <translation id="7978464354593862733">Mae Jatter yn gwirio'r bwndel gosod</translation>
@@ -9772,6 +9778,7 @@ Gall hyn gynnwys gwybodaeth am feddalwedd sydd wedi'i gosod, ffeiliau, eich porw
 <translation id="8418368777570987589">AI yn Jatter</translation>
 <translation id="8485347637183449228">Tywyll</translation>
 <translation id="8520281386849436045">Dysgu rhagor am apiau Jatter sydd heb eu cefnogi</translation>
+<translation id="8547533567637633709">Gadewch i Jatter bori i chi</translation>
 <translation id="8566528324820161129">Rydych yn gweld ffeiliau a awgrymir i'ch helpu chi i ddychwelyd yn hawdd i'ch gweithgaredd diweddaraf yn Microsoft SharePoint ac OneDrive.
         <ph name="BREAK" />
         <ph name="BREAK" />
@@ -9794,5 +9801,6 @@ Gall hyn gynnwys gwybodaeth am feddalwedd sydd wedi'i gosod, ffeiliau, eich porw
 <translation id="9133877508558459162">Ymlaen • Mae'r estyniad hwn yn torri polisi Web Store</translation>
 <translation id="945453240230631788">Thema wedi'i diweddaru i Jatter Ddiofyn</translation>
 <translation id="968313571859608998">I chwilio gwefan benodol neu ran o Jatter, teipiwch ei llwybr byr yn y bar cyfeiriad, ac yna'ch llwybr byr bysellfwrdd a ffefrir.</translation>
+<translation id="992880321364257636">Mae newid yn gofyn am ail-lansio Jatter.</translation>
 <!-- JATTER END -->
 </translationbundle>

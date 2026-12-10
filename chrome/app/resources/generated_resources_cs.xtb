@@ -9601,6 +9601,7 @@ Informace o tom, jaká data Google shromažďuje a proč je shromažďuje, naj
 <translation id="1135514386633190357">Přizpůsobte si Jatter a dodejte svému prohlížeči nový vzhled</translation>
 <translation id="1185390929409005798">Aplikace pro Jatter přestaly na zařízeních se systémem ChromeOS v červenci 2025 fungovat. Zvažte alternativní aplikaci.</translation>
 <translation id="1373920417972778491">Pokud Správce hesel Google chcete používat s Klíčenkou systému macOS, restartujte Jatter a povolte přístup ke Klíčence. Karty se po opětovném spuštění znovu otevřou.</translation>
+<translation id="1398819543065060183">Používat tuto zkratku mimo Jatter</translation>
 <translation id="1408424856066664354">Nepochází z Internetového obchodu Jatter.</translation>
 <translation id="1761418886209624091">Resetovat nastavení?</translation>
 <translation id="1771175125230136310">Pokud Jatter některé z vašich hesel najde ve veřejném seznamu dat prozrazených při porušení zabezpečení údajů a jste přihlášeni, může vám nabídnout, že vám dané heslo změní</translation>
@@ -9614,6 +9615,7 @@ Informace o tom, jaká data Google shromažďuje a proč je shromažďuje, naj
 <translation id="2349004528633662440">Toto rozšíření Jatter zakázal, protože může být nebezpečné.</translation>
 <translation id="2375525547550108799">Pokud nemůžete najít, co hledáte, navštivte <ph name="BEGIN_LINK_CHROMIUM" />nápovědu Jatter<ph name="END_LINK_CHROMIUM" />.</translation>
 <translation id="2545195394210248852">Jatter for Testing verze <ph name="BROWSER_VERSION" /> je určen pouze pro automatické testování. K běžnému prohlížení použijte standardní verzi Chromu, která se automaticky aktualizuje.</translation>
+<translation id="2593931635842927546">Kdokoli, kdo má přístup k vašim aplikacím s Gemini, by mohl ovládat váš prohlížeč Jatter.</translation>
 <translation id="263128635831875590">Rozšíření jsou doplňky pro Jatter, pomocí kterých si můžete uspořádat věci, zjednodušit úkoly nebo přizpůsobit prohlížení.</translation>
 <translation id="2746994204179541298">Vyhledávací nástroje</translation>
 <translation id="2751325613740026489">Toto rozšíření porušuje zásady Internetového obchodu Jatter.</translation>
@@ -9631,6 +9633,7 @@ Informace o tom, jaká data Google shromažďuje a proč je shromažďuje, naj
 <translation id="3357027883684822673">Po prosinci 2022 již na zařízeních s Windows nebude možné otevírat staré verze aplikací pro Jatter. Požádejte administrátora o aktualizaci na novou verzi, nebo tuto aplikaci odstraňte.</translation>
 <translation id="3378444662135202059">Jatter potřebuje pomoct se změnou hesla</translation>
 <translation id="3447544291381081918">Přizpůsobte si prohlížeč ještě více pomocí rozšíření z <ph name="BEGIN_LINK1" />Internetového obchodu Jatter<ph name="END_LINK1" /></translation>
+<translation id="3457911311644238510">Získejte to nejlepší z Google AI. Připněte si Gemini na lištu prohlížeče, ať ho máte pořád snadno k dispozici. Gemini můžete taky kdykoli otevřít z nabídky Chromu.</translation>
 <translation id="3483171970783747369">Jatter je právě kontrolován pomocí automatického testovacího softwaru</translation>
 <translation id="3511642839464563239">Tip pro Jatter</translation>
 <translation id="3623874223136841757">Jatter právě zablokoval stažení nebezpečného souboru. S vylepšenou ochranou získáte ještě silnější zabezpečení.</translation>
@@ -9664,6 +9667,7 @@ Informace o tom, jaká data Google shromažďuje a proč je shromažďuje, naj
         <ph name="BREAK" />
         Nastavení můžete spravovat v nabídce karty. Další možnosti zobrazíte v sekci Přizpůsobit Jatter.</translation>
 <translation id="4909848106210035004">Jatter se aktualizoval</translation>
+<translation id="4934314312404832925">Vaše organizace aktualizovala zásady. Pokud chcete Gemini Enterprise v Chromu dál používat, musíte Jatter restartovat.</translation>
 <translation id="5139252708149565179">Jatter vylepšuje soubory PDF</translation>
 <translation id="5148006457714230585">Buď má Jatter nedostatek paměti, nebo byl proces načítání webové stránky ukončen z jiného důvodu. Chcete-li pokračovat, načtěte stránku znovu, nebo přejděte na jinou stránku.</translation>
 <translation id="5152081214682197718">Starší barvy najdete v Internetovém obchodě Jatter</translation>
@@ -9693,16 +9697,19 @@ Informace o tom, jaká data Google shromažďuje a proč je shromažďuje, naj
 <translation id="7039049622199494980">Tato nastavení byla změněna mimo Jatter. Jatter je kvůli vaší ochraně resetoval.</translation>
 <translation id="7090698290752279181">Přizpůsobte si Jatter</translation>
 <translation id="7121665275024722545">Jatter odstranil část obsahu, aby mohl uložit vzpomínky</translation>
+<translation id="7202360212901080946">Jatter staví na projektu s otevřeným zdrojovým kódem Chromium a využívá i další <ph name="BEGIN_HIGHLIGHT" />open source<ph name="END_HIGHLIGHT" /> software.</translation>
 <translation id="7254806808222796864">Soubor <ph name="FILENAME" /> může být nebezpečný. Pokud chcete, aby ho Jatter ověřil, zadejte heslo. Případně ho můžete stáhnou přímo.</translation>
 <translation id="7266534560956188919">Odešle obfuskovanou část adresy URL do Googlu prostřednictvím serveru pro ochranu soukromí, který skryje vaši IP adresu. Pokud se web pokusí odcizit vám heslo nebo když stáhnete škodlivý soubor, může Jatter do Googlu odeslat také adresy URL, včetně částí obsahu stránky</translation>
 <translation id="7310422217257945801">Staré verze aplikací pro Jatter se po prosinci 2022 neotevřou. Můžete si ověřit, zda není k dispozici nová verze.</translation>
 <translation id="7528018549059689388">Pokud obrázek nemá užitečný popis, Jatter se vám jej pokusí poskytnout. Za účelem vytváření popisů jsou obrázky odesílány do Googlu.</translation>
-<translation id="7969585368843629592">Restartovat Jatter</translation>
+<translation id="7928527766548593184">Gemini může na tomto zařízení používat automatické procházení, pouze pokud je zařízení probuzené a je spuštěný Jatter.</translation>
+<translation id="7969585368843629592">Znovu spustit Jatter</translation>
 <translation id="7978464354593862733">Jatter ověřuje instalační balíček</translation>
 <translation id="8219950517453934779">Po prosinci 2022 již na zařízeních s Linuxem nebude možné otevírat staré verze aplikací pro Jatter. Můžete si ověřit, zda není k dispozici nová verze.</translation>
 <translation id="8240702136157337461">Jatter resetoval některá nastavení</translation>
 <translation id="8485347637183449228">Tmavý</translation>
 <translation id="8520281386849436045">Další informace o nepodporovaných aplikacích pro Jatter</translation>
+<translation id="8547533567637633709">Nechte Jatter procházet internet za vás</translation>
 <translation id="8566528324820161129">Zobrazují se navrhované soubory, abyste se mohli snadno vrátit k poslední aktivitě ve službách Microsoft SharePoint a OneDrive.
         <ph name="BREAK" />
         <ph name="BREAK" />
@@ -9720,5 +9727,6 @@ Informace o tom, jaká data Google shromažďuje a proč je shromažďuje, naj
 <translation id="8944888802945096075">Jatter přestane označovat oznámení z tohoto webu jako spam</translation>
 <translation id="9133711416320230922">Po prosinci 2022 již na zařízeních Mac nebude možné otevírat staré verze aplikací pro Jatter. Požádejte administrátora o aktualizaci na novou verzi, nebo tuto aplikaci odstraňte.</translation>
 <translation id="945453240230631788">Motiv byl aktualizován na výchozí motiv Jatter</translation>
+<translation id="992880321364257636">Přepnutí vyžaduje opětovné spuštění Chromu.</translation>
 <!-- JATTER END -->
 </translationbundle>

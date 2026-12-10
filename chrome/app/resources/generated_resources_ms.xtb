@@ -9623,6 +9623,7 @@ Maklumat ini termasuk maklumat tentang perisian yang dipasang, fail, penyemak im
 <translation id="1210408249244585551">Dapatkan keselamatan Jatter yang paling kukuh</translation>
 <translation id="1250925384032505794">Untuk menyimpan kata laluan anda pada Password Manager, klik kunci</translation>
 <translation id="1373920417972778491">Untuk menggunakan Password Manager dengan macOS Keychain, lancarkan semula Jatter dan benarkan akses Keychain. Tab anda akan dibuka semula selepas pelancaran semula.</translation>
+<translation id="1398819543065060183">Gunakan pintasan ini di luar Jatter</translation>
 <translation id="1408424856066664354">Bukan dari Kedai Web Jatter.</translation>
 <translation id="1434576597265838244">Data yang dipilih telah dialih keluar daripada Jatter dan peranti yang disegerakkan. Google Account anda mungkin mempunyai sejarah penyemakan imbas dalam bentuk lain seperti carian dan aktiviti daripada perkhidmatan Google yang lain di <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" />.</translation>
 <translation id="1599104992885099253">Buat PIN pemulihan abjad angka untuk Password Manager</translation>
@@ -9649,6 +9650,7 @@ Maklumat ini termasuk maklumat tentang perisian yang dipasang, fail, penyemak im
 <translation id="2485776874686424322">Ciri keselamatan Jatter yang paling kukuh melakukan lebih banyak lagi untuk melindungi anda daripada laman web, muat turun dan sambungan yang berbahaya</translation>
 <translation id="2507295425569780930">Alih keluar alamat rumah anda daripada autolengkap Jatter?</translation>
 <translation id="2545195394210248852">Jatter untuk Menguji v<ph name="BROWSER_VERSION" /> adalah untuk ujian automatik sahaja. Untuk penyemakan imbas biasa, gunakan versi standard Jatter yang mengemas kinikan secara automatik.</translation>
+<translation id="2593931635842927546">Sesiapa sahaja yang mempunyai akses kepada apl Gemini anda boleh mengawal penyemak imbas Jatter anda.</translation>
 <translation id="263128635831875590">Sambungan ialah alat tambah kepada Jatter yang boleh membantu anda kekal teratur, memudahkan tugasan dan menyesuaikan penyemakan imbas anda</translation>
 <translation id="2746994204179541298">Alatan carian</translation>
 <translation id="2751325613740026489">Sambungan ini melanggar dasar Kedai Web Jatter.</translation>
@@ -9676,6 +9678,7 @@ Anda mempunyai # lagi kata laluan yang terjejas. Password Manager mengesyorkan s
 <translation id="3369448265379599209">Temukan perlindungan dipertingkat untuk mendapatkan tahap keselamatan tertinggi Jatter bagi muat turun</translation>
 <translation id="3378444662135202059">Jatter memerlukan bantuan untuk menukar kata laluan anda</translation>
 <translation id="3447544291381081918">Sesuaikan lagi penyemak imbas anda dengan sambungan daripada <ph name="BEGIN_LINK1" />Gedung Web Jatter<ph name="END_LINK1" /></translation>
+<translation id="3457911311644238510">Dapatkan yang terbaik daripada Google AI. Sematkan Gemini pada bar alat anda untuk akses mudah atau buka Gemini pada bila-bila masa daripada menu Jatter.</translation>
 <translation id="3483171970783747369">Jatter sedang dikawal oleh perisian ujian automatik</translation>
 <translation id="3511642839464563239">Petua Jatter</translation>
 <translation id="3547084041104711763">Tidak dapat menghubungi Password Manager</translation>
@@ -9721,6 +9724,7 @@ Anda mempunyai # lagi kata laluan yang terjejas. Password Manager mengesyorkan s
 <translation id="4823922329987868285">Muat turun fail PDF dan bukannya membuka fail dalam Jatter secara automatik</translation>
 <translation id="4909848106210035004">Jatter telah dikemaskinikan</translation>
 <translation id="4923847194953252459">Laman yang anda lawati boleh menyimpan sedikit maklumat dengan Jatter, terutamanya untuk mengesahkan bahawa anda bukan bot</translation>
+<translation id="4934314312404832925">Organisasi anda telah mengemaskinikan dasar dan menghendaki anda melancarkan semula Chrome untuk terus menggunakan Gemini Enterprise dalam Chrome</translation>
 <translation id="5026663555059905120">Untuk membuat kunci laluan ini dengan Password Manager, sahkan identiti anda</translation>
 <translation id="5139252708149565179">Jatter menjadikan PDF lebih baik</translation>
 <translation id="5148006457714230585">Sama ada Jatter kehabisan memori atau proses untuk halaman web dihentikan kerana beberapa sebab lain.  Untuk meneruskan, muatkan semula atau pergi ke halaman lain.</translation>
@@ -9763,6 +9767,7 @@ Anda mempunyai # lagi kata laluan yang terjejas. Password Manager mengesyorkan s
 <translation id="7105797926520356314">Anda mempunyai keselamatan Jatter yang paling kukuh terhadap laman web, muat turun dan sambungan berbahaya</translation>
 <translation id="7121665275024722545">Untuk menjimatkan memori, Jatter mengalih keluar sesetengah kandungan</translation>
 <translation id="7198045268433762141">Untuk berkongsi, menyertai dan bekerjasama dalam kumpulan tab, buka tetapan dan hidupkan Benarkan log masuk Jatter</translation>
+<translation id="7202360212901080946">Jatter berjaya dilaksanakan melalui projek sumber terbuka Chromium dan perisian <ph name="BEGIN_HIGHLIGHT" />sumber terbuka<ph name="END_HIGHLIGHT" /> yang lain.</translation>
 <translation id="7254806808222796864"><ph name="FILENAME" /> mungkin berbahaya. Tambahkan kata laluan jika anda mahu Jatter mengesahkan fail tersebut atau anda boleh memuat turun terus fail itu.</translation>
 <translation id="7266534560956188919">Menghantar bahagian pengeliruan URL kepada Google melalui pelayan privasi yang menyembunyikan alamat IP anda. Jika laman cuba mencuri kata laluan anda atau apabila anda memuat turun fail yang berbahaya, Jatter juga mungkin menghantar URL, termasuk sedikit kandungan halaman, kepada Google.</translation>
 <translation id="7310422217257945801">Versi lama apl Jatter tidak akan dibuka selepas Disember 2022. Anda boleh menyemak jika terdapat versi baharu.</translation>
@@ -9773,7 +9778,8 @@ Anda mempunyai # lagi kata laluan yang terjejas. Password Manager mengesyorkan s
 <translation id="7772022194752379308">Data Jatter yang dipadamkan</translation>
 <translation id="7807391472119003224">Anda mempunyai keselamatan paling kukuh Jatter</translation>
 <translation id="7870508151999878913">Panel Jatter</translation>
-<translation id="7969585368843629592">Lancarkan Semula Jatter</translation>
+<translation id="7928527766548593184">Gemini hanya boleh menggunakan semak imbas automatik pada peranti ini jika peranti telah dibangkitkan dan Jatter sedang dijalankan.</translation>
+<translation id="7969585368843629592">Lancarkan semula Jatter</translation>
 <translation id="7970407206985139925">{NUM_EXTENSIONS,plural, =1{Alih keluar atau gantikan dengan sambungan yang serupa daripada <ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" />.}other{Alih keluar atau gantikan dengan sambungan yang serupa daripada <ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" />}}</translation>
 <translation id="7978464354593862733">Jatter mengesahkan himpunan pemasangan</translation>
 <translation id="8067641145951735763">Sulitkan data yang disegerakkan dengan <ph name="BEGIN_LINK" />ungkapan laluan penyegerakan<ph name="END_LINK" /> anda sendiri. Kaedah pembayaran dan alamat daripada Google Pay tidak akan disulitkan. Sejarah penyemakan imbas daripada Jatter tidak akan disegerakkan.</translation>
@@ -9783,6 +9789,7 @@ Anda mempunyai # lagi kata laluan yang terjejas. Password Manager mengesyorkan s
 <translation id="8418368777570987589">AI dalam Jatter</translation>
 <translation id="8485347637183449228">Gelap</translation>
 <translation id="8520281386849436045">Ketahui lebih lanjut tentang Apl Jatter yang tidak disokong</translation>
+<translation id="8547533567637633709">Benarkan Jatter menyemak imbas untuk anda</translation>
 <translation id="8566528324820161129">Anda melihat fail yang disyorkan untuk membantu anda kembali kepada aktiviti terbaharu anda dengan mudah dalam Microsoft SharePoint dan OneDrive.
         <ph name="BREAK" />
         <ph name="BREAK" />
@@ -9806,5 +9813,6 @@ Anda mempunyai # lagi kata laluan yang terjejas. Password Manager mengesyorkan s
 <translation id="9133711416320230922">Versi lama Apl Jatter tidak akan dibuka pada peranti Mac selepas Disember 2022. Hubungi pentadbir anda untuk mengemas kini kepada versi baharu atau mengalih keluar apl ini.</translation>
 <translation id="945453240230631788">Tema dikemaskinikan kepada Jatter Lalai</translation>
 <translation id="968313571859608998">Untuk mencari laman atau bahagian tertentu Jatter, taip pintasan carian dalam bar alamat, diikuti dengan pintasan papan kekunci pilihan anda.</translation>
+<translation id="992880321364257636">Penukaran memerlukan pelancaran semula Jatter.</translation>
 <!-- JATTER END -->
 </translationbundle>

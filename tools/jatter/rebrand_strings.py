@@ -51,8 +51,11 @@ Commands (run from anywhere in the checkout; paths are relative to src/):
                     (the brand in the language's own script) or names Google
                     where Jatter's English doesn't; in files Jatter started
                     managing in M159 such a translation is kept as upstream
-                    wrote it instead. Run it after `merge` and after editing
-                    messages; it rewrites the block each time.
+                    wrote it instead. In files that keep "Chrome" in a
+                    translated name (TRANSLATED_NAMES), a translation must
+                    also replace as many words as the English did. Run it
+                    after `merge` and after editing messages; it rewrites the
+                    block each time.
 
 See docs/jatter/chromium-159-merge-plan.md (Phase 1 and Phase 2).
 """
@@ -88,6 +91,15 @@ CHROME_WORD_KEEP_NAMES = [
     (re.compile(r'Google\s+Chrome\b'), 'Jatter'),
     (re.compile(r'\bChrome\b(?! (?:Enterprise|Remote Desktop)\b)'), 'Jatter')
 ]
+# As CHROME_WORD, for Gemini in Chrome's strings: "Chrome" stays in Google's
+# names for it ("Gemini in Chrome", "Gemini Enterprise in Chrome", "Gemini on
+# Chrome", "Chrome auto browse"), and "Chromium" stays (it names the open
+# source project). Translators translate those names ("Gemini dans Chrome"), so
+# the exceptions hold in English only: see TRANSLATED_NAMES.
+CHROME_KEEP_GEMINI_RE = (r'(?<!Gemini in )(?<!Gemini on )'
+                         r'(?<!Gemini Enterprise in )\bChrome\b(?! auto browse\b)')
+CHROME_WORD_KEEP_GEMINI = [(re.compile(r'Google\s+Chrome\b'), 'Jatter'),
+                           (re.compile(CHROME_KEEP_GEMINI_RE), 'Jatter')]
 IOS_GOOGLE = [('Google Password Manager', 'Password Manager'),
               ('Google services', 'Services')]
 WEB_STORE = [('Chrome Web Store', 'Web Store')]
@@ -107,6 +119,8 @@ FLAG_GOOGLE = re.compile(r'\b(?:Chromium|Google)\b')
 FLAG_ALL = re.compile(r'\b(?:Chromium|Chrome|Google)\b')
 FLAG_CHROME_KEEP_NAMES = re.compile(
     r'\bChromium\b|\bChrome\b(?! (?:Enterprise|Remote Desktop)\b)')
+FLAG_CHROME_KEEP_GEMINI = re.compile(CHROME_KEEP_GEMINI_RE +
+                                     r'|\bChromium\b(?! open source project\b)')
 # M147 kept "Google Pay" and "Google Maps" in autofill but removed these;
 # D8 restored some of them.
 FLAG_AUTOFILL = re.compile(
@@ -243,10 +257,24 @@ MANAGED_SINCE_M159 = [
     ('components/facilitated_payments_strings.grdp', SOURCE, SCRUB_CHROME,
      FLAG_CHROME),
     ('components/payments_strings.grdp', SOURCE, SCRUB_CHROME, FLAG_CHROME),
+    # Gemini in Chrome, which Jatter turns off (decision D6): its panel,
+    # settings and promos. The browser is Jatter ("Relaunch Jatter", "Use this
+    # shortcut outside of Jatter", "open it anytime from the Jatter menu");
+    # Google's names for Gemini stay (CHROME_WORD_KEEP_GEMINI). The sample
+    # text in a settings preview reads "Jatter is made possible by the
+    # Chromium open source project…": Chromium names the project there.
+    ('chrome/app/glic_strings.grdp', SOURCE, CHROME_WORD_KEEP_GEMINI,
+     FLAG_CHROME_KEEP_GEMINI),
 ]
 FAMILIES += MANAGED_SINCE_M159
 KEEP_UPSTREAM_TRANSLATION = frozenset(
     glob for glob, _, _, _ in MANAGED_SINCE_M159)
+# Files whose rules keep "Chrome" in names that translators translate ("Gemini
+# in Chrome" is "Gemini dans Chrome" in French), so a rule's exceptions don't
+# hold in the translations. `rekey` rebrands a translation of theirs only if
+# that replaces as many words as the English did and leaves as many "Chrom" as
+# the English has; otherwise it keeps upstream's translation unchanged.
+TRANSLATED_NAMES = frozenset({'chrome/app/glic_strings.grdp'})
 
 Family = collections.namedtuple('Family', 'kind steps flag')
 
@@ -694,6 +722,7 @@ REKEY_RULES = [
     IOS_GOOGLE + CHROMIUM,
     IOS_GOOGLE + CHROMIUM + CHROME_WORD,
     CHROMIUM + CHROME_WORD_KEEP_NAMES,
+    CHROME_WORD_KEEP_GEMINI,
 ]
 
 # No \b after Jatter: inflected forms such as Estonian "Google Jatteris".
@@ -793,14 +822,14 @@ def google_chrome_only(text):
 
 def rekey_pairs(upstream, group):
   """Returns ([(upstream id, Jatter id, steps, Jatter's English, keep
-  upstream's translation)], number of curated messages) for the messages of
-  group that Jatter changed.
+  upstream's translation, check counts)], number of curated messages) for the
+  messages of group that Jatter changed.
 
   A message that exists once for Google Chrome ("Chrome cannot process…") and
   once for other builds ("Chromium cannot process…") becomes one Jatter
   message, and both upstream copies have translations for it. The pairs from
   copies that Jatter builds come first, so their translations win."""
-  up_blocks, our_blocks, branded, keep = [], [], [], []
+  up_blocks, our_blocks, branded, keep, strict = [], [], [], [], []
   for path in group:
     ours, theirs = read_file(path), blob(upstream, path)
     if theirs is None or theirs == ours:
@@ -820,17 +849,19 @@ def rekey_pairs(upstream, group):
           our_blocks.append(o.block)
           branded.append(starts[name][i] in only_google)
           keep.append(path in KEEP_UPSTREAM_TRANSLATION)
+          strict.append(path in TRANSLATED_NAMES)
   if not up_blocks:
     return [], 0
   pairs, curated = [], 0
-  for u, o, late, keep_upstream in zip(message_ids(up_blocks),
-                                       message_ids(our_blocks), branded, keep):
+  for u, o, late, keep_upstream, counts in zip(message_ids(up_blocks),
+                                               message_ids(our_blocks), branded,
+                                               keep, strict):
     if not u or not o or u[0] == o[0]:
       continue
     for steps in REKEY_RULES:
       if apply_steps(steps, u[1]) == o[1]:
         pairs.append((late, (u[0], o[0], steps_used(steps, u[1]), o[1],
-                             keep_upstream)))
+                             keep_upstream, counts)))
         break
     else:
       curated += 1
@@ -856,11 +887,12 @@ def rekey_xtb(text, upstream_text, pairs):
   have = set(TRANSLATION_ID_RE.findall(text))
   upstream = dict(TRANSLATION_RE.findall(upstream_text or ''))
   entries, fallback = {}, {}
-  for up_id, our_id, steps, english, keep_upstream in pairs:
+  for up_id, our_id, steps, english, keep_upstream, counts in pairs:
     if our_id in have or our_id in entries or up_id not in upstream:
       continue
     if keep_upstream and our_id not in fallback:
-      fallback[our_id] = rebrand_where_clean(steps, upstream[up_id])
+      fallback[our_id] = (upstream[up_id] if counts else
+                          rebrand_where_clean(steps, upstream[up_id]))
     translation = upstream[up_id]
     # Each word the English replaced must be in the translation, in Latin
     # script: some languages write the brand in their own script, or leave it
@@ -878,6 +910,11 @@ def rekey_xtb(text, upstream_text, pairs):
     # extensions to make Jatter safer" (Korean), "Google Password Manager",
     # "your Google software". It stays English.
     if 'Google' in translation and 'Google' not in english:
+      continue
+    # TRANSLATED_NAMES: the exceptions that keep "Chrome" are English.
+    if counts and (translation.count('Jatter') - upstream[up_id].count('Jatter')
+                   != english.count('Jatter') or
+                   translation.count('Chrom') != english.count('Chrom')):
       continue
     entries[our_id] = translation
   # In files Jatter started managing in M159 (KEEP_UPSTREAM_TRANSLATION), a

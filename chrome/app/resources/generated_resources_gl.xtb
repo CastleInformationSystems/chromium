@@ -9607,6 +9607,7 @@ Consulta máis información sobre os datos que recompila Google e por que o fai 
 <translation id="1185390929409005798">As aplicacións de Jatter deixaron de funcionar en dispositivos ChromeOS en xullo de 2025. Recomendámosche usar unha aplicación alternativa.</translation>
 <translation id="1210408249244585551">Goza da máxima seguranza de Jatter</translation>
 <translation id="1373920417972778491">Para poder usar o xestor de contrasinais con MacOS Keychain, reinicia Jatter e dálle acceso a Keychain. Despois do reinicio volverán abrirse as pestanas.</translation>
+<translation id="1398819543065060183">Usa este atallo fóra de Jatter</translation>
 <translation id="1408424856066664354">Non procede de Jatter Web Store.</translation>
 <translation id="1434576597265838244">Os datos seleccionados elimináronse de Jatter e dos dispositivos sincronizados. É posible que a túa conta de Google teña outras formas do historial de navegación, como buscas e actividade doutros servizos de Google, en <ph name="BEGIN_LINK" />history.google.com<ph name="END_LINK" />.</translation>
 <translation id="1761418886209624091">Queres restablecer a configuración?</translation>
@@ -9628,6 +9629,7 @@ Consulta máis información sobre os datos que recompila Google e por que o fai 
 <translation id="2485776874686424322">A potentísima seguranza de Jatter é máis eficaz á hora de protexerte de sitios web, descargas e extensións perigosos</translation>
 <translation id="2507295425569780930">Queres quitar o teu enderezo particular da función de autocompletar de Jatter?</translation>
 <translation id="2545195394210248852">Jatter for Testing (versión <ph name="BROWSER_VERSION" />) destínase só para probas automatizadas. Para navegar de forma normal, usa unha versión estándar de Jatter que se actualiza automaticamente.</translation>
+<translation id="2593931635842927546">Calquera persoa que teña acceso ás aplicacións Gemini poderá controlar o navegador Jatter.</translation>
 <translation id="263128635831875590">As extensións son complementos de Jatter que poden axudarche a organizarte, simplificar as tarefas e personalizar a navegación</translation>
 <translation id="2746994204179541298">Ferramentas de busca</translation>
 <translation id="2751325613740026489">Esta extensión infrinxe a política de Jatter Web Store.</translation>
@@ -9650,6 +9652,7 @@ Consulta máis información sobre os datos que recompila Google e por que o fai 
 <translation id="3369448265379599209">Descubre a protección mellorada para dispor do máximo nivel de seguranza de Jatter nas descargas</translation>
 <translation id="3378444662135202059">Jatter necesita axuda para cambiar o contrasinal</translation>
 <translation id="3447544291381081918">Personaliza o navegador máis con extensións de <ph name="BEGIN_LINK1" />Jatter Web Store<ph name="END_LINK1" /></translation>
+<translation id="3457911311644238510">Goza do mellor da IA de Google. Fixa Gemini na barra de ferramentas para acceder facilmente ou abre o servizo en calquera momento desde o Menú de Jatter.</translation>
 <translation id="3483171970783747369">Un software de probas automatizadas está controlando Jatter</translation>
 <translation id="3511642839464563239">Consello de Jatter</translation>
 <translation id="3623874223136841757">Jatter acaba de bloquear a descarga dun ficheiro perigoso. Reforza a seguranza coa protección mellorada.</translation>
@@ -9690,6 +9693,7 @@ Podes xestionar a configuración desde o menú da tarxeta ou ver máis opcións 
 <translation id="4823922329987868285">Descargar ficheiros PDF en lugar de abrilos automaticamente en Jatter</translation>
 <translation id="4909848106210035004">Actualizouse Jatter</translation>
 <translation id="4923847194953252459">Calquera sitio que visites poderá gardar unha pequena cantidade de información con Jatter, basicamente, para confirmar que non es un bot</translation>
+<translation id="4934314312404832925">A túa organización actualizou as políticas e require que reinicies Chrome para seguir usando Gemini Enterprise en Chrome</translation>
 <translation id="4949006391524401372">De acordo coa política de Enterprise, desactivouse esta extensión porque deixou de estar dispoñible en Web Store.</translation>
 <translation id="5139252708149565179">Jatter mellora os PDF</translation>
 <translation id="5148006457714230585">É posible que finalizase o proceso da páxina web ao esgotarse a memoria de Jatter ou por algún outro motivo. Para continuar, volve cargar a páxina ou accede a outra.</translation>
@@ -9731,6 +9735,7 @@ Podes xestionar a configuración desde o menú da tarxeta ou ver máis opcións 
 <translation id="7105797926520356314">Contas coa máxima seguranza de Jatter fronte a sitios web, descargas e extensións perigosos</translation>
 <translation id="7121665275024722545">Jatter quitou parte do contido para aforrar memoria</translation>
 <translation id="7198045268433762141">Para compartir grupos de pestanas, unirte a eles e colaborar, abre a configuración e activa Permitir inicio de sesión en Jatter</translation>
+<translation id="7202360212901080946">Jatter creouse grazas ao proxecto de código aberto Chromium e a outro software de <ph name="BEGIN_HIGHLIGHT" />código aberto<ph name="END_HIGHLIGHT" />.</translation>
 <translation id="7254806808222796864">O ficheiro <ph name="FILENAME" /> pode ser perigoso. Podes descargalo directamente ou engadir un contrasinal se queres que Jatter o verifique.</translation>
 <translation id="7266534560956188919">Envíalle unha parte confusa do URL a Google mediante un servidor de privacidade que oculta o teu enderezo IP. Se un sitio tenta roubarche o contrasinal ou se descargas un ficheiro daniño, Jatter tamén pode enviarlle a Google os URL, así como fragmentos do contido das páxinas.</translation>
 <translation id="7301533237762923855">Desactivada • Esta extensión infrinxe a política de Web Store</translation>
@@ -9741,6 +9746,7 @@ Podes xestionar a configuración desde o menú da tarxeta ou ver máis opcións 
 <translation id="7772022194752379308">Datos de Jatter eliminados</translation>
 <translation id="7807391472119003224">Contas coa máxima seguranza de Jatter</translation>
 <translation id="7870508151999878913">Paneis de Jatter</translation>
+<translation id="7928527766548593184">Gemini só pode usar a navegación automática no dispositivo se este está activo e Jatter está en execución.</translation>
 <translation id="7969585368843629592">Reiniciar Jatter</translation>
 <translation id="7970407206985139925">{NUM_EXTENSIONS,plural, =1{Quítaa ou substitúea por outra similar de <ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" />}other{Quítaas ou substitúeas por outras similares de <ph name="BEGIN_LINK" />Web Store<ph name="END_LINK" />.}}</translation>
 <translation id="7978464354593862733">Jatter está verificando o paquete de instalación</translation>
@@ -9751,6 +9757,7 @@ Podes xestionar a configuración desde o menú da tarxeta ou ver máis opcións 
 <translation id="8418368777570987589">IA en Jatter</translation>
 <translation id="8485347637183449228">Escuro</translation>
 <translation id="8520281386849436045">Máis información sobre as aplicacións de Jatter non compatibles</translation>
+<translation id="8547533567637633709">Permitir que Jatter navegue por ti</translation>
 <translation id="8566528324820161129">Estánseche mostrando ficheiros suxeridos para que poidas retomar rapidamente á túa actividade máis recente en Microsoft Sharepoint e OneDrive.
         <ph name="BREAK" />
         <ph name="BREAK" />
@@ -9773,5 +9780,6 @@ Podes xestionar a configuración desde o menú da tarxeta ou ver máis opcións 
 <translation id="9133877508558459162">Activada • Esta extensión infrinxe a política de Web Store</translation>
 <translation id="945453240230631788">Actualizouse o tema ao predeterminado de Jatter</translation>
 <translation id="968313571859608998">Para realizar buscas nunha parte ou sitio específico de Jatter, escribe o seu atallo na barra de enderezos, seguido do atallo de teclado que prefiras.</translation>
+<translation id="992880321364257636">Para facer o cambio, cómpre reiniciar Jatter.</translation>
 <!-- JATTER END -->
 </translationbundle>

@@ -9622,6 +9622,7 @@ Geymdu lykilskrána á öruggum stað. Þú þarft hana til að búa til nýjar 
 <translation id="1185390929409005798">Jatter-forrit hættu að virka í ChromeOS-tækjum í júlí 2025. Íhugaðu að nota annað forrit.</translation>
 <translation id="1210408249244585551">Njóttu hámarksöryggis Jatter</translation>
 <translation id="1373920417972778491">Til að nota Aðgangsorðastjórnun með macOS Keychain skaltu endurræsa Jatter og veita Keychain aðgang. Fliparnir þínir opnast aftur eftir endurræsingu.</translation>
+<translation id="1398819543065060183">Nota þennan flýtilykil utan Jatter</translation>
 <translation id="1408424856066664354">Ekki úr vefverslun Jatter.</translation>
 <translation id="1434576597265838244">Völdu gögnin hafa verið fjarlægð af Jatter og samstilltum tækjum. Google reikningurinn þinn kann að vera með annars konar vefskoðunarferil, svo sem yfir leit og virkni í annarri þjónustu Google, á <ph name="BEGIN_LINK" />myactivity.google.com<ph name="END_LINK" />.</translation>
 <translation id="1761418886209624091">Endurstilla stillingar?</translation>
@@ -9643,6 +9644,7 @@ Geymdu lykilskrána á öruggum stað. Þú þarft hana til að búa til nýjar 
 <translation id="2485776874686424322">Mesta öryggi Jatter ver þig betur gegn hættulegum vefsvæðum, niðurhali og viðbótum</translation>
 <translation id="2507295425569780930">Fjarlægja heimilisfang úr sjálfvirkri útfyllingu Jatter?</translation>
 <translation id="2545195394210248852">Jatter fyrir prófanir, útgáfa <ph name="BROWSER_VERSION" />, er aðeins fyrir sjálfvirkar prófanir. Til að vafra venjulega skal nota staðlaða útgáfu Jatter sem uppfærist sjálfkrafa.</translation>
+<translation id="2593931635842927546">Allir með aðgang að Gemini-forritunum þínum gætu stjórnað Jatter-vafranum þínum.</translation>
 <translation id="263128635831875590">Viðbætur við Jatter geta hjálpað þér að halda skipulagi, einfalda verkefni og sérsníða vafraupplifunina þína</translation>
 <translation id="2746994204179541298">Leitarverkfæri</translation>
 <translation id="2751325613740026489">Þessi viðbót brýtur gegn stefnu vefverslunar Jatter.</translation>
@@ -9665,6 +9667,7 @@ Geymdu lykilskrána á öruggum stað. Þú þarft hana til að búa til nýjar 
 <translation id="3369448265379599209">Kynntu þér hvernig aukin vörn veitir þér hámarksöryggi Jatter þegar þú sækir efni</translation>
 <translation id="3378444662135202059">Jatter þarf aðstoð við að breyta aðgangsorðinu þínu</translation>
 <translation id="3447544291381081918">Sérsníddu vafrann enn frekar með viðbótum frá <ph name="BEGIN_LINK1" />vefverslun Jatter<ph name="END_LINK1" /></translation>
+<translation id="3457911311644238510">Náðu því besta úr gervigreind Google. Festu Gemini á tækjastikuna til að hafa greiðan aðgang að því eða opnaðu það hvenær sem er á Jatter-valmyndinni.</translation>
 <translation id="3483171970783747369">Sjálfvirkur prófunarhugbúnaður er að stýra Jatter</translation>
 <translation id="3511642839464563239">Jatter ábending</translation>
 <translation id="3623874223136841757">Jatter stöðvaði hættulega skrá úr niðurhali. Fáðu enn meira öryggi með aukinni vörn.</translation>
@@ -9702,6 +9705,7 @@ Geymdu lykilskrána á öruggum stað. Þú þarft hana til að búa til nýjar 
 <translation id="4823922329987868285">Sækja PDF-skrár í stað þess að opna þær sjálfkrafa í Jatter</translation>
 <translation id="4909848106210035004">Jatter var uppfært</translation>
 <translation id="4923847194953252459">Vefsvæði sem þú heimsækir getur vistað lítið magn upplýsinga í Jatter, aðallega til að staðfesta að þú sért raunverulegur notandi</translation>
+<translation id="4934314312404832925">Fyrirtækið þitt hefur uppfært reglur og krefst þess að þú endurræsir Chrome til að halda áfram að nota Gemini Enterprise í Chrome</translation>
 <translation id="5139252708149565179">Jatter gerir PDF-skjöl betri</translation>
 <translation id="5148006457714230585">Annaðhvort kláraðist minni Jatter eða önnur ástæða varð til þess að slökkt var á ferli vefsíðunnar. Til að halda áfram skaltu endurhlaða eða fara á aðra síðu.</translation>
 <translation id="5152081214682197718">Hægt er að finna eldri liti í vefverslun Jatter</translation>
@@ -9741,6 +9745,7 @@ Geymdu lykilskrána á öruggum stað. Þú þarft hana til að búa til nýjar 
 <translation id="7105797926520356314">Þú ert með öflugustu öryggisvarnir Jatter gegn hættulegum vefsvæðum, niðurhali og viðbótum</translation>
 <translation id="7121665275024722545">Jatter fjarlægði tiltekið efni til að vista minningu</translation>
 <translation id="7198045268433762141">Til að deila, tengjast og vinna með öðrum í flipahópum skaltu opna stillingar og kveikja á „Leyfa innskráningu í Jatter“</translation>
+<translation id="7202360212901080946">Opna kóðaverkefnið <ph name="BEGIN_HIGHLIGHT" />Chromium<ph name="END_HIGHLIGHT" /> og annar opinn hugbúnaður gerir Jatter mögulegt.</translation>
 <translation id="7254806808222796864"><ph name="FILENAME" /> er hugsanlega skaðleg. Bættu aðgangsorði við ef þú vilt að Jatter staðfesti hana fyrir þig. Að öðrum kosti geturðu sótt hana beint.</translation>
 <translation id="7266534560956188919">Sendir ruglaðan hluta vefslóðarinnar til Google í gegnum traustan þjón sem felur IP-töluna þína. Ef vefsvæði reynir að stela aðgangsorðinu þínu, eða ef þú sækir skaðlega skrá, gæti Jatter einnig sent vefslóðir til Google, þar á meðal hluta af efni síðna.</translation>
 <translation id="7310422217257945801">Þegar desember 2022 er liðinn verður ekki hægt að opna gamlar útgáfur Jatter forrita. Þú getur athugað hvort ný útgáfa sé í boði.</translation>
@@ -9749,6 +9754,7 @@ Geymdu lykilskrána á öruggum stað. Þú þarft hana til að búa til nýjar 
 <translation id="7772022194752379308">Jatter-gögnum var eytt</translation>
 <translation id="7807391472119003224">Þú ert með hámarksöryggi Jatter</translation>
 <translation id="7870508151999878913">Jatter-svæði</translation>
+<translation id="7928527766548593184">Gemini getur aðeins notað sjálfvirka vöfrun í þessu tæki ef tækið er virkt og Jatter er keyrt.</translation>
 <translation id="7969585368843629592">Endurræsa Jatter</translation>
 <translation id="7978464354593862733">Jatter er að staðfesta uppsetningarpakkann</translation>
 <translation id="8067641145951735763">Dulkóða samstillt gögn með eigin <ph name="BEGIN_LINK" />aðgangsorði samstillingar<ph name="END_LINK" />. Upplýsingar um greiðslumáta og heimilisföng frá Google Pay verða ekki dulkóðaðar. Vafraferill Jatter samstillist ekki.</translation>
@@ -9758,6 +9764,7 @@ Geymdu lykilskrána á öruggum stað. Þú þarft hana til að búa til nýjar 
 <translation id="8418368777570987589">Gervigreind í Jatter</translation>
 <translation id="8485347637183449228">Dökkt</translation>
 <translation id="8520281386849436045">Nánar um óstudd Jatter forrit</translation>
+<translation id="8547533567637633709">Láttu Jatter skoða fyrir þig</translation>
 <translation id="8566528324820161129">Þú sérð tillögur að skrám til að auðvelda þér að komast aftur í nýjustu virknina þína á Microsoft SharePoint og OneDrive.
         <ph name="BREAK" />
         <ph name="BREAK" />
@@ -9779,5 +9786,6 @@ Geymdu lykilskrána á öruggum stað. Þú þarft hana til að búa til nýjar 
 <translation id="9133711416320230922">Þegar desember 2022 er liðinn verður ekki hægt að opna gamlar útgáfur Jatter forrita í Mac-tækjum. Hafðu samband við stjórnandann til að uppfæra í nýja útgáfu eða fjarlægja þetta forrit.</translation>
 <translation id="945453240230631788">Þema uppfært í sjálfgefið Jatter</translation>
 <translation id="968313571859608998">Til að leita á ákveðnu vefsvæði eða á hluta Jatter skaltu slá flýtileiðina inn í veffangastikuna og ýta svo á valinn flýtilykil.</translation>
+<translation id="992880321364257636">Þú þarft að endurræsa Jatter til að skipta.</translation>
 <!-- JATTER END -->
 </translationbundle>
