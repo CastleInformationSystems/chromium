@@ -37,6 +37,8 @@
 #include "chrome/browser/ui/views/omnibox/omnibox_placeholder_util.h"
 #include "chrome/browser/ui/views/omnibox/omnibox_popup_view_views.h"
 #include "chrome/browser/ui/views/omnibox/omnibox_view_views.h"
+#include "chrome/browser/ui/views/page_action/page_action_container_view.h"
+#include "chrome/browser/ui/views/page_action/page_action_view.h"
 #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
 #include "chrome/grit/branded_strings.h"
 #include "chrome/grit/generated_resources.h"
@@ -662,7 +664,23 @@ IN_PROC_BROWSER_TEST_F(JatterOmniboxOffAimEligibleBrowserTest,
 
 // M159: JatterOmniboxLegacyAiModeIconBrowserTest is gone with the legacy AI
 // Mode icon (AiModePageActionIconView) and kPageActionsMigration. The page
-// action's text, tooltip and image now come from AiModePageActionController.
-// TODO(jatter-m159): test what the AI Mode page action view shows.
+// action's text, tooltip and image now come from AiModePageActionController,
+// which overrides them per tab. This checks what the location bar shows.
+IN_PROC_BROWSER_TEST_F(JatterOmniboxBrowserTest, AiModePageActionViewShows) {
+  ASSERT_TRUE(AiModeButtonShowsFor(u"weather"));
+  views::test::RunScheduledLayout(location_bar());
+
+  page_actions::PageActionView* view =
+      location_bar()->page_action_container()->GetPageActionView(
+          kActionAiMode);
+  ASSERT_TRUE(view);
+  EXPECT_TRUE(view->GetVisible());
+  EXPECT_EQ(view->GetText(),
+            l10n_util::GetStringUTF16(IDS_JATTER_OMNIBOX_BUTTON_LABEL));
+  EXPECT_EQ(view->GetTooltipText(),
+            l10n_util::GetStringUTF16(IDS_JATTER_OMNIBOX_BUTTON_TOOLTIP));
+  EXPECT_EQ(view->GetAccessibleName(),
+            l10n_util::GetStringUTF16(IDS_JATTER_OMNIBOX_BUTTON_TOOLTIP));
+}
 
 }  // namespace
