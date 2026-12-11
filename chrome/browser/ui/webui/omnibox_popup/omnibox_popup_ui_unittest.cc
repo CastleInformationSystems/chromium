@@ -26,8 +26,10 @@
 #include "chrome/common/channel_info.h"
 #include "chrome/test/base/chrome_render_view_host_test_harness.h"
 #include "components/contextual_search/contextual_search_service.h"
+#include "components/jatter/core/jatter_features.h"  // JATTER(omnibox-ask)
 #include "components/keyed_service/content/browser_context_dependency_manager.h"
 #include "components/omnibox/browser/test_omnibox_client.h"
+#include "components/strings/grit/components_strings.h"  // JATTER(omnibox-ask)
 #include "components/variations/scoped_variations_ids_provider.h"
 #include "content/public/browser/web_ui_data_source.h"
 #include "content/public/common/content_features.h"
@@ -35,6 +37,7 @@
 #include "content/public/test/test_web_ui_data_source.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/mojom/loader/local_resource_loader_config.mojom.h"
+#include "ui/base/l10n/l10n_util.h"  // JATTER(omnibox-ask)
 #include "ui/base/pointer/touch_ui_controller.h"
 #include "ui/color/color_provider.h"
 #include "ui/gfx/geometry/insets.h"
@@ -294,5 +297,44 @@ TEST_F(OmniboxPopupUITest, GetProfileLoadTimeData) {
        {"searchboxComposeButtonIcon", "searchboxDefaultIcon",
         "composeboxShowChip", "composeboxShowCurrentTabChip"}) {
     EXPECT_TRUE(dict.contains(key)) << key;
+  }
+}
+
+// JATTER(omnibox-ask): the full popup's AI Mode button asks Jatter, as the
+// location bar's does, whatever the search engine's AI Mode config is.
+TEST_F(OmniboxPopupUITest, ComposeButtonAsksJatter) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(jatter::kJatterOmniboxAskRow);
+  base::DictValue dict = OmniboxPopupUI::GetProfileLoadTimeData(profile());
+
+  const std::string* text = dict.FindString("searchboxComposeButtonText");
+  ASSERT_TRUE(text);
+  EXPECT_EQ(*text, l10n_util::GetStringUTF8(IDS_JATTER_OMNIBOX_BUTTON_LABEL));
+  const std::string* title = dict.FindString("searchboxComposeButtonTitle");
+  ASSERT_TRUE(title);
+  EXPECT_EQ(*title,
+            l10n_util::GetStringUTF8(IDS_JATTER_OMNIBOX_BUTTON_TOOLTIP));
+  const std::string* label = dict.FindString("searchboxComposeButtonA11yLabel");
+  ASSERT_TRUE(label);
+  EXPECT_EQ(*label, *title);
+  const std::string* icon = dict.FindString("searchboxComposeButtonIcon");
+  ASSERT_TRUE(icon);
+  EXPECT_EQ(*icon,
+            "chrome://resources/cr_components/searchbox/icons/jatter.svg");
+}
+
+// JATTER(omnibox-ask): without Ask Jatter the button is upstream's.
+TEST_F(OmniboxPopupUITest, ComposeButtonIsAiModeWithoutAskJatter) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(jatter::kJatterOmniboxAskRow);
+  base::DictValue dict = OmniboxPopupUI::GetProfileLoadTimeData(profile());
+
+  const std::string* icon = dict.FindString("searchboxComposeButtonIcon");
+  ASSERT_TRUE(icon);
+  EXPECT_NE(*icon,
+            "chrome://resources/cr_components/searchbox/icons/jatter.svg");
+  const std::string* text = dict.FindString("searchboxComposeButtonText");
+  if (text) {
+    EXPECT_NE(*text, l10n_util::GetStringUTF8(IDS_JATTER_OMNIBOX_BUTTON_LABEL));
   }
 }

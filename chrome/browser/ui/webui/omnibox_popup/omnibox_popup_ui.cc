@@ -53,6 +53,7 @@
 #include "components/contextual_search/input_state_model.h"
 #include "components/favicon_base/favicon_url_parser.h"
 #include "components/feature_engagement/public/feature_constants.h"
+#include "components/jatter/core/jatter_features.h"  // JATTER(omnibox-ask)
 #include "components/lens/lens_features.h"
 #include "components/omnibox/browser/aim_eligibility_service.h"
 #include "components/omnibox/common/composebox_features.h"
@@ -88,6 +89,21 @@ std::string_view AddContextButtonVariantToSearchboxLayoutMode(
 }
 
 void PopulateAiModeButtonUiConfig(base::DictValue& dict, Profile* profile) {
+  // --- JATTER(omnibox-ask): the button asks Jatter, as the location bar's
+  // does (AiModePageActionController::UpdatePageActionUi()), whatever the
+  // search engine's AI Mode config is. ---
+  if (jatter::IsOmniboxAskRowEnabled()) {
+    dict.Set("searchboxComposeButtonText",
+             l10n_util::GetStringUTF16(IDS_JATTER_OMNIBOX_BUTTON_LABEL));
+    dict.Set("searchboxComposeButtonTitle",
+             l10n_util::GetStringUTF16(IDS_JATTER_OMNIBOX_BUTTON_TOOLTIP));
+    dict.Set("searchboxComposeButtonA11yLabel",
+             l10n_util::GetStringUTF16(IDS_JATTER_OMNIBOX_BUTTON_TOOLTIP));
+    dict.Set("searchboxComposeButtonIcon",
+             "chrome://resources/cr_components/searchbox/icons/jatter.svg");
+    return;
+  }
+  // --- JATTER END ---
   // Use AIM button service to dynamically populate the various AIM button
   // properties based on the current config, if present.
   GURL compose_icon(

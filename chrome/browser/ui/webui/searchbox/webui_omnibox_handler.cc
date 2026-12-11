@@ -48,6 +48,7 @@
 #include "components/contextual_search/contextual_search_service.h"
 #include "components/contextual_search/pref_names.h"
 #include "components/feature_engagement/public/feature_constants.h"
+#include "components/jatter/core/jatter_features.h"  // JATTER(omnibox-ask)
 #include "components/lens/lens_features.h"
 #include "components/lens/lens_overlay_invocation_source.h"
 #include "components/navigation_metrics/navigation_metrics.h"
@@ -739,6 +740,18 @@ void WebuiOmniboxHandler::OnAimPopupEligibilityChanged() {
 
 void WebuiOmniboxHandler::OnAiModeButtonConfigChanged(
     const AiModeButtonUiConfig* config) {
+  // --- JATTER(omnibox-ask): the button asks Jatter, as the location bar's
+  // does, whatever the search engine's AI Mode config is. ---
+  if (jatter::IsOmniboxAskRowEnabled()) {
+    const std::string tooltip =
+        l10n_util::GetStringUTF8(IDS_JATTER_OMNIBOX_BUTTON_TOOLTIP);
+    page_->SetAimButtonConfig(
+        l10n_util::GetStringUTF8(IDS_JATTER_OMNIBOX_BUTTON_LABEL), tooltip,
+        tooltip,
+        GURL("chrome://resources/cr_components/searchbox/icons/jatter.svg"));
+    return;
+  }
+  // --- JATTER END ---
   if (!config) {
     return;
   }

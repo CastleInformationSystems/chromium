@@ -102,6 +102,7 @@ source_set("searchbox") {
       "//chrome/browser/ui/views/location_bar",
       "//chrome/browser/ui/webui/omnibox_popup/mojom",
       "//chrome/browser/ui/webui/top_chrome",
+      "//components/jatter/core",  # JATTER(omnibox-ask)
       "//components/omnibox/common:features",
     ]
   }
