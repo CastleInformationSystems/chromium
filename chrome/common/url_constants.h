@@ -213,7 +213,7 @@ inline constexpr char16_t kDoNotTrackLearnMoreURL[] =
 
 // "Learn more" URL for Universal Opt-Out.
 inline constexpr char16_t kUniversalOptOutLearnMoreURL[] =
-    u"https://support.google.com/chrome?p=opt_out_request";
+    u"https://jatter.ai/help";
 
 // The URL for the "Learn more" page for interrupted downloads.
 inline constexpr char kDownloadInterruptedLearnMoreURL[] =
@@ -313,7 +313,7 @@ inline constexpr char16_t kIncognitoHelpCenterURL[] =
 // "Learn more" URL for the web app installation flow, linked from installation
 // dialog and options view.
 inline constexpr char kInstallDialogFlowLearnMoreURL[] =
-    "https://support.google.com/chrome?p=pwa_install";
+    "https://jatter.ai/help";
 
 // The URL for the "Learn more" page for the usage/crash reporting option in the
 // first run dialog.
@@ -442,7 +442,7 @@ inline constexpr char16_t kCardBenefitsLearnMoreURL[] =
 
 // "Learn more" URL for the Gmail OTP filling setting.
 inline constexpr char16_t kGmailOtpFillingLearnMoreURL[] =
-    u"https://support.google.com/chrome?p=one_time_password";
+    u"https://jatter.ai/help";
 
 // URL for Gmail general settings.
 inline constexpr char16_t kGmailSettingsURL[] =
@@ -490,7 +490,7 @@ inline constexpr char kSafeBrowsingHelpCenterURL[] =
 
 // "Learn more" URL for unsafe site warnings.
 inline constexpr char kUnsafeSiteWarningHelpCenterURL[] =
-    "https://support.google.com/chrome?p=cpn_safe_browsing_wv";
+    "https://jatter.ai/help";
 
 // Updated "Info icon" URL for Safebrowsing
 inline constexpr char kSafeBrowsingHelpCenterUpdatedURL[] =
@@ -685,7 +685,7 @@ inline constexpr char kWindows78DeprecationURL[] =
 
 // The URL for the "Learn more" page for process isolation.
 inline constexpr char kProcessIsolationLearnMoreUrl[] =
-    "https://support.google.com/chrome?p=process_isolation";
+    "https://jatter.ai/help";
 #endif
 
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
