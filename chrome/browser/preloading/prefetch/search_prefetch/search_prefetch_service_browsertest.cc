@@ -51,6 +51,7 @@
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/content_settings/core/browser/host_content_settings_map.h"
 #include "components/content_settings/core/common/content_settings.h"
+#include "components/jatter/core/jatter_features.h"  // JATTER(omnibox-ask)
 #include "components/metrics/content/subprocess_metrics_provider.h"
 #include "components/omnibox/browser/autocomplete_input.h"
 #include "components/omnibox/browser/geolocation_header_service.h"
@@ -4080,7 +4081,11 @@ class SearchPrefetchServiceNavigationPrefetchBrowserTest
           {"device_memory_threshold_MB", "0"}}},
         {kSearchNavigationPrefetch, {}}};
 
-    feature_list_.InitWithFeaturesAndParameters(enabled_features, {});
+    // JATTER(omnibox-ask): these tests open the popup's second row as the
+    // prefetched search suggestion. With Ask Jatter on (the default), the Ask
+    // Jatter row sits there, directly below search-what-you-typed.
+    feature_list_.InitWithFeaturesAndParameters(enabled_features,
+                                                {jatter::kJatterOmniboxAskRow});
   }
 
   void SetUpOnMainThread() override {
