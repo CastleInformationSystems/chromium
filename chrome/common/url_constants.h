@@ -244,10 +244,7 @@ inline constexpr char16_t kFamilyGroupViewURL[] =
 
 // "Learn more" URL for related website sets.
 inline constexpr char kRelatedWebsiteSetsLearnMoreURL[] =
-    ""
-    "chrome?p=cpn_cookies&rd=1#allow_block_cookies&zippy=%2Callow-or-block-"
-    "third-party-cookies%2Callow-related-sites-to-access-your-activity%2Cabout-"
-    "embedded-content";
+    "https://jatter.ai/help";
 
 // URL of the 'Activity controls' section of the privacy settings page.
 inline constexpr char kGoogleAccountActivityControlsURL[] =
@@ -395,14 +392,7 @@ inline constexpr char16_t kPasswordChangeLearnMoreURL[] =
     u"https://jatter.ai/help";
 
 // Help URL for the bulk password check.
-inline constexpr char kPasswordCheckLearnMoreURL[] =
-#if BUILDFLAG(IS_CHROMEOS)
-    ""
-    "?p=settings_password#leak_detection_privacy";
-#else
-    ""
-    "?p=settings_password#leak_detection_privacy";
-#endif
+inline constexpr char kPasswordCheckLearnMoreURL[] = "https://jatter.ai/help";
 
 // Help URL for password generation.
 inline constexpr char kPasswordGenerationLearnMoreURL[] =
@@ -570,9 +560,7 @@ inline constexpr char16_t kSyncLearnMoreURL[] =
 
 // The URL for the "Learn more" page for signing in to chrome with expanded
 // section on "Sign in and turn on sync" in the Computer/Desktop tab.
-inline constexpr char kSigninOnDesktopLearnMoreURL[] =
-    ""
-    "chrome?p=settings_sign_in#zippy=sign-in-turn-on-sync";
+inline constexpr char kSigninOnDesktopLearnMoreURL[] = "https://jatter.ai/help";
 
 // The URL for the "Learn more" page for adding a new profile to Chrome.
 inline constexpr char kAddNewProfileOnDesktopLearnMoreURL[] =
@@ -622,9 +610,9 @@ inline constexpr char kSyncTrustedVaultLearnMoreURL[] =
 inline constexpr char16_t kUserBypassHelpCenterURL[] =
     u"https://jatter.ai/help";
 
+// The update error's code is appended.
 inline constexpr char kUpgradeHelpCenterBaseURL[] =
-    ""
-    "{8A69D345-D564-463c-AFF1-A69D9E530F96}&error=";
+    "https://jatter.ai/help?error=";
 
 // Help center URL for who the account administrator is.
 inline constexpr char16_t kWhoIsMyAdministratorHelpURL[] =
