@@ -3,6 +3,7 @@
 **For:** whoever runs Jatter's update server (`/service/update2` on the staging and production Cloud Functions projects).
 **From:** the browser team, during the Chromium 159 merge (December 2026).
 **Needed by:** before the first Jatter M159 build reaches users. Until then, M159 builds can't update.
+**Status (2026-12-11):** we have the public key and have built it into the browser, as key ID `ML-DSA-44-1`, for staging and production. The SHA-256 of its DER SubjectPublicKeyInfo is `ab89f44f9637bc223ca926fac7ea31c956a7645c5fbd0132bf728429ad13bdc9`. Please check that it's the key you sign with. Next is step 2 below.
 
 ## Summary
 

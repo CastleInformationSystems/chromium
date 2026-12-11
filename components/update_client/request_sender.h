@@ -112,7 +112,8 @@ class RequestSender : public base::RefCountedThreadSafe<RequestSender> {
 
   std::vector<GURL>::const_iterator cur_url_;
   std::unique_ptr<NetworkFetcher> network_fetcher_;
-  client_update_protocol::Cup signer_;
+  // Jatter: set by each signed attempt, with the key of the server it goes to.
+  std::optional<client_update_protocol::Cup> signer_;
 
   int response_code_ = -1;
 };

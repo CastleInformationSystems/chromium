@@ -5,6 +5,9 @@
 import("//build/config/chrome_build.gni")
 import("//build/config/jatter_args.gni")
 
+# Jatter: update checks to these servers' hosts are verified with Jatter's CUP
+# key. If a host changes, change kJatterUpdateHosts in
+# components/update_client/request_sender.cc too.
 if (jatter_build_environment == "staging") {
   jatter_server_url = "https://us-central1-beacon-staging-df5f2.cloudfunctions.net"
   jatter_app_id = "site.beacon.staging"

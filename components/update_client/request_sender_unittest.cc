@@ -4,8 +4,10 @@
 
 #include "components/update_client/request_sender.h"
 
+#include <array>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -328,6 +330,44 @@ TEST_P(RequestSenderTest, CupKeySelection) {
 
   std::string query(std::get<2>(post_interceptor_->GetRequests()[0]).query());
   EXPECT_TRUE(query.starts_with("cup2key=ML-DSA-44-16:"));
+}
+
+// Jatter: requests to Jatter's update server, production or staging, are signed
+// for Jatter's key; requests to any other server keep Google's key, also when
+// they fall back from one server to the next (merge decision D3).
+TEST_P(RequestSenderTest, JatterCupKeySelection) {
+  const std::vector<GURL> urls = {
+      GURL("https://us-central1-beacon-dd0a1.cloudfunctions.net/"
+           "service/update2"),
+      GURL(kUrl1),
+      GURL("https://us-central1-beacon-staging-df5f2.cloudfunctions.net/"
+           "service/update2"),
+  };
+  post_interceptor_ = std::make_unique<URLLoaderPostInterceptor>(
+      urls, config_->test_url_loader_factory());
+  for (size_t i = 0; i < urls.size(); ++i) {
+    EXPECT_TRUE(post_interceptor_->ExpectRequest(
+        std::make_unique<PartialMatch>("test"), net::HTTP_FORBIDDEN));
+  }
+
+  request_sender_ =
+      base::MakeRefCounted<RequestSender>(config_->GetNetworkFetcherFactory());
+  request_sender_->Send(
+      urls, {}, "test", true,
+      base::BindOnce(&RequestSenderTest::RequestSenderComplete,
+                     base::Unretained(this)));
+  RunThreads();
+
+  const auto requests = post_interceptor_->GetRequests();
+  ASSERT_EQ(3u, requests.size()) << post_interceptor_->GetRequestsAsString();
+  constexpr auto kExpectedKeys = std::to_array<std::string_view>(
+      {"cup2key=ML-DSA-44-1:", "cup2key=ML-DSA-44-16:",
+       "cup2key=ML-DSA-44-1:"});
+  for (size_t i = 0; i < requests.size(); ++i) {
+    const GURL& url = std::get<2>(requests[i]);
+    EXPECT_EQ(urls[i].host(), url.host());
+    EXPECT_TRUE(url.query().starts_with(kExpectedKeys[i])) << url.spec();
+  }
 }
 
 }  // namespace update_client
