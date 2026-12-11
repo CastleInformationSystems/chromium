@@ -174,6 +174,9 @@ const base::flat_map<const gfx::VectorIcon*, IconInfo>& KnownIcons() {
           {{&omnibox::kHttpOldIcon},
            {"webui-toolbar:info", IconType::kIconSet}},
           {{&omnibox::kInfoIcon}, {"webui-toolbar:info", IconType::kIconSet}},
+          // JATTER(omnibox-ask)
+          {{&omnibox::kJatterIcon},
+           {"webui-toolbar:jatter", IconType::kIconSet}},
           {{&omnibox::kJourneysChromeRefreshOldIcon},
            {"webui-toolbar:conversion_path", IconType::kIconSet}},
           {{&omnibox::kNotesSparkIcon},

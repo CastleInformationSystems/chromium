@@ -562,6 +562,8 @@ actions::ActionId MojomPageActionIdToActionId(
       return kActionWalletReminderNotice;
     case MojomPageActionId::kActionGmailOtpOptIn:
       return kActionGmailOtpOptIn;
+    case MojomPageActionId::kActionRagIngestion:  // JATTER
+      return kActionRagIngestion;
   }
   NOTREACHED();
 }
@@ -640,6 +642,8 @@ MojomPageActionId ActionIdToMojomPageActionId(actions::ActionId action_id) {
       return MojomPageActionId::kActionWalletReminderNotice;
     case kActionGmailOtpOptIn:
       return MojomPageActionId::kActionGmailOtpOptIn;
+    case kActionRagIngestion:  // JATTER
+      return MojomPageActionId::kActionRagIngestion;
   }
   NOTREACHED();
 }
