@@ -26,6 +26,7 @@
 #include "components/content_settings/core/browser/host_content_settings_map.h"
 #include "components/content_settings/core/common/content_settings.h"
 #include "components/content_settings/core/common/content_settings_types.h"
+#include "components/jatter/core/jatter_features.h"  // JATTER(omnibox-ask)
 #include "components/keyed_service/content/browser_context_dependency_manager.h"
 #include "components/omnibox/browser/aim_eligibility_service.h"
 #include "components/omnibox/browser/mock_aim_eligibility_service.h"
@@ -103,6 +104,9 @@ constexpr char kAbortRecognition[] = R"(
 class OmniboxAimPopupInteractiveTest : public InProcessBrowserTest {
  public:
   OmniboxAimPopupInteractiveTest() {
+    // JATTER(omnibox-ask): these tests open AI Mode's popup, which Ask Jatter
+    // (on by default) hides (M159, D6 4.1).
+    jatter_features_.InitAndDisableFeature(jatter::kJatterOmniboxAskRow);
     feature_list_.InitWithFeatures({omnibox::internal::kWebUIOmniboxAimPopup,
                                     omnibox::internal::kWebUIOmniboxPopup},
                                    {features::kWebUILocationBar});
@@ -151,6 +155,7 @@ class OmniboxAimPopupInteractiveTest : public InProcessBrowserTest {
   }
 
  private:
+  base::test::ScopedFeatureList jatter_features_;  // JATTER(omnibox-ask)
   base::test::ScopedFeatureList feature_list_;
   base::CallbackListSubscription create_services_subscription_;
 };

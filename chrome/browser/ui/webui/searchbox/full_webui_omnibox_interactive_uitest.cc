@@ -130,6 +130,7 @@
 #include "components/google/core/common/google_switches.h"
 #include "components/google/core/common/google_util.h"
 #include "components/history/core/browser/history_service.h"
+#include "components/jatter/core/jatter_features.h"  // JATTER(omnibox-ask)
 #include "components/omnibox/browser/aim_eligibility_service.h"
 #include "components/omnibox/browser/aim_eligibility_service_features.h"
 #include "components/omnibox/browser/autocomplete_controller.h"
@@ -375,6 +376,13 @@ class FullWebUIOmniboxInteractiveTestBase
           WebUiInteractiveTestMixin<InteractiveBrowserTest>> {
  public:
   FullWebUIOmniboxInteractiveTestBase() {
+    // JATTER(omnibox-ask): these tests check upstream's full WebUI popup, which
+    // Jatter doesn't ship (kWebUIOmniboxFullPopup is off). Ask Jatter (on by
+    // default) adds its row below the first suggestion and hides AI Mode's
+    // entry points (M159, D6 4.1), so the tests' row indices and AI Mode steps
+    // assume it is off. The popup's Ask Jatter button has unit tests
+    // (OmniboxPopupUITest.ComposeButton*).
+    jatter_features_.InitAndDisableFeature(jatter::kJatterOmniboxAskRow);
     // Start on the NTP, like a real new window, rather than about:blank. Tests
     // that need a different first page navigate there explicitly.
     set_open_about_blank_on_browser_launch(false);
@@ -1416,6 +1424,10 @@ class FullWebUIOmniboxInteractiveTestBase
   // The browser opened by `OpenAndActivateSecondBrowserWindow()`, if any. Owned
   // by the browser list.
   raw_ptr<BrowserWindowInterface> second_browser_ = nullptr;
+
+ private:
+  // Initialized before every derived fixture's list, so destroyed after them.
+  base::test::ScopedFeatureList jatter_features_;  // JATTER(omnibox-ask)
 };
 
 class FullWebUIOmniboxInteractiveTest

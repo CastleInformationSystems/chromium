@@ -1141,6 +1141,7 @@ source_set("interactive_ui_tests") {
       "//components/contextual_search:test_support",
       "//components/infobars/content",
       "//components/infobars/core",
+      "//components/jatter/core",  # JATTER(omnibox-ask)
       "//components/lens:enterprise_policy",
       "//components/page_info/core",
       "//components/search_engines",

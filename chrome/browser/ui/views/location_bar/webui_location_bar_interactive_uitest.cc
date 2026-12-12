@@ -42,6 +42,7 @@
 #include "chrome/test/base/ui_test_utils.h"
 #include "chrome/test/interaction/interactive_browser_test.h"
 #include "components/history/core/browser/history_service.h"
+#include "components/jatter/core/jatter_features.h"  // JATTER(omnibox-ask)
 #include "components/omnibox/browser/omnibox_pref_names.h"
 #include "components/omnibox/browser/shortcuts_backend.h"
 #include "components/omnibox/browser/shortcuts_provider_test_util.h"
@@ -291,6 +292,11 @@ class WebUILocationBarInteractiveUiTest
       public testing::WithParamInterface<Mode> {
  public:
   WebUILocationBarInteractiveUiTest() {
+    // JATTER(omnibox-ask): these tests check upstream's WebUI location bar
+    // (off in Jatter) with AI Mode's popup and hint. Ask Jatter (on by default)
+    // adds its row below the first suggestion and hides AI Mode's entry points
+    // (M159, D6 4.1), so the tests assume it is off.
+    jatter_features_.InitAndDisableFeature(jatter::kJatterOmniboxAskRow);
     if (mode() == Mode::kCutout) {
       feature_list_.InitWithFeatures(
           {features::kInitialWebUI, features::kWebUIReloadButton,
@@ -988,6 +994,7 @@ class WebUILocationBarInteractiveUiTest
     return true;
   }
 
+  base::test::ScopedFeatureList jatter_features_;  // JATTER(omnibox-ask)
   base::test::ScopedFeatureList feature_list_;
   std::unique_ptr<content::URLLoaderInterceptor> url_loader_interceptor_;
 

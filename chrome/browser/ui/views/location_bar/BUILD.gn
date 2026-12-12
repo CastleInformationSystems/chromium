@@ -422,6 +422,7 @@ source_set("interactive_ui_tests") {
     "//chrome/test:test_support",
     "//chrome/test/user_education:impl",
     "//components/commerce/core:proto",
+    "//components/jatter/core",  # JATTER(omnibox-ask)
     "//content/test:test_support",
     "//testing/gtest",
     "//ui/events:test_support",

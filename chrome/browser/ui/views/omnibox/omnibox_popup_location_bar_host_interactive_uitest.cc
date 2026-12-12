@@ -38,6 +38,7 @@
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/interactive_test_utils.h"
 #include "chrome/test/base/ui_test_utils.h"
+#include "components/jatter/core/jatter_features.h"  // JATTER(omnibox-ask)
 #include "components/omnibox/browser/autocomplete_controller.h"
 #include "components/omnibox/common/omnibox_features.h"
 #include "content/public/browser/render_widget_host_view.h"
@@ -170,6 +171,10 @@ class OmniboxStateRecorder : public OmniboxTabHelper::Observer {
 class OmniboxPopupLocationBarHostTest : public InProcessBrowserTest {
  public:
   OmniboxPopupLocationBarHostTest() {
+    // JATTER(omnibox-ask): these tests check upstream's full WebUI popup, which
+    // Jatter doesn't ship. Ask Jatter (on by default) puts its row below the
+    // first suggestion, where the tests expect a suggestion to arrow to.
+    jatter_features_.InitAndDisableFeature(jatter::kJatterOmniboxAskRow);
     feature_list_.InitWithFeaturesAndParameters(
         {{omnibox::internal::kWebUIOmniboxFullPopup,
           {{"Omnibox_HostUnboundedInLocationBar", "true"}}},
@@ -478,6 +483,7 @@ class OmniboxPopupLocationBarHostTest : public InProcessBrowserTest {
   }
 
  private:
+  base::test::ScopedFeatureList jatter_features_;  // JATTER(omnibox-ask)
   base::test::ScopedFeatureList feature_list_;
 };
 

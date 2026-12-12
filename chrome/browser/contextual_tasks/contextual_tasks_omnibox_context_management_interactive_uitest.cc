@@ -28,6 +28,7 @@
 #include "chrome/grit/generated_resources.h"
 #include "components/contextual_search/pref_names.h"
 #include "components/contextual_tasks/public/features.h"
+#include "components/jatter/core/jatter_features.h"  // JATTER(omnibox-ask)
 #include "components/lens/lens_features.h"
 #include "components/omnibox/browser/aim_eligibility_service_features.h"
 #include "components/omnibox/common/composebox_features.h"
@@ -114,6 +115,12 @@ class ContextualTasksOmniboxContextManagementInteractiveUiTest
             omnibox::kAimServerEligibilityEnabled,
             omnibox::kAimFuseboxEligibilityCheckEnabled,
             omnibox::kComposeboxPersistentAimButtonOmnibox,
+            // JATTER(omnibox-ask): these tests add tabs through AI Mode's
+            // popup, which Ask Jatter (on by default) hides (M159, D6 4.1).
+            // In this list, not a list of its own: the base fixture's list is
+            // set up later, in SetUp(), so a separate list here would be
+            // destroyed out of order.
+            jatter::kJatterOmniboxAskRow,
         });
   }
 
