@@ -1,6 +1,6 @@
 # Merging Chromium 159.0.8154.58 into Jatter `main`: plan
 
-Status (2026-12-11): Phases 0 to 3 are done on Mac desktop and iOS. Windows builds and passes Jatter's tests (rerun 2026-12-10 after D4 to D9); its `mini_installer` needs the signing host, and Android is next (see Phase 3). The follow-ups D1 to D9 are done. D3's browser side was done 2026-12-11 with the update server's public key; what remains is the server's own signing and a check of one signed reply (see D3). D8 section 5's last items were settled 2026-12-10: the Android terms-of-service screen links Jatter's own terms, and the iOS Dock animations draw Jatter's app icon. Literal "Chrome" in the string files Jatter never rebranded is done (2026-12-10), apart from two files of Google's own products (its accessibility extensions and its Windows sign-in), which keep upstream's text. Phase 4 (upgrade) passed on Mac, iOS and Windows. Phase 5 (tests) is done on Mac, iOS and Windows, including the Mac runs that needed an unlocked screen (2026-12-11, see Phase 5). Phase 6 (land and push) is next. Section 7 lists what the merge left for Phases 3 to 5. All open questions were answered 2026-12-08 (section 6). To run the dry runs below, the upstream tag `159.0.8154.58` was fetched into the local repo (about 4 GB of objects).
+Status (2026-12-14): Phases 0 to 3 are done on Mac desktop and iOS. Windows builds and passes Jatter's tests (rerun 2026-12-10 after D4 to D9); its `mini_installer` needs the signing host. Android's `chrome_public_apk` builds (2026-12-14, lint off); its tests, the upgrade test and the check of its hand-resolved conflicts are next (see Phase 3). The follow-ups D1 to D9 are done. D3's browser side was done 2026-12-11 with the update server's public key; what remains is the server's own signing and a check of one signed reply (see D3). D8 section 5's last items were settled 2026-12-10: the Android terms-of-service screen links Jatter's own terms, and the iOS Dock animations draw Jatter's app icon. Literal "Chrome" in the string files Jatter never rebranded is done (2026-12-10), apart from two files of Google's own products (its accessibility extensions and its Windows sign-in), which keep upstream's text. Phase 4 (upgrade) passed on Mac, iOS and Windows. Phase 5 (tests) is done on Mac, iOS and Windows, including the Mac runs that needed an unlocked screen (2026-12-11, see Phase 5). Phase 6 (land and push) is next. Section 7 lists what the merge left for Phases 3 to 5. All open questions were answered 2026-12-08 (section 6). To run the dry runs below, the upstream tag `159.0.8154.58` was fetched into the local repo (about 4 GB of objects).
 Written 2026-12-08 against `main` at `a50951f0074c1`.
 
 Paths are relative to `src/`.
@@ -214,6 +214,22 @@ Exit: every platform builds.
   - `browser_tests` timed out on this host because the sandboxed network service exited with `STATUS_ACCESS_DENIED` (`ChildProcess.Crashed.UtilityProcessExitCode` −1073741790). `libc++.dll` and `atomic.dll` in the build folder had explicit ACLs without `ALL RESTRICTED APPLICATION PACKAGES`, unlike every other DLL, which inherits it. `icacls <file> /reset` fixed it. If browser tests start failing with "Network service crashed" after a rebuild, check those two files first.
   - A `microsoft_multimedia_redirection` checkout left over from an interrupted sync held only an empty `.git`, so `gclient sync` skipped it and the build missed `Mmr_i.c`. Syncing again after removing it fixed it.
   - On a 31 GB host, the debug links of `chrome.dll`, `browser_tests.exe` and `components_unittests.exe` (one took 17.5 GB) can't run together: the rebuild thrashed for hours, and `-j 8` didn't stop it, because it limits steps, not links. Building one target per `autoninja` call (chrome first, then each test target) relinked all six in 19 minutes.
+
+**Android (2026-12-14)**, in an arm64 debug build (`out/Debug`: `target_os = "android"`, `target_cpu = "arm64"`, `is_debug = true`, `jatter_build_environment = "staging"`, `disable_android_lint = true`). `chrome_public_apk` builds, with the fixes in `8a905d27235`. Nothing has been installed or run yet.
+- **Build setup, not code:**
+  - `gn gen` needs the `JATTER_VERSION_OFFSET` environment variable. It is `0`: the last Play version code, 772701714 (M147, 7727 patch 17, arm64), decodes to offset 0. Without it, `android_chrome_version.py` crashed with a `NameError` (it didn't import `sys`), not its own error message; fixed.
+  - 159 refuses `is_component_build = true` on Android, so M147's Android `args.gn` files need that line removed.
+  - Lint is off locally. It has 32 warnings in Jatter's resources, still to fix or add to the baseline; a build with lint on (CI) is still to do.
+  - Cap the job count on hosts with about 30 GB of memory: a default-parallel build froze the host.
+- **Error Prone** in 159 fails on Java that Jatter left unused when it commented features out. Removed: `RagIngestionBridge`'s `mBottomSheetContent` and `mObserver`/`setObserver()` (the toolbar button gets updates through the static `setToolbarObserver()`), `EnhancedProtectionSettingsFragment.onLearnMoreClicked()` and `SAFE_BROWSING_IN_CHROME_URL`, `TabbedAppMenuPropertiesDelegate.buildHelpItem()`, and `ToolbarTabControllerImpl.mHomepageUrlSupplier` (its constructor parameter stays, so callers match upstream).
+- **C++:** `rag_ingestion_service.cc` includes `base/functional/callback_helpers.h` for `base::DoNothing()`; `rag_ingestion_controller_android.cc` uses `WindowOpenDisposition::kNewForegroundTab`.
+- **Tab helpers:** `chrome/browser/android/tab_features.cc` attaches `RagIngestionTabHelper` (not in Incognito), `JatterAnalyticsTabHelper` and `JatterTabHelper`, so the hook lost with `tab_helpers.cc` (section 4) is in place on Android too.
+- **Still to do on Android:**
+  - Max verifies the 55 hand-resolved conflicted files (109 hunks) and decides about the 9 files upstream deleted (section 4).
+  - The upgrade test (Phase 4), after checking what Android's OSCrypt did in M147.
+  - Jatter's tests (Phase 5) and the upstream tests with Ask Jatter on and off.
+  - The `TODO(jatter-m159)` checks that need a device: `FuseboxCoordinatorUnitTest` and the new entry point in `FuseboxFeatureUtils` (the NTP), the RAG bottom sheets showing over other sheets, `JatterSuggestionProcessorUnitTest` (159's `AutocompleteUIContext`), and the search-engine tests.
+  - The Ask Jatter gates under "Behaviour to confirm" (section 7), and a manual check on a device.
 
 ### Phase 4: upgrade compatibility
 
@@ -435,9 +451,9 @@ Nothing has been compiled. Each item names the area and, where needed, who decid
 - Jatter omnibox code that still uses `AutocompleteMatchType::FOO` must move to `omnibox::AutocompleteMatchType::kFoo`, and `TYPE_*` to `AutocompleteProvider::Type::k*`.
 - *(Done in `6453aefc0db99`.)* `rag_ingestion_service.cc` called the removed `GetBrowserForMigrationOnly()`; the first-run step controllers needed 159's step-controller API; desktop `jatter_token_storage.cc` used the removed OSCrypt sync (Phase 4); `gn check`; formatting of the changed lines.
 - iOS `jatter_token_storage.mm` is ported to OSCrypt Async, not yet compiled.
-- Android (not compilable here):
-  - `ToolbarTabControllerImpl.mHomepageUrlSupplier` is unused (Error Prone);
-  - `RagIngestionButtonController` sits in `:core_java` but shares its package with `:optional_button_java`;
+- Android (built on Linux 2026-12-14, see Phase 3):
+  - *(Done 2026-12-14: `chrome_public_apk` builds; see Phase 3, Android.)* `ToolbarTabControllerImpl.mHomepageUrlSupplier` is unused (Error Prone), as was other Java Jatter commented out;
+  - `RagIngestionButtonController` sits in `:core_java` but shares its package with `:optional_button_java` (the build passes; whether to move it is open);
   - the TODOs in the Fusebox, RAG bottom sheet and search-engine tests;
   - `autocomplete_match_android.cc` is unchecked.
 
