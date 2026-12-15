@@ -227,7 +227,7 @@ Exit: every platform builds.
 - **Still to do on Android:**
   - Max verifies the 55 hand-resolved conflicted files (109 hunks) and decides about the 9 files upstream deleted (section 4).
   - The upgrade test (Phase 4), after checking what Android's OSCrypt did in M147.
-  - Jatter's tests (Phase 5): `JatterAiPreferenceFragmentTest`, and the upstream tests with Ask Jatter on and off. `JatterSuggestionProcessorUnitTest` passes (see Phase 5).
+  - The upstream tests with Ask Jatter on and off (Phase 5). Jatter's own Android tests, `JatterSuggestionProcessorUnitTest` and `JatterAiPreferenceFragmentTest`, pass (see Phase 5).
   - The `TODO(jatter-m159)` checks that need a device: `FuseboxCoordinatorUnitTest` and the new entry point in `FuseboxFeatureUtils` (the NTP), the RAG bottom sheets showing over other sheets, and the search-engine tests.
   - The Ask Jatter gates under "Behaviour to confirm" (section 7), and a manual check on a device.
 
@@ -265,7 +265,7 @@ Exit: the upgrade tests pass, and the web app's re-send safety net has shipped.
 1. **Jatter's own tests:**
    - Desktop: `jatter_unittests`, `jatter_core_unittests`, `rag_ingestion_core_unittests`, the omnibox Jatter tests in `components_unittests` (`--gtest_filter='Jatter*'`), and `browser_tests` with `RagIngestionBrowserTest.*` and `JatterOmnibox*`.
    - iOS: `ios_rag_ingestion_unittests`, `ios_jatter_omnibox_unittests`, and the Jatter settings unit tests.
-   - Android, on an Android host: `JatterAiPreferenceFragmentTest` and `JatterSuggestionProcessorUnitTest`. *(2026-12-14: `JatterSuggestionProcessorUnitTest` passes in `chrome_junit_tests` (`out/Debug`), 4 tests on API levels 29 and 37 (8 runs). Its setup for 159's `AutocompleteUIContext` holds. To build, it dropped `@SmallTest`: 159's omnibox `junit` target doesn't depend on `androidx_test_runner_java`, and upstream's Robolectric tests carry no size annotations. Build `chrome_junit_tests` outside VS Code with `-j 4` on a 30 GB host: `-j 8` ran out of memory.)*
+   - Android, on an Android host: `JatterAiPreferenceFragmentTest` and `JatterSuggestionProcessorUnitTest`. *(2026-12-14: both pass. `JatterAiPreferenceFragmentTest` passes unchanged in `chrome_junit_tests` (`out/Debug`), 4 tests on API levels 29 and 37 (8 runs). `JatterSuggestionProcessorUnitTest` passes in `chrome_junit_tests` (`out/Debug`), 4 tests on API levels 29 and 37 (8 runs). Its setup for 159's `AutocompleteUIContext` holds. To build, it dropped `@SmallTest`: 159's omnibox `junit` target doesn't depend on `androidx_test_runner_java`, and upstream's Robolectric tests carry no size annotations. Build `chrome_junit_tests` outside VS Code with `-j 4` on a 30 GB host: `-j 8` ran out of memory.)*
 2. **Upstream tests:** compare only Jatter on against Jatter off. Broad upstream filters already fail heavily on M147 for unrelated reasons. Re-check the fixtures listed in the "On by default" addendum of `docs/jatter/omnibox-ask-jatter-plan.md`.
 3. **`testing/variations/fieldtrial_testing_config.json`:** Jatter builds apply this file because they have no variations server. Diff it from 147 to 159 for features that touch Jatter's surfaces: omnibox, composebox, AI Mode, NTP, first run and settings. New Google AI entry points may come on by default.
 4. **Manual end-to-end check** on Mac with a throwaway profile:
