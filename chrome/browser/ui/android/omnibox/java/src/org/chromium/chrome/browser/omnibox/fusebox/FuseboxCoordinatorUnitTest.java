@@ -347,7 +347,7 @@ public class FuseboxCoordinatorUnitTest {
     })
     public void testToolbarVisibility_offWithAskJatter() {
         // 159 initializes Fusebox lazily, so begin input as testToolbarVisibility_featureDisabled
-        // does. TODO(jatter-m159): confirm this test passes on an Android host.
+        // does.
         mCoordinator.beginInput(mSession);
         RobolectricUtil.runAllBackgroundAndUiIncludingDelayed();
         // Ask Jatter replaces AI Mode's "+": nothing gets initialized.
