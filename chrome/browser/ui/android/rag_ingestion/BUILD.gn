@@ -14,6 +14,7 @@ android_library("java") {
   ]
 
   srcjar_deps = [ ":jni_headers" ]
+  resources_package = "org.chromium.chrome.browser.rag_ingestion"
 
   deps = [
     ":java_resources",

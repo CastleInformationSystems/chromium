@@ -4,4 +4,7 @@
     <string name="rag_ingestion_bubble_text">Jatter can securely learn about websites you log into in order to provide personal answers and assistance.</string>
     <string name="rag_ingestion_allow_button">Enable</string>
     <string name="rag_ingestion_block_button">Never</string>
+    <!-- Screen-reader text for the site's AI Page Reading (site learning) sheet. -->
+    <string name="rag_ingestion_management_sheet_opened">AI Page Reading sheet opened</string>
+    <string name="rag_ingestion_management_sheet_closed">AI Page Reading sheet closed</string>
 </resources>

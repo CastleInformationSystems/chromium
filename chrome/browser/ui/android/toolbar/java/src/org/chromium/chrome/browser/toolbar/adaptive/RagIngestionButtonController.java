@@ -53,7 +53,10 @@ public class RagIngestionButtonController implements ButtonDataProvider, RagInge
                         /* isEnabled= */ true,
                         new ButtonData.ButtonSpec.Builder(
                                         /* drawable= */ icon,
-                                        /* contentDescription= */ "RAG Ingestion",
+                                        // Named as in Site settings, not by the internal
+                                        // feature name, so screen readers say what it is.
+                                        /* contentDescription= */ context.getString(
+                                                R.string.rag_ingestion_title),
                                         /* supportsTinting= */ false)
                                 .setOnClickListener(
                                         (view) -> {

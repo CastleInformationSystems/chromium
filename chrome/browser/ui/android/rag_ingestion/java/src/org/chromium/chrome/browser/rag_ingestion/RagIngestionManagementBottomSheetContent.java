@@ -143,14 +143,17 @@ public class RagIngestionManagementBottomSheetContent implements BottomSheetCont
     public float getFullHeightRatio() { return BottomSheetContent.HeightMode.WRAP_CONTENT; }
 
     @Override
-    public String getSheetContentDescription(Context context) { return "RAG Ingestion Management Prompt"; }
+    public int getSheetHalfHeightAccessibilityStringId() {
+        return R.string.rag_ingestion_management_sheet_opened;
+    }
 
     @Override
-    public int getSheetHalfHeightAccessibilityStringId() { return android.R.string.ok; }
+    public int getSheetFullHeightAccessibilityStringId() {
+        return R.string.rag_ingestion_management_sheet_opened;
+    }
 
     @Override
-    public int getSheetFullHeightAccessibilityStringId() { return android.R.string.ok; }
-
-    @Override
-    public int getSheetClosedAccessibilityStringId() { return android.R.string.ok; }
+    public int getSheetClosedAccessibilityStringId() {
+        return R.string.rag_ingestion_management_sheet_closed;
+    }
 }
