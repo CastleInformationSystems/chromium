@@ -12,8 +12,6 @@ import static org.robolectric.Shadows.shadowOf;
 
 import android.view.ContextThemeWrapper;
 
-import androidx.test.filters.SmallTest;
-
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
@@ -68,9 +66,9 @@ public class JatterSuggestionProcessorUnitTest {
 
     @Before
     public void setUp() {
-        // TODO(jatter-m159): 159 changed AutocompleteUIContext (resource provider and action
-        // delegate) and dropped OmniboxResourceProvider's cache toggles; this follows 159's
-        // BasicSuggestionProcessorUnitTest. Confirm on an Android host.
+        // Follows 159's BasicSuggestionProcessorUnitTest: 159 changed AutocompleteUIContext
+        // (resource provider and action delegate) and dropped OmniboxResourceProvider's cache
+        // toggles.
         var context =
                 new ContextThemeWrapper(
                         ContextUtils.getApplicationContext(), R.style.Theme_BrowserUI_DayNight);
@@ -112,7 +110,6 @@ public class JatterSuggestionProcessorUnitTest {
     }
 
     @Test
-    @SmallTest
     public void processesOnlyTheAskJatterRow() {
         assertTrue(mProcessor.doesProcessSuggestion(otherEngineMatch("Ask Jatter", true), 0));
 
@@ -130,7 +127,6 @@ public class JatterSuggestionProcessorUnitTest {
     }
 
     @Test
-    @SmallTest
     public void showsTheTypedTextThenAskJatter() {
         PropertyModel model = populate(otherEngineMatch("Ask Jatter", true));
 
@@ -140,7 +136,6 @@ public class JatterSuggestionProcessorUnitTest {
     }
 
     @Test
-    @SmallTest
     public void usesTheJatterIconInItsOwnColors() {
         OmniboxDrawableState icon =
                 populate(otherEngineMatch("Ask Jatter", true))
@@ -153,7 +148,6 @@ public class JatterSuggestionProcessorUnitTest {
     }
 
     @Test
-    @SmallTest
     public void hasNoRefineArrow() {
         AutocompleteMatch askJatter = otherEngineMatch("Ask Jatter", true);
         assertFalse(askJatter.isRefineable());
