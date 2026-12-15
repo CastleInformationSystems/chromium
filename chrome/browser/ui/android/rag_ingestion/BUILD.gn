@@ -9,7 +9,6 @@ generate_jni("jni_headers") {
 # 2. This is the Java target we will write in Phase 2
 android_library("java") {
   sources = [
-#   "java/src/org/chromium/chrome/browser/rag_ingestion/RagIngestionBottomSheetContent.java",
     "java/src/org/chromium/chrome/browser/rag_ingestion/RagIngestionBridge.java",
     "java/src/org/chromium/chrome/browser/rag_ingestion/RagIngestionManagementBottomSheetContent.java",
   ]

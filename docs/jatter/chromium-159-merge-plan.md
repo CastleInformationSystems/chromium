@@ -228,7 +228,6 @@ Exit: every platform builds.
   - Max verifies the 55 hand-resolved conflicted files (109 hunks) and decides about the 9 files upstream deleted (section 4).
   - The upgrade test (Phase 4), after checking what Android's OSCrypt did in M147.
   - The upstream tests with Ask Jatter on and off (Phase 5). Jatter's own Android tests, `JatterSuggestionProcessorUnitTest` and `JatterAiPreferenceFragmentTest`, pass, as do all 8 upstream Robolectric tests Jatter patched (see Phase 5).
-  - The `TODO(jatter-m159)` checks that need a device: the new entry point in `FuseboxFeatureUtils` (the NTP), and the RAG bottom sheets showing over other sheets. (The search-engine tests' TODO is no longer in the code.)
   - The Ask Jatter gates under "Behaviour to confirm" (section 7), and a manual check on a device.
 
 ### Phase 4: upgrade compatibility
@@ -274,6 +273,10 @@ Exit: the upgrade tests pass, and the web app's re-send safety net has shipped.
        - *"Sign-in isn't allowed!": Jatter turns Google sign-in off (since M147), as the iOS upstream tests above found: 9 of `SendTabToSelfCoordinatorTest`, 5 of `TabGridDialogTest` and 2 of `SelectableTabListEditorTest`;*
        - *3 of `SelectableTabListEditorTest` failed by the runner because an earlier test in their batch failed;*
        - *`FacilitatedPaymentsPaymentMethodsViewTest`: two Pix tests expected "go to Chrome settings", where the app says "Jatter settings" (strings decision D8). Their expectations now say Jatter, in all three Pix variants, and all three pass (rerun 2026-12-15; variant B's earlier New Tab Page failure didn't recur). `testEwalletAccountLinkingPromptRender` is a Skia Gold render comparison against Google's baselines, which a local build can't match (the upload is a dry run locally).*
+   - *(2026-12-15: the `TODO(jatter-m159)` checks, on the same emulator, with the Chrome inside `chrome_public_test_apk` and no network.*
+     - *Fusebox's new NTP "+" (`FuseboxFeatureUtils.shouldShowNtpPlusButton`): it can't show. After Jatter's first run (welcome, sign-in, site learning, Jatter Plus, all branded), `chrome-native://newtab/` and the toolbar's new-tab button both open Jatter's web app, never the native NTP that hosts the button. The focused omnibox has no Fusebox "+" or attachment controls, and a question shows the Ask Jatter row first. TODO removed.*
+     - *`RagIngestionBottomSheetContent` was dead: commented out of `chrome/browser/ui/android/rag_ingestion/BUILD.gn` and created nowhere (the site-learning offer is a message banner). Deleted.*
+     - *`RagIngestionManagementBottomSheetContent`: checked in code, not live (it needs a site in the learning-on or -off state, so network and a real sign-in). 159's `BottomSheetTypes` is on by default, so the sheet type decides, not `getPriority()`: this user-initiated, modal sheet supersedes any showing sheet except a user-critical one (password or payment sheets). M147's HIGH priority superseded every lower-priority sheet. User-critical sheets are modal and cover the toolbar button that opens this sheet, and a sheet that can't supersede is queued. TODO replaced by that note.)*
 2. **Upstream tests:** compare only Jatter on against Jatter off. Broad upstream filters already fail heavily on M147 for unrelated reasons. Re-check the fixtures listed in the "On by default" addendum of `docs/jatter/omnibox-ask-jatter-plan.md`.
 3. **`testing/variations/fieldtrial_testing_config.json`:** Jatter builds apply this file because they have no variations server. Diff it from 147 to 159 for features that touch Jatter's surfaces: omnibox, composebox, AI Mode, NTP, first run and settings. New Google AI entry points may come on by default.
 4. **Manual end-to-end check** on Mac with a throwaway profile:

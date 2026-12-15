@@ -121,8 +121,10 @@ public class RagIngestionManagementBottomSheetContent implements BottomSheetCont
     public int getPriority() { return BottomSheetContent.ContentPriority.HIGH; }
 
     // 159 made getSheetType() mandatory. M147's sheet used the default scrim (modal) with HIGH
-    // priority, and opens from a user action.
-    // TODO(jatter-m159): confirm the sheet still shows over other sheets on an Android host.
+    // priority, and opens from a user action. With BottomSheetTypes (on by default) the type, not
+    // the priority, decides: a user-initiated sheet supersedes any showing sheet except a
+    // user-critical one (password or payment sheets), which are modal and cover the toolbar
+    // button that opens this sheet anyway. A sheet that can't supersede is queued.
     @Override
     public BottomSheetType getSheetType() {
         return new BottomSheetType.Builder().setUserInitiated(true).setModal(true).build();

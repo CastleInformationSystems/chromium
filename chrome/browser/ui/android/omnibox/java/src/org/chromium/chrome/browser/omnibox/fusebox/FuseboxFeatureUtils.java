@@ -36,7 +36,6 @@ public class FuseboxFeatureUtils {
                 && !profile.isOffTheRecord()
                 && OmniboxFeatures.isMultimodalInputEnabled(context)
                 // JATTER(omnibox-ask): Ask Jatter turns Fusebox off, so no NTP "+" either.
-                // TODO(jatter-m159): new 159 entry point; check the NTP on an Android host.
                 && !ChromeFeatureList.sJatterOmniboxAskRow.isEnabled()
                 && OmniboxFeatures.sShowNtpPlusButton.getValue()
                 && OmniboxCapabilities.isFuseboxSupportedDeviceType()
