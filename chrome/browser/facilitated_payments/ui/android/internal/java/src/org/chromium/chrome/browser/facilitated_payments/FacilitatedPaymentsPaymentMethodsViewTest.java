@@ -1062,11 +1062,12 @@ public final class FacilitatedPaymentsPaymentMethodsViewTest {
 
         TextView settingsLink =
                 mView.getContentView().findViewById(R.id.pix_code_detection_settings_link);
+        // Jatter: facilitated_payments_strings.grdp names Jatter (strings decision D8).
         assertThat(
                 settingsLink.getText().toString(),
                 is(
                         "Pix account will be linked to test@gmail.com. To turn off Pix code"
-                                + " detection, go to Chrome settings."));
+                                + " detection, go to Jatter settings."));
 
         ButtonCompat acceptButton = mView.getContentView().findViewById(R.id.accept_button);
         assertThat(acceptButton.getText(), is("Link your account"));
@@ -1130,11 +1131,12 @@ public final class FacilitatedPaymentsPaymentMethodsViewTest {
 
         TextView settingsLink =
                 mView.getContentView().findViewById(R.id.pix_code_detection_settings_link);
+        // Jatter: facilitated_payments_strings.grdp names Jatter (strings decision D8).
         assertThat(
                 settingsLink.getText().toString(),
                 is(
                         "Pix account will be linked to test_b@gmail.com. To turn off Pix code"
-                                + " detection, go to Chrome settings."));
+                                + " detection, go to Jatter settings."));
 
         ButtonCompat acceptButton = mView.getContentView().findViewById(R.id.accept_button);
         assertThat(acceptButton.getText(), is("Link your account"));
@@ -1185,11 +1187,12 @@ public final class FacilitatedPaymentsPaymentMethodsViewTest {
 
         TextView settingsLink =
                 mView.getContentView().findViewById(R.id.pix_code_detection_settings_link);
+        // Jatter: facilitated_payments_strings.grdp names Jatter (strings decision D8).
         assertThat(
                 settingsLink.getText().toString(),
                 is(
                         "Pix account will be linked to user_c@gmail.com. To turn off Pix code"
-                                + " detection, go to Chrome settings."));
+                                + " detection, go to Jatter settings."));
         android.text.Spanned spannedText = (android.text.Spanned) settingsLink.getText();
         android.text.style.ClickableSpan[] spans =
                 spannedText.getSpans(
