@@ -33,7 +33,6 @@ public class ToolbarTabControllerImpl implements ToolbarTabController {
     private final Supplier<@Nullable Tab> mTabSupplier;
     private final Supplier<@Nullable Tracker> mTrackerSupplier;
     private final Supplier<@Nullable BackPressHandler> mBottomControlsBackPressHandlerSupplier;
-    private final Supplier<String> mHomepageUrlSupplier;
     private final Runnable mOnSuccessRunnable;
     private final Supplier<@Nullable Tab> mActivityTabSupplier;
     private final TabCreatorManager mTabCreatorManager;
@@ -47,7 +46,8 @@ public class ToolbarTabControllerImpl implements ToolbarTabController {
      * @param trackerSupplier Supplier for the current profile tracker.
      * @param bottomControlsBackPressHandlerSupplier Supplier for the bottom controls back press
      *     handler.
-     * @param homepageUrlSupplier Supplier for the homepage URL.
+     * @param homepageUrlSupplier Supplier for the homepage URL. Unused in Jatter, whose Home button
+     *     always opens the NTP; kept so the constructor matches upstream.
      * @param onSuccessRunnable Runnable that is invoked when the active tab is asked to perform the
      *     corresponding ToolbarTabController action; it is not invoked if the tab cannot
      * @param activityTabSupplier Supplier for the currently active and interactable tab. Both
@@ -73,7 +73,6 @@ public class ToolbarTabControllerImpl implements ToolbarTabController {
         mTabSupplier = tabSupplier;
         mTrackerSupplier = trackerSupplier;
         mBottomControlsBackPressHandlerSupplier = bottomControlsBackPressHandlerSupplier;
-        mHomepageUrlSupplier = homepageUrlSupplier;
         mOnSuccessRunnable = onSuccessRunnable;
         mActivityTabSupplier = activityTabSupplier;
         mTabCreatorManager = tabCreatorManager;

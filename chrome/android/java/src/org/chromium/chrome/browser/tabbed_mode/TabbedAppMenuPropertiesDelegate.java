@@ -1416,19 +1416,6 @@ public class TabbedAppMenuPropertiesDelegate extends AppMenuPropertiesDelegateIm
                         isMenuIconAtStart()));
     }
 
-    private ListItem buildHelpItem() {
-        int helpString = HelpAndFeedbackLauncher.getHelpMenuStringRes();
-        return new ListItem(
-                AppMenuHandler.AppMenuItemType.STANDARD,
-                AppMenuItemUtils.buildModelForStandardMenuItem(
-                        mContext,
-                        getAppMenuItemTheme(),
-                        R.id.help_id,
-                        helpString,
-                        shouldShowIconBeforeItem() ? R.drawable.ic_help_24dp : Resources.ID_NULL,
-                        isMenuIconAtStart()));
-    }
-
     private ListItem buildHelpParentItem() {
         List<ListItem> submenuItems = new ArrayList<>();
         submenuItems.add(buildAboutChromeItem());

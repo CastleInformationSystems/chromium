@@ -34,8 +34,6 @@ import org.chromium.components.messages.PrimaryActionClickBehavior;
 public class RagIngestionBridge {
     private long mNativePtr;
     private BottomSheetController mBottomSheetController;
-    private BottomSheetContent mBottomSheetContent;
-    private Observer mObserver; // The observer for the adaptive toolbar
     private BottomSheetContent mCurrentSheetContent;
     // Hold a static reference to the toolbar's button controller
     private static @Nullable Observer sToolbarObserver;
@@ -68,10 +66,6 @@ public class RagIngestionBridge {
     // =========================================================================
 
     // Allows the Toolbar Button to subscribe to state changes
-    public void setObserver(Observer observer) {
-        mObserver = observer;
-    }
-
     public static void setToolbarObserver(@Nullable Observer observer) {
         sToolbarObserver = observer;
     }
@@ -238,7 +232,6 @@ public class RagIngestionBridge {
     @CalledByNative
     private void destroy() {
         mNativePtr = 0;
-        mObserver = null;
         
         // Clean up message banner if the C++ object dies prematurely
         if (mMessageDispatcher != null && mOfferMessageModel != null) {

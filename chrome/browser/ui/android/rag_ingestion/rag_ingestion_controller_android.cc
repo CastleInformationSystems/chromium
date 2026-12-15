@@ -132,7 +132,7 @@ void RagIngestionControllerAndroid::OnQuerySubmitted(
 
   // Open in a new foreground tab
   content::OpenURLParams params(prompt_url, content::Referrer(),
-                                WindowOpenDisposition::NEW_FOREGROUND_TAB,
+                                WindowOpenDisposition::kNewForegroundTab,
                                 ui::PAGE_TRANSITION_GENERATED, false);
       
   wc->OpenURL(params, /*navigation_handle_callback=*/{});

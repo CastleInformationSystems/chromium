@@ -68,16 +68,12 @@ public class RagIngestionButtonController implements ButtonDataProvider, RagInge
     }
 
     private void onTabChanged(@Nullable Tab tab) {
-        if (mCurrentBridge != null) {
-            mCurrentBridge.setObserver(null);
-            mCurrentBridge = null;
-        }
+        mCurrentBridge = null;
 
         if (tab != null && tab.getWebContents() != null) {
             mCurrentBridge = RagIngestionBridge.fromWebContents(tab.getWebContents());
             
             if (mCurrentBridge != null) {
-                mCurrentBridge.setObserver(this);
                 // Immediately poll and apply the active tab's state
                 checkToolbarState(mCurrentBridge.getToolbarState());
                 return;
@@ -129,7 +125,6 @@ public class RagIngestionButtonController implements ButtonDataProvider, RagInge
     public void destroy() {
         RagIngestionBridge.setToolbarObserver(null);
         mTabSupplier.removeObserver(mTabCallback);
-        if (mCurrentBridge != null) mCurrentBridge.setObserver(null);
         mObservers.clear();
     }
 

@@ -5,22 +5,16 @@
 package org.chromium.chrome.browser.safe_browsing.settings;
 
 import android.os.Bundle;
-import android.view.View;
 
 import androidx.annotation.VisibleForTesting;
 
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
-import org.chromium.ui.text.ChromeClickableSpan;
-import org.chromium.ui.text.SpanApplier;
 
 /** Fragment containing enhanced protection settings. */
 @NullMarked
 public class EnhancedProtectionSettingsFragment extends SafeBrowsingSettingsFragmentBase {
     @VisibleForTesting static final String PREF_LEARN_MORE = "learn_more";
-
-    private static final String SAFE_BROWSING_IN_CHROME_URL =
-            "https://support.google.com/chrome?p=safebrowsing_in_chrome";
 
     @Override
     protected int getPreferenceResource() {
@@ -41,10 +35,6 @@ public class EnhancedProtectionSettingsFragment extends SafeBrowsingSettingsFrag
         //                                 "</link>",
         //                                 new ChromeClickableSpan(
         //                                         getContext(), this::onLearnMoreClicked))));
-    }
-
-    private void onLearnMoreClicked(View view) {
-        getCustomTabLauncher().openUrlInCct(getContext(), SAFE_BROWSING_IN_CHROME_URL);
     }
 
     @Override

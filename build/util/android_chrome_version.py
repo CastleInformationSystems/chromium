@@ -48,6 +48,7 @@ For example:
 import argparse
 from collections import namedtuple
 import os
+import sys
 
 # Package name version bits.
 _PACKAGE_NAMES = {
