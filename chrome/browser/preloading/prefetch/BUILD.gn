@@ -192,6 +192,7 @@ if (!is_android) {
       "//chrome/test:test_support",
       "//chrome/test/base:browser_test_waiters",
       "//components/embedder_support",
+      "//components/jatter/core",  # JATTER(omnibox-ask)
       "//components/no_state_prefetch/browser",
       "//components/omnibox/browser:test_support",
       "//components/privacy_sandbox:features",
