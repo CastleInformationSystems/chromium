@@ -904,6 +904,11 @@
       name: "AvoidSynchronousBlurOnDisabledAttributeChange",
       status: "stable",
     },
+    {
+      // https://crbug.com/591240690.
+      name: "AvoidSynchronousBlurOnFieldsetChange",
+      status: "stable",
+    },
     // When enabled, enforces new interoperable semantics for 3D transforms.
     // See crbug.com/1008483.
     {
@@ -2474,6 +2479,12 @@
       status: "experimental",
     },
     {
+      // Killswitch for deferring Document::CheckCompletedInternal() when script
+      // is forbidden or during style/layout. See https://crbug.com/591409498.
+      name: "DeferCheckCompletedWhenScriptForbidden",
+      status: "stable",
+    },
+    {
       name: "DeferLineBoxHitTestToBackground",
       status: "stable",
     },
@@ -2853,6 +2864,11 @@
       // Update EditContext selectionStart/End before TextUpdateEvent while
       // handling deletion. See https://crbug.com/529413105
       name: "EditContextSelectionUpdateBeforeTextUpdateEvent",
+      status: "stable",
+    },
+    {
+      // https://crbug.com/589891966
+      name: "EditingCommandAbortOnDocumentChange",
       status: "stable",
     },
     {
@@ -3984,6 +4000,12 @@
       status: "stable",
     },
     {
+      // Keeps InlineNodeData intact when InlineNode::SetTextWithOffset() bails
+      // out on a variable-length text-transform. https://crbug.com/591244133
+      name: "InlineNodeSetTextKeepData",
+      status: "stable",
+    },
+    {
       name: "InlineScriptCacheHint",
       status: "experimental",
     },
@@ -4251,6 +4273,13 @@
     {
       // crbug.com/542686223 crbug.com/568304685
       name: "LineBreakerHanKerningEnd",
+      status: "stable",
+    },
+    {
+      // CHECKs that LocalFrameView::plugins_ is not mutated during iteration.
+      // When disabled, falls back to iterating a snapshot.
+      // https://crbug.com/591965513
+      name: "LocalFrameViewCheckPluginsIteration",
       status: "stable",
     },
     {
@@ -4837,6 +4866,11 @@
       status: "stable",
     },
     {
+      // https://crbug.com/591079666
+      name: "OffsetMappingSkipPseudoElement",
+      status: "stable",
+    },
+    {
       // Kill switch for a fix to offset-path transform invalidation for
       // https://crbug.com/463409688.
       name: "OffsetPathTransformUpdateFix",
@@ -4845,6 +4879,15 @@
     {
       name: "OmitBlurEventOnElementRemoval",
       status: "test"
+    },
+    {
+      // Killswitch M161 for https://crbug.com/593057701. Omits synchronous
+      // blur/change events on element removal while script is forbidden and
+      // forbids event dispatch while updating SVG <use> shadow trees.
+      // Removable once `ScriptForbiddenScope` blocks all script execution or
+      // `OmitBlurEventOnElementRemoval` ships.
+      name: "OmitBlurEventWhenScriptForbidden",
+      status: "stable",
     },
     {
       // iframes send pagehide/unload/visibilitychange when removed.
@@ -5220,6 +5263,11 @@
       status: "stable",
     },
     {
+      // https://crbug.com/589701327.
+      name: "PositionForPointSkipPseudoElement",
+      status: "stable",
+    },
+    {
       name: "PositionOutsideTabSpanCheckSiblingNode",
       status: "stable",
     },
@@ -5524,6 +5572,12 @@
       status: "stable",
     },
     {
+      // CHECK that a BlockNode isn't already being laid out further up on the
+      // stack when entering BlockNode::Layout(). See crbug.com/592731119
+      name: "ReentrantLayoutCheck",
+      status: "stable",
+    },
+    {
       public: true,
       name: "RegionCapture",
       status: {"Android": "experimental", "iOS": "", "default": "stable"},
@@ -5691,6 +5745,13 @@
       status: "stable",
     },
     {
+      // Prevent TouchEvent touch lists from leaking shadow DOM nodes after
+      // DOM mutations or post-dispatch.
+      // crbug.com/591913137
+      name: "RetargetTouchEventLists",
+      status: "stable",
+    },
+    {
       // If enabled, makes the root scrollbars' foreground elements follow the
       // browser
       name: "RootScrollbarFollowsBrowserTheme",
@@ -5810,6 +5871,21 @@
       status: "stable",
     },
     {
+      // https://crbug.com/591950863
+      name: "RubyAnnotationPropagationByAncestry",
+      status: "stable",
+    },
+    {
+      // https://crbug.com/591253706
+      name: "RubyDeferFloats",
+      status: "stable",
+    },
+    {
+      // https://crbug.com/591937782
+      name: "RubyHandleOverflowBreakToken",
+      status: "stable",
+    },
+    {
       // Prevents PositionLeadingFloats from positioning floats inside ruby
       // columns, and verifies leading float item indices match in
       // LineBreaker::HandleFloat. https://crbug.com/589800513
@@ -5871,6 +5947,12 @@
     },
     {
       name: "ScoreLineBreakerAbort",
+      status: "stable",
+    },
+    {
+      // Stops score line breaking and clears cached lines when leading floats
+      // remain unconsumed or cannot be preserved across lines.
+      name: "ScoreLineBreakerUnconsumedLeadingFloats",
       status: "stable",
     },
     {
@@ -7110,7 +7192,7 @@
       // element(s) that each property's computed value is derived from.
       // Used when deciding which animations can run on the compositor.
       name: "TrackAnimatedSources",
-      status: "stable",
+      status: "test",
     },
     {
       // Also tracks properties that inherit-by-default, such as `color`.

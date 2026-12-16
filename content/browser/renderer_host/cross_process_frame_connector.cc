@@ -12,6 +12,7 @@
 #include "components/viz/common/features.h"
 #include "content/browser/renderer_host/frame_tree.h"
 #include "content/browser/renderer_host/frame_tree_node.h"
+#include "content/browser/renderer_host/navigation_controller_impl.h"
 #include "content/browser/renderer_host/render_frame_host_delegate.h"
 #include "content/browser/renderer_host/render_frame_host_manager.h"
 #include "content/browser/renderer_host/render_frame_proxy_host.h"
@@ -470,6 +471,12 @@ CrossProcessFrameConnector::GetRootRenderWidgetHostView() {
   return view;
 }
 
+bool CrossProcessFrameConnector::EvictIfInBackForwardCache(uint64_t reason) {
+  RenderFrameHostImpl* child_rfh = current_child_frame_host();
+  return child_rfh &&
+         child_rfh->render_view_host()->EvictIfInBackForwardCache(reason);
+}
+
 input::RenderWidgetHostViewInput*
 CrossProcessFrameConnector::GetPinchZoomTarget() {
   input::RenderWidgetHostViewInput* parent = GetParentViewInput();
@@ -628,6 +635,14 @@ void CrossProcessFrameConnector::MaybeLogShownCrash(
       break;
     }
   }
+
+  // Treat a pending lazy reload the same way. When a hidden tab with a sad
+  // frame is shown, NavigationControllerImpl::SetActive() may post the reload,
+  // so it hasn't started yet when this is called.
+  if (current_child_frame_host()->frame_tree()->controller().NeedsReload()) {
+    has_pending_navigation = true;
+  }
+
   auto crash_visibility = has_pending_navigation
                               ? CrashVisibility::kShownWhileAncestorIsLoading
                               : CrashVisibility::kShownAfterCrashing;

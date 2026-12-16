@@ -31,11 +31,13 @@
 #include <utility>
 
 #include "base/auto_reset.h"
+#include "base/check_op.h"
 #include "base/feature_list.h"
 #include "base/functional/callback.h"
 #include "base/functional/function_ref.h"
 #include "base/memory/ptr_util.h"
 #include "base/metrics/field_trial_params.h"
+#include "base/numerics/checked_math.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/timer/lap_timer.h"
 #include "base/trace_event/typed_macros.h"
@@ -405,6 +407,7 @@ void LocalFrameView::Trace(Visitor* visitor) const {
   visitor->Trace(animating_scrollable_areas_);
   visitor->Trace(scrollable_areas_);
   visitor->Trace(scrollable_areas_with_scroll_node_);
+  visitor->Trace(needs_scroll_offset_clamp_list_);
   visitor->Trace(background_attachment_fixed_objects_);
   visitor->Trace(auto_size_info_);
   visitor->Trace(pagination_state_);
@@ -432,6 +435,30 @@ void LocalFrameView::Trace(Visitor* visitor) const {
   visitor->Trace(pending_scroll_marker_selection_updates_);
 }
 
+void LocalFrameView::ForAllPlugins(
+    base::FunctionRef<void(WebPluginContainerImpl&)> function) {
+  if (plugins_.empty()) {
+    return;
+  }
+  if (RuntimeEnabledFeatures::LocalFrameViewCheckPluginsIterationEnabled()) {
+    base::AutoReset<int> iterating_plugins(
+        &plugins_iteration_count_,
+        base::CheckAdd(plugins_iteration_count_, 1).ValueOrDie());
+    for (const auto& plugin : plugins_) {
+      function(*plugin);
+    }
+    return;
+  }
+  // Kill-switch fallback: iterate a snapshot so mutating `plugins_` does not
+  // invalidate active iterators.
+  HeapVector<Member<WebPluginContainerImpl>, 4> plugins(plugins_);
+  for (const auto& plugin : plugins) {
+    if (plugins_.Contains(plugin)) {
+      function(*plugin);
+    }
+  }
+}
+
 void LocalFrameView::ForAllChildViewsAndPlugins(
     base::FunctionRef<void(EmbeddedContentView&)> function) {
 #if DCHECK_IS_ON()
@@ -451,9 +478,8 @@ void LocalFrameView::ForAllChildViewsAndPlugins(
 #endif
   }
 
-  for (const auto& plugin : plugins_) {
-    function(*plugin);
-  }
+  ForAllPlugins(
+      [&function](WebPluginContainerImpl& plugin) { function(plugin); });
 }
 
 void LocalFrameView::ForAllChildLocalFrameViews(
@@ -778,16 +804,23 @@ void LocalFrameView::PerformLayout() {
 
   base::AutoReset<bool> change_scheduling_enabled(&layout_scheduling_enabled_,
                                                   false);
+  Document* document = GetFrame().GetDocument();
   // If the layout view was marked as needing layout after we added items in
   // the subtree roots we need to clear the roots and do the layout from the
-  // layoutView.
-  if (GetLayoutView()->NeedsLayout())
+  // LayoutView. Also clear when style recalc was skipped for a size container
+  // and there are multiple subtree roots, because a root may have been added
+  // inside a skipped container subtree (e.g. by UpdateCounters(), quote
+  // updates, or SVG resource invalidation) and deepest-first layout would lay
+  // it out before its ancestor container resumes style recalc.
+  if (GetLayoutView()->NeedsLayout() ||
+      (layout_subtree_root_list_.size() > 1 &&
+       document->GetStyleEngine().SkippedContainerRecalc())) {
     ClearLayoutSubtreeRootsAndMarkContainingBlocks();
+  }
   GetLayoutView()->ClearHitTestCache();
 
   const bool has_subtree_layout_roots = HasSubtreeLayoutRoots();
 
-  Document* document = GetFrame().GetDocument();
   SlotAssignmentRecalcForbiddenScope forbid_slot_recalc(*document);
   if (!has_subtree_layout_roots) {
     Node* body = document->body();
@@ -1619,7 +1652,7 @@ void LocalFrameView::ViewportSizeChanged() {
         if (auto_size_info_ &&
             RuntimeEnabledFeatures::
                 AutoSizeUsesScrollWidthForOverflowEnabled() &&
-            ClampScope::ClampingIsDelayed()) {
+            ClampScope::ClampingIsDelayed(*scrollable_area)) {
           ClampScope::SetNeedsClamp(scrollable_area);
         } else {
           scrollable_area->ClampScrollOffsetAfterOverflowChange();
@@ -3698,9 +3731,9 @@ void LocalFrameView::UpdateStyleAndLayoutIfNeededRecursive() {
   // TODO(rendering-core) This currently runs the entire lifecycle on plugin
   // WebViews. We should have a way to only run these other Documents to the
   // same lifecycle stage as this frame.
-  for (const auto& plugin : plugins_) {
-    plugin->UpdateAllLifecyclePhases();
-  }
+  ForAllPlugins([](WebPluginContainerImpl& plugin) {
+    plugin.UpdateAllLifecyclePhases();
+  });
   CheckDoesNotNeedLayout();
 
   // FIXME: Calling layout() shouldn't trigger script execution or have any
@@ -3766,7 +3799,7 @@ void LocalFrameView::UpdateStyleAndLayout() {
       delay_scroll_offset_clamp_scope;
   if (auto_size_info_ &&
       RuntimeEnabledFeatures::AutoSizeUsesScrollWidthForOverflowEnabled()) {
-    delay_scroll_offset_clamp_scope.emplace();
+    delay_scroll_offset_clamp_scope.emplace(*this);
   }
 
   gfx::Size visual_viewport_size =
@@ -4300,6 +4333,30 @@ void LocalFrameView::RemoveScrollableAreaWithScrollNode(
   scrollable_areas_with_scroll_node_.erase(&scrollable_area);
 }
 
+void LocalFrameView::BeginDelayScrollOffsetClamp() {
+  CHECK(delay_scroll_offset_clamp_count_ > 0 ||
+        needs_scroll_offset_clamp_list_.empty())
+      << "Scrollable areas are waiting to be clamped while no "
+         "DelayScrollOffsetClampScope is alive, so nothing will clamp them";
+  ++delay_scroll_offset_clamp_count_;
+}
+
+HeapVector<Member<PaintLayerScrollableArea>>
+LocalFrameView::EndDelayScrollOffsetClamp() {
+  CHECK_GT(delay_scroll_offset_clamp_count_, 0);
+  HeapVector<Member<PaintLayerScrollableArea>> areas_to_clamp;
+  --delay_scroll_offset_clamp_count_;
+  if (delay_scroll_offset_clamp_count_ == 0) {
+    areas_to_clamp.swap(needs_scroll_offset_clamp_list_);
+  }
+  return areas_to_clamp;
+}
+
+void LocalFrameView::AddNeedsScrollOffsetClamp(
+    PaintLayerScrollableArea& scrollable_area) {
+  needs_scroll_offset_clamp_list_.push_back(&scrollable_area);
+}
+
 void LocalFrameView::AttachToLayout() {
   CHECK(!IsAttached());
 #if DCHECK_IS_ON()
@@ -4353,6 +4410,12 @@ void LocalFrameView::DetachFromLayout() {
 }
 
 void LocalFrameView::AddPlugin(WebPluginContainerImpl* plugin) {
+  // Mutating `plugins_` while iterating it (e.g., via lazy slot assignment
+  // recalc detaching a plugin during lifecycle updates) can rehash the set and
+  // invalidate active iterators.
+  if (RuntimeEnabledFeatures::LocalFrameViewCheckPluginsIterationEnabled()) {
+    CHECK_EQ(plugins_iteration_count_, 0);
+  }
   DCHECK(!plugins_.Contains(plugin));
   plugins_.insert(plugin);
   plugin->UpdateRenderThrottlingStatus(IsHiddenForThrottling(),
@@ -4360,6 +4423,10 @@ void LocalFrameView::AddPlugin(WebPluginContainerImpl* plugin) {
 }
 
 void LocalFrameView::RemovePlugin(WebPluginContainerImpl* plugin) {
+  // See comment in `AddPlugin()`.
+  if (RuntimeEnabledFeatures::LocalFrameViewCheckPluginsIterationEnabled()) {
+    CHECK_EQ(plugins_iteration_count_, 0);
+  }
   DCHECK(plugins_.Contains(plugin));
   plugins_.erase(plugin);
 }
@@ -5374,10 +5441,10 @@ void LocalFrameView::UpdateRenderThrottlingStatus(bool hidden_for_throttling,
   if (was_hidden != IsHiddenForThrottling() ||
       was_subtree_throttled != IsSubtreeThrottled() ||
       was_display_locked != IsDisplayLocked()) {
-    for (const auto& plugin : plugins_) {
-      plugin->UpdateRenderThrottlingStatus(
+    ForAllPlugins([this](WebPluginContainerImpl& plugin) {
+      plugin.UpdateRenderThrottlingStatus(
           IsHiddenForThrottling(), IsSubtreeThrottled(), IsDisplayLocked());
-    }
+    });
   }
 }
 
@@ -5926,28 +5993,52 @@ bool LocalFrameView::RemovePendingOpacityUpdate(const LayoutObject& object) {
 
 bool LocalFrameView::ExecuteAllPendingUpdates() {
   DCHECK(GetFrame().IsLocalRoot() || !IsAttached());
+  // Copy to a local weak set before iterating, since executing an update may
+  // detach layout objects and mutate the pending updates set.
+  auto take_as_weak_set = [](GCedHeapHashSet<Member<LayoutObject>>& updates) {
+    HeapHashSet<WeakMember<LayoutObject>> result;
+    result.ReserveCapacityForSize(updates.size());
+    for (LayoutObject* object : updates) {
+      result.insert(object);
+    }
+    updates.clear();
+    return result;
+  };
   bool updated = false;
-  ForAllNonThrottledLocalFrameViews([&updated](LocalFrameView& frame_view) {
+  ForAllNonThrottledLocalFrameViews([&updated, &take_as_weak_set](
+                                        LocalFrameView& frame_view) {
     if (frame_view.pending_opacity_updates_ &&
         !frame_view.pending_opacity_updates_->empty()) {
-      for (LayoutObject* object : *frame_view.pending_opacity_updates_) {
+      for (const WeakMember<LayoutObject>& weak_object :
+           take_as_weak_set(*frame_view.pending_opacity_updates_)) {
+        LayoutObject* object = LayoutObject::GetWeak(weak_object);
+        if (!object ||
+            !PaintPropertyTreeBuilder::CanDoDeferredOpacityNodeUpdate(
+                *object)) {
+          continue;
+        }
         DCHECK(
             !DisplayLockUtilities::LockedAncestorPreventingPrePaint(*object));
         PaintPropertyTreeBuilder::DirectlyUpdateOpacityValue(*object);
+        updated = true;
       }
-      updated = true;
-      frame_view.pending_opacity_updates_->clear();
     }
     if (frame_view.pending_transform_updates_ &&
         !frame_view.pending_transform_updates_->empty()) {
-      for (LayoutObject* object : *frame_view.pending_transform_updates_) {
+      for (const WeakMember<LayoutObject>& weak_object :
+           take_as_weak_set(*frame_view.pending_transform_updates_)) {
+        LayoutObject* object = LayoutObject::GetWeak(weak_object);
+        if (!object ||
+            !PaintPropertyTreeBuilder::CanDoDeferredTransformNodeUpdate(
+                *object)) {
+          continue;
+        }
         DCHECK(
             !DisplayLockUtilities::LockedAncestorPreventingPrePaint(*object));
         PaintPropertyTreeBuilder::DirectlyUpdateTransformMatrix(*object);
+        frame_view.SetIntersectionObservationState(kDesired);
+        updated = true;
       }
-      updated = true;
-      frame_view.SetIntersectionObservationState(kDesired);
-      frame_view.pending_transform_updates_->clear();
     }
   });
   return updated;
@@ -5992,15 +6083,22 @@ bool LocalFrameView::HasPendingStickyUpdate(
 }
 
 void LocalFrameView::ExecutePendingStickyUpdates() {
-  if (pending_sticky_updates_) {
+  if (pending_sticky_updates_ && !pending_sticky_updates_->empty()) {
     UseCounter::Count(frame_->GetDocument(), WebFeature::kPositionSticky);
+
+    // Move to a local set before iterating, since updating sticky constraints
+    // may detach layout objects and mutate `pending_sticky_updates_`.
+    HeapHashSet<Member<PaintLayerScrollableArea>> sticky_updates;
+    pending_sticky_updates_->swap(sticky_updates);
 
     // Iteration order of the scrollable-areas doesn't matter as
     // sticky-positioned objects are contained within each scrollable-area.
-    for (PaintLayerScrollableArea* scrollable_area : *pending_sticky_updates_) {
+    for (PaintLayerScrollableArea* scrollable_area : sticky_updates) {
+      if (!scrollable_area->GetLayoutBox()) {
+        continue;
+      }
       scrollable_area->UpdateAllStickyConstraints();
     }
-    pending_sticky_updates_->clear();
   }
 }
 
@@ -6092,13 +6190,21 @@ void LocalFrameView::RemovePendingScrollMarkerSelectionUpdate(
 }
 
 void LocalFrameView::ExecutePendingScrollMarkerSelectionUpdates() {
-  if (pending_scroll_marker_selection_updates_) {
-    for (const auto& update : *pending_scroll_marker_selection_updates_) {
+  if (pending_scroll_marker_selection_updates_ &&
+      !pending_scroll_marker_selection_updates_->empty()) {
+    // Move to a local map before iterating, since scrolling a marker into view
+    // may detach layout objects and mutate
+    // `pending_scroll_marker_selection_updates_`.
+    HeapHashMap<Member<ScrollMarkerGroupPseudoElement>, bool> selection_updates;
+    pending_scroll_marker_selection_updates_->swap(selection_updates);
+    for (const auto& update : selection_updates) {
       ScrollMarkerGroupPseudoElement* scroll_marker_group = update.key;
+      if (!scroll_marker_group->GetLayoutBox()) {
+        continue;
+      }
       scroll_marker_group->ScrollSelectedIntoView(
           /*apply_snap_alignment*/ update.value);
     }
-    pending_scroll_marker_selection_updates_->clear();
   }
 }
 

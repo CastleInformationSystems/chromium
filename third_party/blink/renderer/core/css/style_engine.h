@@ -62,6 +62,7 @@
 #include "third_party/blink/renderer/core/css/vision_deficiency.h"
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/dom/element.h"
+#include "third_party/blink/renderer/core/dom/slot_assignment_recalc_forbidden_scope.h"
 #include "third_party/blink/renderer/core/layout/geometry/axis.h"
 #include "third_party/blink/renderer/core/style/position_try_fallbacks.h"
 #include "third_party/blink/renderer/platform/bindings/name_client.h"
@@ -141,9 +142,14 @@ class CORE_EXPORT StyleEngine final : public GarbageCollected<StyleEngine>,
 
    public:
     explicit DOMRemovalScope(StyleEngine& engine)
-        : in_removal_(&engine.in_dom_removal_, true) {}
+        : forbid_slot_recalc_(engine.GetDocument()),
+          in_removal_(&engine.in_dom_removal_, true) {}
 
    private:
+    // Recalculating slot assignment during DOM/flat-tree removal can reassign
+    // nodes mid-detach and leave them with stale/undetached layout objects
+    // (rule R5 in slot_assignment.h).
+    SlotAssignmentRecalcForbiddenScope forbid_slot_recalc_;
     base::AutoReset<bool> in_removal_;
   };
 
@@ -243,8 +249,12 @@ class CORE_EXPORT StyleEngine final : public GarbageCollected<StyleEngine>,
     return inspector_style_sheet_list_;
   }
 
-  void AddTextTrack(TextTrack*);
-  void RemoveTextTrack(TextTrack*);
+  // Registers a TextTrack owned by a connected node in this active document so
+  // embedded WebVTT @media rules are invalidated when media values change.
+  // Returns true if the track was not already registered.
+  bool AddTextTrack(TextTrack&);
+  // Idempotently unregisters a TextTrack from this StyleEngine.
+  void RemoveTextTrack(TextTrack&);
 
   // An Element with no tag name, IDs, classes (etc), as described by the
   // WebVTT spec:
@@ -599,6 +609,11 @@ class CORE_EXPORT StyleEngine final : public GarbageCollected<StyleEngine>,
   void FlatTreePositionChanged(Node& node) {
     style_recalc_root_.FlatTreePositionChanged(node);
   }
+  void AddFlatTreeMovedNode(Node& node) {
+    flat_tree_moved_nodes_.insert(&node);
+  }
+  bool HasFlatTreeMovedNodes() const { return !flat_tree_moved_nodes_.empty(); }
+  void DetachDisplayLockedFlatTreeMovedNodesIfNeeded();
   void PseudoElementRemoved(Element& originating_element) {
     layout_tree_rebuild_root_.SubtreeModified(originating_element);
   }
@@ -1330,6 +1345,11 @@ class CORE_EXPORT StyleEngine final : public GarbageCollected<StyleEngine>,
 
   // URLPattern entries defined by @location rules.
   HeapHashMap<AtomicString, Member<URLPattern>> navigation_locations_;
+
+  // Nodes whose flat-tree parent changed while retaining style or layout state.
+  // Drained in DetachDisplayLockedFlatTreeMovedNodesIfNeeded() once slot
+  // assignments are clean.
+  HeapHashSet<WeakMember<Node>> flat_tree_moved_nodes_;
 };
 
 void PossiblyScheduleNthPseudoInvalidations(Node& node);

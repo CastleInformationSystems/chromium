@@ -79,6 +79,7 @@
 #include "third_party/blink/renderer/core/css/style_sheet_collection.h"
 #include "third_party/blink/renderer/core/css/style_sheet_contents.h"
 #include "third_party/blink/renderer/core/css/vision_deficiency.h"
+#include "third_party/blink/renderer/core/display_lock/display_lock_document_state.h"
 #include "third_party/blink/renderer/core/display_lock/display_lock_utilities.h"
 #include "third_party/blink/renderer/core/dom/document_lifecycle.h"
 #include "third_party/blink/renderer/core/dom/element.h"
@@ -591,12 +592,12 @@ void StyleEngine::MediaQueryAffectingValueChanged(
   }
 }
 
-void StyleEngine::AddTextTrack(TextTrack* text_track) {
-  text_tracks_.insert(text_track);
+bool StyleEngine::AddTextTrack(TextTrack& text_track) {
+  return text_tracks_.insert(&text_track).is_new_entry;
 }
 
-void StyleEngine::RemoveTextTrack(TextTrack* text_track) {
-  text_tracks_.erase(text_track);
+void StyleEngine::RemoveTextTrack(TextTrack& text_track) {
+  text_tracks_.erase(&text_track);
 }
 
 Element* StyleEngine::EnsureVTTOriginatingElement() {
@@ -614,21 +615,10 @@ void StyleEngine::MediaQueryAffectingValueChanged(
     return;
   }
 
-  for (auto& text_track : text_tracks) {
-    bool style_needs_recalc = false;
-    auto style_sheets = text_track->GetCSSStyleSheets();
-    for (const auto& sheet : style_sheets) {
-      StyleSheetContents* contents = sheet->Contents();
-      if (contents->HasMediaQueries()) {
-        style_needs_recalc = true;
-        contents->ClearRuleSet();
-      }
-    }
-
-    if (style_needs_recalc && text_track->Owner()) {
-      // Use kSubtreeTreeStyleChange instead of RuleSet style invalidation
-      // because it won't be expensive for tracks and we won't have dynamic
-      // changes.
+  for (TextTrack* text_track : text_tracks) {
+    if (text_track->ClearMediaQueryRuleSets()) {
+      // Use kSubtreeStyleChange instead of RuleSet style invalidation because
+      // it won't be expensive for tracks and we won't have dynamic changes.
       text_track->Owner()->SetNeedsStyleRecalc(
           kSubtreeStyleChange,
           StyleChangeReasonForTracing::Create(style_change_reason::kShadow));
@@ -1130,11 +1120,13 @@ void StyleEngine::DidDetach() {
   global_rule_set_ = nullptr;
   dirty_tree_scopes_.clear();
   active_tree_scopes_.clear();
+  text_tracks_.clear();
   viewport_resolver_ = nullptr;
   media_query_evaluator_ = nullptr;
   style_invalidation_root_.Clear();
   style_recalc_root_.Clear();
   layout_tree_rebuild_root_.Clear();
+  flat_tree_moved_nodes_.clear();
   if (font_selector_) {
     font_selector_->GetFontFaceCache()->ClearAll();
   }
@@ -4521,6 +4513,9 @@ StyleEngine::AncestorAnalysis StyleEngine::AnalyzeInclusiveAncestor(
   if (IsRootOrSibling(style_invalidation_root_.GetRootNode(), node)) {
     return AncestorAnalysis::kStyleRoot;
   }
+  if (flat_tree_moved_nodes_.Contains(const_cast<Node*>(&node))) {
+    return AncestorAnalysis::kStyleRoot;
+  }
   if (auto* element = DynamicTo<Element>(node)) {
     if (ComputedStyle::IsInterleavingRoot(element->GetComputedStyle())) {
       return AncestorAnalysis::kInterleavingRoot;
@@ -4995,7 +4990,50 @@ void StyleEngine::Trace(Visitor* visitor) const {
   visitor->Trace(random_base_value_cache_);
   visitor->Trace(element_keeps_random_caching_key_alive_);
   visitor->Trace(navigation_locations_);
+  visitor->Trace(flat_tree_moved_nodes_);
   FontSelectorClient::Trace(visitor);
+}
+
+void StyleEngine::DetachDisplayLockedFlatTreeMovedNodesIfNeeded() {
+  if (flat_tree_moved_nodes_.empty()) {
+    return;
+  }
+  HeapHashSet<WeakMember<Node>> moved_nodes;
+  moved_nodes.swap(flat_tree_moved_nodes_);
+  if (GetDocument().GetDisplayLockDocumentState().LockedDisplayLockCount() ==
+      0) {
+    return;
+  }
+  for (Node* node : moved_nodes) {
+    if (!node || !node->isConnected()) {
+      continue;
+    }
+    const ComputedStyle* style =
+        node->IsElementNode() ? To<Element>(node)->GetComputedStyle() : nullptr;
+    if (!node->IsDirtyForStyleRecalc() && !node->ChildNeedsStyleRecalc() &&
+        !style && !node->GetLayoutObject()) {
+      continue;
+    }
+    if (DisplayLockUtilities::LockedAncestorPreventingStyle(*node)) {
+      {
+        DetachLayoutTreeScope detach_scope(*this);
+        node->DetachLayoutTree();
+        if (Node* root_node = style_recalc_root_.GetRootNode();
+            root_node && !root_node->IsDocumentNode() &&
+            !root_node->IsDirtyForStyleRecalc() &&
+            !root_node->ChildNeedsStyleRecalc()) {
+          style_recalc_root_.Clear();
+          if (Element* document_element = GetDocument().documentElement();
+              document_element && (document_element->IsDirtyForStyleRecalc() ||
+                                   document_element->ChildNeedsStyleRecalc())) {
+            style_recalc_root_.Update(nullptr, &GetDocument());
+          }
+        }
+      }
+      node->SetStyleChangeOnInsertion();
+      node->SetForceReattachLayoutTree();
+    }
+  }
 }
 
 namespace {

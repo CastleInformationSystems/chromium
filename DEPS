@@ -318,19 +318,19 @@ vars = {
   # Three lines of non-changing comments so that
   # the commit queue can handle CLs rolling V8
   # and whatever else without interference from each other.
-  'src_internal_revision': '66e632a3955d1b8367bd472797dab6afb8c6649c',
+  'src_internal_revision': '20ae1446ab493b57f8716a5ca2e2e946fdb5a159',
   # Three lines of non-changing comments so that
   # the commit queue can handle CLs rolling Skia
   # and whatever else without interference from each other.
-  'skia_revision': '0426edc17189413179d678b2cb18ba27d97a364b',
+  'skia_revision': '9512aca3e71f1f5b9d8148e3936b43e7213d3c91',
   # Three lines of non-changing comments so that
   # the commit queue can handle CLs rolling V8
   # and whatever else without interference from each other.
-  'v8_revision': 'f2f87d7723b08e31fde6cca9148937ce907309cf',
+  'v8_revision': 'ac27cdef9f6b34eb0df0842974001cc4fcca4dbc',
   # Three lines of non-changing comments so that
   # the commit queue can handle CLs rolling ANGLE
   # and whatever else without interference from each other.
-  'angle_revision': '2ec7b6db14f29fe82a4e69f8037811717b9cd92f',
+  'angle_revision': 'a7c669049dfa4981aa817c3132148d7e765645e2',
   # Three lines of non-changing comments so that
   # the commit queue can handle CLs rolling SwiftShader
   # and whatever else without interference from each other.
@@ -338,7 +338,7 @@ vars = {
   # Three lines of non-changing comments so that
   # the commit queue can handle CLs rolling PDFium
   # and whatever else without interference from each other.
-  'pdfium_revision': '8ebce9f265a884d64320228ce83b383d7d5b6c06',
+  'pdfium_revision': '0e1e2a6f7b72d979f6771d922c61c3c52323632a',
   # Three lines of non-changing comments so that
   # the commit queue can handle CLs rolling BoringSSL
   # and whatever else without interference from each other.
@@ -440,7 +440,7 @@ vars = {
   # Three lines of non-changing comments so that
   # the commit queue can handle CLs rolling feed
   # and whatever else without interference from each other.
-  'dawn_revision': '8630c3c627c4b76719efac8be0824cb43b26d1c3',
+  'dawn_revision': '0628d9c29036aa59b0a6a27b9586ae8bf5340719',
   # Three lines of non-changing comments so that
   # the commit queue can handle CLs rolling feed
   # and whatever else without interference from each other.
@@ -2673,7 +2673,7 @@ deps = {
     Var('chromium_git') + '/chromiumos/platform/libva-fake-driver.git' + '@' + '04f902b9ba9f8083b19d22e7b55591bbcaae31c0',
 
   'src/third_party/libvpx/source/libvpx':
-    Var('chromium_git') + '/webm/libvpx.git' + '@' +  '6f89cfbcc99f02451106a82c97c05e5682364502',
+    Var('chromium_git') + '/webm/libvpx.git' + '@' +  '9b43d01d84dd08d99d9db9fcbdbe3d8095d30856',
 
   'src/third_party/libwebm/source':
     Var('chromium_git') + '/webm/libwebm.git' + '@' + 'a7c6662c68a90af18dd53dbb1f4262a346e9a547',
@@ -3574,7 +3574,7 @@ deps = {
 
   'src/chrome/browser/indigo/resources/internal': {
       'url': Var('chrome_git') + '/chrome/browser/indigo/resources/internal.git' + '@' +
-        '45c2e404582f8dab8ec271d24f62c0ee3902270e',
+        'c3fcc587a1d39600456c39e31bb16a32d8ffe69e',
       'condition': 'checkout_src_internal',
   },
 
@@ -3903,7 +3903,7 @@ deps = {
 
   'src/services/shape_detection/internal': {
       'url': Var('chrome_git') + '/chrome/services/shape_detection.git' + '@' +
-        'c56fb8783131945365a2ec6a52f3fb8c57a8e8d3',
+        'f69498246139dbaf6af1432d4817b9aa5c86f8c7',
       'condition': 'checkout_src_internal',
   },
 
@@ -4330,13 +4330,6 @@ hooks = [
     'pattern': '.',
     'action': ['python3', 'src/build/util/lastchange.py',
                '-o', 'src/build/util/LASTCHANGE'],
-  },
-  {
-    # Update MINIBRANCH.
-    'name': 'minibranch',
-    'pattern': '.',
-    'action': ['python3', 'src/build/util/lastchange.py',
-               '--minibranch-out', 'src/build/util/MINIBRANCH'],
   },
   {
     # Update lastchange_commit_position.h (only for CrOS).

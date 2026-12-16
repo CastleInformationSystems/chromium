@@ -779,6 +779,15 @@ BASE_FEATURE(kAutofillEnableSecurityTouchEventFilteringAndroid,
              base::FEATURE_DISABLED_BY_DEFAULT);
 #endif  // BUILDFLAG(IS_ANDROID)
 
+// Kill switch: When enabled, `FindFormAndFieldForFormControlElement()` falls
+// back to extracting the single form control element even on inadmissible URLs
+// (e.g., `file:` or `chrome:` URLs), giving Autocomplete and other handlers,
+// including the Autofill Provider on WebView, a chance to handle it.
+// TODO(crbug.com/574335794): Find a way of disabling Autofill on `file:` URLs
+// without disabling datalist.
+BASE_FEATURE(kAutofillEnableSingleFieldExtractionOnInadmissibleUrls,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
 // Kill switch: If enabled, `AutofillField` may not suppress suggestions on
 // field that has autocomplete=unrecognized attribute.
 BASE_FEATURE(kAutofillEnableSkippingUnrecognizedAttribute,
@@ -1041,6 +1050,14 @@ BASE_FEATURE(kAutofillPolicyControlledFeatureManualText,
 // emitting of "Autofill.AcceptedSuggestionDesktopRowViewVisibleEnough".
 BASE_FEATURE(kAutofillPopupDontAcceptNonVisibleEnoughSuggestion,
              base::FEATURE_DISABLED_BY_DEFAULT);
+
+// Kill switch: When enabled, `PopupBaseView::DoHide()` pauses Aura's
+// `WindowOcclusionTracker` until the next task, preventing synchronous
+// occlusion recomputation that potentially destroys callers up the stack.
+// TODO(crbug.com/592511776): Remove once visibility-triggered reloads are
+// fully asynchronous (including for initial navigations).
+BASE_FEATURE(kAutofillPopupPauseOcclusionOnHide,
+             base::FEATURE_ENABLED_BY_DEFAULT);
 
 // If enabled, `PopupBaseView` uses `DeleteSoon` instead of synchronous
 // `delete this` during `DoHide()` when no widget has been created, and

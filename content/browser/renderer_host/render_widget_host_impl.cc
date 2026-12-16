@@ -2497,7 +2497,11 @@ void RenderWidgetHostImpl::ResetStateForCreatedRenderWidget(
   //
   // This also stops the event ack timeout to ensure the hung renderer mechanism
   // is working properly.
+  auto weak_this = weak_factory_.GetWeakPtr();
   SetupInputRouter();
+  if (!weak_this) {
+    return;
+  }
 
   render_frame_metadata_provider_.ResetFrameTokenMessageQueue();
 }
@@ -2790,6 +2794,8 @@ void RenderWidgetHostImpl::RendererIsResponsive() {
     is_unresponsive_ = false;
     if (delegate_) {
       delegate_->RendererResponsive(this);
+      // Do not add code after this since the Delegate may delete this
+      // RenderWidgetHostImpl in RendererResponsive.
     }
   }
 }
@@ -3567,6 +3573,23 @@ TouchEmulatorImpl* RenderWidgetHostImpl::GetTouchEmulator(
 
 void RenderWidgetHostImpl::TextInputStateChanged(
     ui::mojom::TextInputStatePtr state) {
+  // A page in the back-forward cache must not claim text input. If any widget
+  // in a cached page (main frame, subframe, fenced frame, or popup) sends a
+  // non-NONE state, evict the page rather than silently dropping the update
+  // (which would leave cached TextInputState out of sync on restore). NONE is
+  // allowed since it cannot make this widget the active text input target.
+  if (state->type != ui::TEXT_INPUT_TYPE_NONE) {
+    const bool evicted =
+        view_ ? view_->EvictIfInBackForwardCache(
+                    DisallowActivationReasonId::kTextInputStateChanged)
+              : (owner_delegate_ &&
+                 owner_delegate_->EvictIfInBackForwardCache(
+                     DisallowActivationReasonId::kTextInputStateChanged));
+    if (evicted) {
+      return;
+    }
+  }
+
   saved_text_input_state_for_suppression_.reset();
   if (!view_) {
     return;
@@ -3949,13 +3972,23 @@ void RenderWidgetHostImpl::OnWheelEventAck(
     const input::MouseWheelEventWithLatencyInfo& wheel_event,
     blink::mojom::InputEventResultSource ack_source,
     blink::mojom::InputEventResultState ack_result) {
-  if (!IsHidden() && view_) {
-    if (ack_result != blink::mojom::InputEventResultState::kConsumed &&
-        delegate_ && delegate_->HandleWheelEvent(wheel_event.event)) {
+  if (IsHidden() || !view_) {
+    return;
+  }
+  if (ack_result != blink::mojom::InputEventResultState::kConsumed &&
+      delegate_) {
+    const auto weak_this = weak_factory_.GetWeakPtr();
+    const bool handled = delegate_->HandleWheelEvent(wheel_event.event);
+    // HandleWheelEvent() can show browser UI (e.g. the zoom bubble) that
+    // closes a popup and deletes `this`, or destroys `view_`.
+    if (!weak_this || !view_) {
+      return;
+    }
+    if (handled) {
       ack_result = blink::mojom::InputEventResultState::kConsumed;
     }
-    view_->WheelEventAck(wheel_event.event, ack_result);
   }
+  view_->WheelEventAck(wheel_event.event, ack_result);
 }
 
 bool RenderWidgetHostImpl::IsIgnoringWebInputEvents(

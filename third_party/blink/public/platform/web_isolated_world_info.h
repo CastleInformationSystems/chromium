@@ -32,6 +32,18 @@ struct WebIsolatedWorldInfo {
   // specified.
   WebString content_security_policy;
 
+  // Whether the world is restricted, e.g. because it runs untrusted code such
+  // as agent-generated script. Script in a restricted world:
+  // - can't add inline event handlers, e.g. with setAttribute() or innerHTML,
+  //   since they would run in the main world;
+  // - can't access cookies with document.cookie (throws a SecurityError) or
+  //   the Cookie Store API (window.cookieStore is null), though requests that
+  //   the script makes still include cookies.
+  // This doesn't depend on |content_security_policy|. Once a world is
+  // restricted, it stays restricted: setting the world's info again with this
+  // false doesn't lift the restriction.
+  bool is_restricted = false;
+
   // Associates an isolated world with human-readable name which is useful for
   // extension debugging.
   WebString human_readable_name;
@@ -61,6 +73,11 @@ static constexpr int32_t kMainDOMWorldId = 0;
 // worldID must be < kEmbedderWorldIdLimit, high number used internally.
 BLINK_EXPORT void SetIsolatedWorldInfo(int32_t world_id,
                                        const WebIsolatedWorldInfo& info);
+
+// Lifts the restriction on the isolated world |world_id|, which
+// SetIsolatedWorldInfo() doesn't, so that tests can reuse the world. See
+// WebIsolatedWorldInfo::is_restricted.
+BLINK_EXPORT void ClearIsolatedWorldRestrictionForTesting(int32_t world_id);
 
 // Checks if |world_id| is equal or exceeds kEmbedderWorldIdLimit value.
 BLINK_EXPORT bool IsEqualOrExceedEmbedderWorldIdLimit(int32_t world_id);

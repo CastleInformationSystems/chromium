@@ -360,6 +360,7 @@
 #include "third_party/blink/renderer/core/scroll/scrollbar_theme.h"
 #include "third_party/blink/renderer/core/scroll/snap_event.h"
 #include "third_party/blink/renderer/core/speculation_rules/document_speculation_rules.h"
+#include "third_party/blink/renderer/core/svg/graphics/svg_image.h"
 #include "third_party/blink/renderer/core/svg/svg_document_extensions.h"
 #include "third_party/blink/renderer/core/svg/svg_foreign_object_element.h"
 #include "third_party/blink/renderer/core/svg/svg_script_element.h"
@@ -2511,6 +2512,9 @@ Document::CalculateStyleAndLayoutTreeUpdateForThisDocument() const {
   if (style_engine_->NeedsStyleRecalc()) {
     return StyleAndLayoutTreeUpdate::kAnalyzed;
   }
+  if (style_engine_->HasFlatTreeMovedNodes()) {
+    return StyleAndLayoutTreeUpdate::kAnalyzed;
+  }
   if (style_engine_->NeedsStyleInvalidation()) {
     return StyleAndLayoutTreeUpdate::kAnalyzed;
   }
@@ -2833,6 +2837,8 @@ void Document::UpdateStyleAndLayoutTreeForThisDocument() {
   UpdateUseShadowTreesIfNeeded();
 
   UpdateOverscrollCommandTargets();
+
+  style_engine.DetachDisplayLockedFlatTreeMovedNodesIfNeeded();
 
   style_engine.UpdateActiveStyle();
   style_engine.UpdateCounterStyles();
@@ -3317,6 +3323,15 @@ void Document::UnscheduleUseShadowTreeUpdate(SVGUseElement& element) {
 
 void Document::UpdateUseShadowTreesIfNeeded() {
   ScriptForbiddenScope forbid_script;
+  std::optional<EventDispatchForbiddenScope> forbid_event_dispatch;
+  // Prevent synchronous event dispatch (which can still invoke
+  // `NativeEventListener` such as `Observable` under `ScriptForbiddenScope`)
+  // while rebuilding `<use>` shadow trees. Removable once
+  // `ScriptForbiddenScope` blocks all script execution or
+  // `OmitBlurEventOnElementRemoval` ships.
+  if (RuntimeEnabledFeatures::OmitBlurEventWhenScriptForbiddenEnabled()) {
+    forbid_event_dispatch.emplace();
+  }
 
   // Breadth-first search since nested use elements add to the queue.
   while (!use_elements_needing_update_.empty()) {
@@ -4483,7 +4498,7 @@ bool Document::ShouldComplete() {
          !fetcher_->BlockingRequestCount() && !IsDelayingLoadEvent() &&
          !javascript_url_task_handle_.IsActive() &&
          load_event_progress_ != kLoadEventInProgress &&
-         AllDescendantsAreComplete(this) && !Fetcher()->IsInRequestResource();
+         AllDescendantsAreComplete(this) && !Fetcher()->IsInitiatingRequest();
 }
 
 void Document::Abort() {
@@ -4511,6 +4526,17 @@ void Document::FetchDictionaryFromLinkHeader() {
 bool Document::CheckCompletedInternal() {
   if (!ShouldComplete())
     return false;
+
+  // Defer completion when script is forbidden (except for isolated SVG images,
+  // which disable script execution and expect synchronous data: URL loads
+  // during style recalc) or during style recalc / layout.
+  if (RuntimeEnabledFeatures::DeferCheckCompletedWhenScriptForbiddenEnabled() &&
+      ((ScriptForbiddenScope::IsScriptForbidden() &&
+        !SVGImage::IsInSVGImage(this)) ||
+       InStyleRecalc() || (View() && View()->IsInPerformLayout()))) {
+    CheckLoadEventSoon();
+    return false;
+  }
 
   if (GetFrame() && !UnloadStarted()) {
     GetFrame()->Client()->RunScriptsAtDocumentIdle();
@@ -5891,10 +5917,16 @@ void Document::RemoveFocusedElementOfSubtree(Node& node,
       // computed before clearing the focused element.
       const bool set_pending_focus_reset =
           RuntimeEnabledFeatures::FocusResetEventEnabled() && hasFocus();
+      // Synchronous blur/change dispatch while script is forbidden can still
+      // invoke `NativeEventListener` (e.g. `Observable`) and re-enter callers
+      // that rely on `ScriptForbiddenScope`.
+      const bool should_omit_blur =
+          RuntimeEnabledFeatures::OmitBlurEventOnElementRemovalEnabled() ||
+          (RuntimeEnabledFeatures::OmitBlurEventWhenScriptForbiddenEnabled() &&
+           ScriptForbiddenScope::IsScriptForbidden());
       BlurEventBehavior blur_event_behavior =
-          RuntimeEnabledFeatures::OmitBlurEventOnElementRemovalEnabled()
-              ? BlurEventBehavior::kDropWhenRemoving
-              : BlurEventBehavior::kFire;
+          should_omit_blur ? BlurEventBehavior::kDropWhenRemoving
+                           : BlurEventBehavior::kFire;
       ClearFocusedElement(blur_event_behavior);
       // SetFocusedElement() clears the flag, so set it afterwards. If a
       // (legacy) blur handler moved focus elsewhere, the focused area is no
@@ -6974,9 +7006,22 @@ void Document::WillChangeFrameOwnerProperties(
   GetStyleEngine().SetOwnerColorScheme(color_scheme, preferred_color_scheme);
 }
 
-String Document::cookie(ExceptionState& exception_state) const {
+namespace {
+
+constexpr char kCookiesDisabledInWorldMessage[] =
+    "Cookies are disabled in this isolated world.";
+
+}  // namespace
+
+String Document::cookie(ScriptState* script_state,
+                        ExceptionState& exception_state) const {
   if (!dom_window_ || !GetSettings()->GetCookieEnabled())
     return String();
+
+  if (script_state->World().IsRestrictedIsolatedWorld()) {
+    exception_state.ThrowSecurityError(kCookiesDisabledInWorldMessage);
+    return String();
+  }
 
   CountUse(WebFeature::kCookieGet);
 
@@ -7004,9 +7049,16 @@ String Document::cookie(ExceptionState& exception_state) const {
   return cookie_jar_->Cookies();
 }
 
-void Document::setCookie(const String& value, ExceptionState& exception_state) {
+void Document::setCookie(ScriptState* script_state,
+                         const String& value,
+                         ExceptionState& exception_state) {
   if (!dom_window_ || !GetSettings()->GetCookieEnabled())
     return;
+
+  if (script_state->World().IsRestrictedIsolatedWorld()) {
+    exception_state.ThrowSecurityError(kCookiesDisabledInWorldMessage);
+    return;
+  }
 
   UseCounter::Count(*this, WebFeature::kCookieSet);
 

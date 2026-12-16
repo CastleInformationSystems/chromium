@@ -93,6 +93,7 @@
 #include "third_party/blink/renderer/core/html/track/cue_timeline.h"
 #include "third_party/blink/renderer/core/html/track/html_track_element.h"
 #include "third_party/blink/renderer/core/html/track/loadable_text_track.h"
+#include "third_party/blink/renderer/core/html/track/text_track.h"
 #include "third_party/blink/renderer/core/html/track/text_track_container.h"
 #include "third_party/blink/renderer/core/html/track/text_track_list.h"
 #include "third_party/blink/renderer/core/html/track/video_track.h"
@@ -541,6 +542,11 @@ void HTMLMediaElement::DidMoveToNewDocument(Document& old_document) {
     old_document.IncrementLoadEventDelayCount();
   }
 
+  RemoveAllTextTracksFromStyleEngine(old_document);
+  if (isConnected()) {
+    AddRenderedTextTracksToStyleEngine();
+  }
+
   RemoveElementFromDocumentMap(this, &old_document);
   AddElementToDocumentMap(this, &GetDocument());
   SetExecutionContext(GetExecutionContext());
@@ -930,6 +936,7 @@ Node::InsertionNotificationRequest HTMLMediaElement::InsertedInto(
 
   HTMLElement::InsertedInto(insertion_point);
   if (insertion_point.isConnected()) {
+    AddRenderedTextTracksToStyleEngine();
     if (auto* frame = insertion_point.GetDocument().GetFrame()) {
       frame->AddVisibilityObserver(this);
       is_frame_hidden_ = frame->IsHiddenForMediaPlayback();
@@ -968,6 +975,9 @@ void HTMLMediaElement::RemovedFrom(ContainerNode& insertion_point) {
 
   if (auto* frame = insertion_point.GetDocument().GetFrame()) {
     frame->RemoveVisibilityObserver(this);
+  }
+  if (insertion_point.isConnected()) {
+    RemoveAllTextTracksFromStyleEngine(insertion_point.GetDocument());
   }
 
   HTMLElement::RemovedFrom(insertion_point);
@@ -1026,14 +1036,14 @@ void HTMLMediaElement::ScheduleEvent(Event* event) {
 void HTMLMediaElement::LoadTimerFired(TimerBase*) {
   // Text track selection is scheduled separately on the kMediaElementEvent
   // task source via ScheduleAutomaticTextTrackSelection().
-  if (pending_action_flags_ & kLoadMediaResource) {
-    if (load_state_ == kLoadingFromSourceElement)
+  const PendingActionFlags actions = std::exchange(pending_action_flags_, 0);
+  if (actions & kLoadMediaResource) {
+    if (load_state_ == kLoadingFromSourceElement) {
       LoadNextSourceChild();
-    else
+    } else {
       LoadInternal();
+    }
   }
-
-  pending_action_flags_ = 0;
 }
 
 MediaError* HTMLMediaElement::error() const {
@@ -1390,6 +1400,7 @@ void HTMLMediaElement::SelectMediaResource() {
       LazyMediaHelper::ShouldDeferMediaLoad(*GetDocument().GetFrame(), this)) {
     DVLOG(3) << "selectMediaResource(" << *this
              << "), deferring due to lazy loading";
+    ResetActiveLoadIfNeeded();
     lazy_media_load_state_ = LazyMediaLoadState::kDeferred;
     // Only start IntersectionObserver monitoring if the element is connected
     // to the document. Disconnected elements remain deferred until they are
@@ -1433,7 +1444,9 @@ void HTMLMediaElement::SelectMediaResource() {
 }
 
 void HTMLMediaElement::LoadSourceFromObject() {
-  DCHECK(src_object_stream_descriptor_ || src_object_media_source_handle_);
+  if (!HasSrcObject()) {
+    return;
+  }
   load_state_ = kLoadingFromSrcObject;
 
   if (src_object_media_source_handle_) {
@@ -1568,10 +1581,15 @@ void HTMLMediaElement::LoadResource(const WebMediaPlayerSource& source,
 
   StartProgressEventTimer();
 
+  // Ensure any previously deferred load, active player, or MediaSource
+  // attachment is torn down before attaching a new resource so an existing
+  // MediaSourceAttachment can never be overwritten without Close().
+  ResetActiveLoadIfNeeded();
+
   SetPlayerPreload();
 
-  DCHECK(!media_source_attachment_);
-  DCHECK(!media_source_tracer_);
+  CHECK(!media_source_attachment_);
+  CHECK(!media_source_tracer_);
   DCHECK(!error_);
 
   bool attempt_load = true;
@@ -1619,7 +1637,7 @@ void HTMLMediaElement::LoadResource(const WebMediaPlayerSource& source,
   bool can_load_resource =
       source.IsMediaStream() || CanLoadURL(url, content_type);
   if (attempt_load && can_load_resource) {
-    DCHECK(!web_media_player_);
+    CHECK(!web_media_player_);
 
     // Conditionally defer the load if effective preload is 'none'.
     // Skip this optional deferral for MediaStream sources or any blob URL,
@@ -1717,7 +1735,7 @@ bool HTMLMediaElement::HandleCommandInternal(HTMLElement& invoker,
 }
 
 void HTMLMediaElement::StartPlayerLoad() {
-  DCHECK(!web_media_player_);
+  CHECK(!web_media_player_);
 
   // OOM interventions may destroy the JavaScript context while still allowing
   // the page to operate without JavaScript. The media element is too
@@ -1822,6 +1840,13 @@ void HTMLMediaElement::StartPlayerLoad() {
                          &is_cache_disabled);
   auto load_timing = web_media_player_->Load(GetLoadType(), source, CorsMode(),
                                              is_cache_disabled);
+  // WebMediaPlayer::Load() can synchronously report a network or ready state
+  // change (e.g., an immediate load failure), which notifies MediaControls via
+  // SetNetworkState() and may re-entrantly invoke load() / ClearMediaPlayer(),
+  // clearing `web_media_player_`.
+  if (!web_media_player_) {
+    return;
+  }
   if (load_timing == WebMediaPlayer::LoadTiming::kDeferred) {
     // Deferred media loading is not part of the spec, but intuition is that
     // this should not hold up the Window's "load" event (similar to user
@@ -1889,6 +1914,8 @@ void HTMLMediaElement::ExecuteDeferredLoad() {
   SetNetworkState(kNetworkLoading);
 
   StartProgressEventTimer();
+
+  ResetActiveLoadIfNeeded();
 
   StartPlayerLoad();
 }
@@ -1991,16 +2018,56 @@ void HTMLMediaElement::TextTrackModeChanged(TextTrack* track) {
     text_tracks_when_resource_selection_began_.push_back(track);
   }
 
-  if (track->IsRendered()) {
-    GetDocument().GetStyleEngine().AddTextTrack(track);
-  } else {
-    GetDocument().GetStyleEngine().RemoveTextTrack(track);
-  }
+  UpdateTextTrackStyleRegistration(*track);
 
   ConfigureTextTrackDisplay();
 
   DCHECK(textTracks()->Contains(track));
   textTracks()->ScheduleChangeEvent();
+}
+
+void HTMLMediaElement::TextTrackKindChanged(TextTrack* track) {
+  UpdateTextTrackStyleRegistration(*track);
+}
+
+void HTMLMediaElement::UpdateTextTrackStyleRegistration(TextTrack& track) {
+  StyleEngine& style_engine = GetDocument().GetStyleEngine();
+  if (isConnected() && GetDocument().IsActive() && track.IsRendered()) {
+    if (style_engine.AddTextTrack(track)) {
+      if (track.ClearMediaQueryRuleSets()) {
+        SetNeedsStyleRecalc(
+            kSubtreeStyleChange,
+            StyleChangeReasonForTracing::Create(style_change_reason::kShadow));
+      }
+    }
+  } else {
+    style_engine.RemoveTextTrack(track);
+  }
+}
+
+void HTMLMediaElement::AddRenderedTextTracksToStyleEngine() {
+  if (!text_tracks_ || !text_tracks_->length() || !GetDocument().IsActive()) {
+    return;
+  }
+  StyleEngine& style_engine = GetDocument().GetStyleEngine();
+  for (unsigned i = 0; i < text_tracks_->length(); ++i) {
+    TextTrack* track = text_tracks_->AnonymousIndexedGetter(i);
+    if (track->IsRendered()) {
+      if (style_engine.AddTextTrack(*track)) {
+        track->ClearMediaQueryRuleSets();
+      }
+    }
+  }
+}
+
+void HTMLMediaElement::RemoveAllTextTracksFromStyleEngine(Document& document) {
+  if (!text_tracks_ || !text_tracks_->length()) {
+    return;
+  }
+  StyleEngine& style_engine = document.GetStyleEngine();
+  for (unsigned i = 0; i < text_tracks_->length(); ++i) {
+    style_engine.RemoveTextTrack(*text_tracks_->AnonymousIndexedGetter(i));
+  }
 }
 
 void HTMLMediaElement::DisableAutomaticTextTrackSelection() {
@@ -3053,17 +3120,24 @@ void HTMLMediaElement::LoadDeferredMediaIfNeededInternal() {
   DCHECK(RuntimeEnabledFeatures::LazyLoadVideoAndAudioEnabled());
   // Check that we're still in the right state (element may have been removed
   // or state changed since the microtask was queued).
-  if (lazy_media_load_state_ != LazyMediaLoadState::kFullMedia) {
+  if (!GetExecutionContext() || GetExecutionContext()->IsContextDestroyed() ||
+      lazy_media_load_state_ != LazyMediaLoadState::kFullMedia) {
     return;
   }
 
   // Notify subclass (e.g., HTMLVideoElement for poster loading).
   OnLazyLoadResumed();
 
+  // Cancel any pending load_timer_ so resource selection cannot run twice
+  // (e.g. if a <source> was appended after loading="eager" queued this
+  // microtask).
+  pending_action_flags_ &= ~kLoadMediaResource;
+  load_timer_.Stop();
+
   // Continue with normal resource selection.
   // Note: Autoplay is handled by existing AutoplayPolicy which already
   // uses IntersectionObserver to defer muted autoplay until visible.
-  SelectMediaResource();
+  LoadInternal();
 
   // Load any deferred track elements.
   LoadDeferredTracks();
@@ -3330,12 +3404,14 @@ void HTMLMediaElement::FlingingStopped() {
 }
 
 void HTMLMediaElement::CloseMediaSource() {
-  if (!media_source_attachment_)
+  if (!media_source_attachment_) {
     return;
+  }
 
-  media_source_attachment_->Close(media_source_tracer_);
-  media_source_attachment_.reset();
-  media_source_tracer_ = nullptr;
+  scoped_refptr<MediaSourceAttachment> attachment =
+      std::move(media_source_attachment_);
+  MediaSourceTracer* tracer = media_source_tracer_.Release();
+  attachment->Close(tracer);
 }
 
 bool HTMLMediaElement::Loop() const {
@@ -3763,6 +3839,9 @@ void HTMLMediaElement::DidAddTrackElement(HTMLTrackElement* track_element) {
     return;
 
   textTracks()->Append(text_track);
+  if (text_track->IsRendered()) {
+    UpdateTextTrackStyleRegistration(*text_track);
+  }
 
   // Do not schedule the track loading until parsing finishes so we don't start
   // before all tracks in the markup have been added.
@@ -3789,6 +3868,7 @@ void HTMLMediaElement::DidRemoveTrackElement(HTMLTrackElement* track_element) {
   // media element, then the user agent must remove the track element's
   // corresponding text track from the media element's list of text tracks.
   text_tracks_->Remove(text_track);
+  GetDocument().GetStyleEngine().RemoveTextTrack(*text_track);
 
   wtf_size_t index =
       text_tracks_when_resource_selection_began_.Find(text_track);
@@ -4804,6 +4884,16 @@ void HTMLMediaElement::ResetMediaPlayerAndMediaSource() {
     GetAudioSourceProvider().SetClient(audio_source_node_);
 }
 
+void HTMLMediaElement::ResetActiveLoadIfNeeded() {
+  if (LoadIsDeferred()) {
+    CancelDeferredLoad();
+  }
+  if (media_source_attachment_ || web_media_player_) {
+    ForgetResourceSpecificTracks();
+    ResetMediaPlayerAndMediaSource();
+  }
+}
+
 void HTMLMediaElement::SetAudioSourceNode(
     AudioSourceProviderClient* source_node) {
   DCHECK(IsMainThread());
@@ -4836,6 +4926,9 @@ void HTMLMediaElement::SetCcLayer(cc::Layer* cc_layer) {
 void HTMLMediaElement::MediaSourceOpened(
     std::unique_ptr<WebMediaSource> web_media_source) {
   SetShouldDelayLoadEvent(false);
+  if (!media_source_attachment_) {
+    return;
+  }
   media_source_attachment_->CompleteAttachingToMediaElement(
       media_source_tracer_, std::move(web_media_source));
 }

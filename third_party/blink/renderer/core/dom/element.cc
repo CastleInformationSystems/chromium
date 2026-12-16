@@ -183,6 +183,7 @@
 #include "third_party/blink/renderer/core/events/interest_event.h"
 #include "third_party/blink/renderer/core/events/keyboard_event.h"
 #include "third_party/blink/renderer/core/execution_context/agent.h"
+#include "third_party/blink/renderer/core/execution_context/execution_context.h"
 #include "third_party/blink/renderer/core/execution_context/security_context.h"
 #include "third_party/blink/renderer/core/frame/csp/content_security_policy.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
@@ -695,6 +696,31 @@ inline bool ShouldBlockInlineScriptAttributeSet(
     Element* target,
     const EventListener* listener,
     Element::AttributeModificationReason reason) {
+  // |listener| is null if the attribute was removed, or if script can't run in
+  // the element's ExecutionContext, e.g. because it has none. No handler is
+  // added then, so there's nothing to block.
+  if (!listener) {
+    return false;
+  }
+
+  // Script in a restricted isolated world can't add inline event handlers,
+  // which would run in the main world. Unlike the CSP check below, this applies
+  // whatever the reason for the modification and whether or not the document
+  // has a window, so that the script can't add one by cloning an element or by
+  // parsing markup into a document without a window and adopting or importing
+  // the result either. See WebIsolatedWorldInfo::is_restricted.
+  ExecutionContext* context = target->GetExecutionContext();
+  if (DOMWrapperWorld::IsInRestrictedIsolatedWorld(context->GetIsolate())) {
+    context->AddConsoleMessage(MakeGarbageCollected<ConsoleMessage>(
+        mojom::blink::ConsoleMessageSource::kSecurity,
+        mojom::blink::ConsoleMessageLevel::kError,
+        StrCat({"Blocked adding an inline event handler to a <",
+                target->TagQName().ToString(),
+                "> element from a restricted isolated world. Use "
+                "addEventListener() instead."})));
+    return true;
+  }
+
   if (!RuntimeEnabledFeatures::CheckCSPOnInlineScriptAttributeSetEnabled()) {
     return false;
   }
@@ -714,7 +740,7 @@ inline bool ShouldBlockInlineScriptAttributeSet(
   // Check the CSP list of the element's node document, which is held by the
   // document's window.
   ContentSecurityPolicy* csp = window->GetContentSecurityPolicy();
-  return listener && modified_by_author && csp &&
+  return modified_by_author && csp &&
          !csp->AllowInline(ContentSecurityPolicy::InlineType::kScriptAttribute,
                            target, listener->ScriptBody(), String(),
                            window->Url().GetString(),
@@ -5047,6 +5073,35 @@ void Element::AttachLayoutTree(AttachContext& context) {
     // NeedsReattachLayoutTree bit set.
     DCHECK(!ChildNeedsReattachLayoutTree());
 
+    if (skipped_container_descendants) {
+      // If style recalc was skipped for this size container's children,
+      // we don't attach the layout tree for its descendants. Notify that a
+      // reattach was blocked so descendants are marked for re-attachment when
+      // resuming style recalc.
+      //
+      // This may e.g. occur when we have nested size containers where:
+      //
+      // 1. The style recalc did not invalidate the outer container for layout
+      //    so that the style recalc would not be skipped for its descendants.
+      // 2. The inner container was marked for layout for the same style recalc
+      //    pass, causing its descendants to be skipped, but no ancestors were
+      //    mark for layout tree re-attachment so the stored child_change_ in
+      //    ContainerQueryData would not include and kReattach when resuming.
+      // 3. An ancestor box of the outer container changed size so that when the
+      //    outer container is laid out, its associated @container queries are
+      //    affected.
+      // 4. The interleaved style recalc for the outer container marks a
+      //    descendant for re-attachment due to display change resulting from a
+      //    @container evaluation change. This descendant is an ancestor of the
+      //    inner size container.
+      // 5. AttachLayoutTree() during layout tree rebuild for the interleaved
+      //    style update stops at the skipped inner size container, which is
+      //    right here.
+      // 6. Now, since the inner size container or any of its ancestors needed a
+      //    layout tree rebuild when it was skipped, we need to adjust the
+      //    ContainerQueryData::child_change_ to force re-attachment here.
+      GetContainerQueryData()->NotifyReattachLayoutTreeWasBlocked();
+    }
     if (skip_lock_descendants) {
       // If an element is locked we shouldn't attach the layout tree for its
       // descendants. We should notify that we blocked a reattach so that we
@@ -5197,6 +5252,7 @@ void Element::DetachDescendantsNeedingReattachDuringSkip() {
     // subtree is no longer skipped.
     if (child->GetForceReattachLayoutTree()) {
       child->DetachLayoutTree();
+      child->SetStyleChangeOnInsertion();
       child->SetForceReattachLayoutTree();
     } else if (child->ChildNeedsStyleRecalc()) {
       if (auto* child_element = DynamicTo<Element>(child)) {
@@ -5436,8 +5492,9 @@ bool Element::SkipStyleRecalcForContainer(
 
   // This needs to be cleared to satisfy the DCHECKed invariants in
   // Element::RebuildLayoutTree(). ChildNeedsStyleRecalc() is flipped back on
-  // before resuming the style recalc when the container is laid out. The stored
-  // child_change contains the correct flags to resume recalc of child nodes.
+  // when resuming the skipped style recalc in Element::RecalcStyle(). The
+  // stored child_change contains the correct flags to resume recalc of child
+  // nodes.
   ClearChildNeedsStyleRecalc();
   return true;
 }
@@ -5543,6 +5600,10 @@ void Element::RecalcStyle(const StyleRecalcChange change,
       GetDocument().GetStyleEngine().DecrementSkippedContainerRecalc();
       child_change = cq_data->ClearAndReturnRecalcChangeForChildren().Combine(
           child_change);
+      // Mark ChildNeedsStyleRecalc() to make sure we traverse children even if
+      // the child_change itself does not say so. ChildNeedsStyleRecalc() was
+      // cleared when skipping.
+      SetChildNeedsStyleRecalc();
     }
   }
 

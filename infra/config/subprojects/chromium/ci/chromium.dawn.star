@@ -18,6 +18,16 @@ load("//lib/gpu.star", "gpu")
 load("//lib/siso.star", "siso")
 load("//project.star", "settings")
 
+# The following throttling rules apply to these builders in order to reduce
+# load on the hardware fleets (crbug.com/592278537):
+#
+# * ToT CI builders are throttled all of the time (in practice, only on the main
+#   branch since they are not branched) since they primarily exist to have
+#   trybots mirrored for use on the Dawn CQ.
+# * DEPS CI builders are throttled on release branches. CLs merged back to
+#   release branches must bake on the main branch for at least 24 hours and make
+#   it through the branch CQ, so branch-only CI failures are unlikely to occur.
+
 ci.defaults.set(
     executable = ci_constants.DEFAULT_EXECUTABLE,
     builder_group = "chromium.dawn",
@@ -165,6 +175,7 @@ shared_gpu.ci.linux_builder(
         category = "ToT|Linux|Builder",
         short_name = "x64",
     ),
+    **gpu.ci.parent_builder_always_throttle_args
 )
 
 shared_gpu.ci.linux_builder(
@@ -210,6 +221,7 @@ shared_gpu.ci.linux_builder(
         short_name = "x64",
     ),
     cq_mirrors_console_view = "mirrors",
+    **gpu.ci.parent_builder_branch_only_throttle_args
 )
 
 shared_gpu.ci.linux_builder(
@@ -252,6 +264,7 @@ shared_gpu.ci.linux_builder(
         short_name = "arm",
     ),
     siso_remote_jobs = siso.remote_jobs.HIGH_JOBS_FOR_CI,
+    **gpu.ci.parent_builder_branch_only_throttle_args
 )
 
 shared_gpu.ci.linux_builder(
@@ -293,6 +306,7 @@ shared_gpu.ci.linux_builder(
         short_name = "a64",
     ),
     siso_remote_jobs = siso.remote_jobs.HIGH_JOBS_FOR_CI,
+    **gpu.ci.parent_builder_branch_only_throttle_args
 )
 
 ci.thin_tester(
@@ -702,6 +716,7 @@ shared_gpu.ci.linux_builder(
         short_name = "arm",
     ),
     siso_remote_jobs = siso.remote_jobs.HIGH_JOBS_FOR_CI,
+    **gpu.ci.parent_builder_always_throttle_args
 )
 
 shared_gpu.ci.linux_builder(
@@ -744,6 +759,7 @@ shared_gpu.ci.linux_builder(
         short_name = "a64",
     ),
     siso_remote_jobs = siso.remote_jobs.HIGH_JOBS_FOR_CI,
+    **gpu.ci.parent_builder_always_throttle_args
 )
 
 ci.thin_tester(
@@ -1471,6 +1487,7 @@ shared_gpu.ci.mac_builder(
         category = "ToT|Mac|Builder",
         short_name = "arm64",
     ),
+    **gpu.ci.parent_builder_always_throttle_args
 )
 
 shared_gpu.ci.mac_builder(
@@ -1513,6 +1530,7 @@ shared_gpu.ci.mac_builder(
         category = "DEPS|Mac|Builder",
         short_name = "arm64",
     ),
+    **gpu.ci.parent_builder_branch_only_throttle_args
 )
 
 ci.thin_tester(
@@ -1699,6 +1717,7 @@ shared_gpu.ci.mac_builder(
         category = "ToT|Mac|Builder",
         short_name = "x64",
     ),
+    **gpu.ci.parent_builder_always_throttle_args
 )
 
 shared_gpu.ci.mac_builder(
@@ -1743,6 +1762,7 @@ shared_gpu.ci.mac_builder(
         short_name = "x64",
     ),
     cq_mirrors_console_view = "mirrors",
+    **gpu.ci.parent_builder_branch_only_throttle_args
 )
 
 # Note that the Mac testers are all thin Linux VMs, triggering jobs on the
@@ -2238,6 +2258,7 @@ shared_gpu.ci.windows_builder(
     # Can hit the default build timeout when building with clean cache.
     execution_timeout = 5 * time.hour,
     siso_remote_jobs = siso.remote_jobs.LOW_JOBS_FOR_CI,
+    **gpu.ci.parent_builder_always_throttle_args
 )
 
 ci.thin_tester(
@@ -2414,6 +2435,7 @@ shared_gpu.ci.windows_builder(
         short_name = "x64",
     ),
     siso_remote_jobs = siso.remote_jobs.LOW_JOBS_FOR_CI,
+    **gpu.ci.parent_builder_always_throttle_args
 )
 
 shared_gpu.ci.windows_builder(
@@ -2459,6 +2481,7 @@ shared_gpu.ci.windows_builder(
     ),
     cq_mirrors_console_view = "mirrors",
     siso_remote_jobs = siso.remote_jobs.LOW_JOBS_FOR_CI,
+    **gpu.ci.parent_builder_branch_only_throttle_args
 )
 
 shared_gpu.ci.windows_builder(
@@ -2513,6 +2536,7 @@ shared_gpu.ci.windows_builder(
         category = "ToT|Windows|Builder",
         short_name = "arm64",
     ),
+    **gpu.ci.parent_builder_always_throttle_args
 )
 
 shared_gpu.ci.windows_builder(
@@ -2565,6 +2589,7 @@ shared_gpu.ci.windows_builder(
         category = "DEPS|Windows|Builder",
         short_name = "arm64",
     ),
+    **gpu.ci.parent_builder_branch_only_throttle_args
 )
 
 ci.thin_tester(
@@ -3148,6 +3173,7 @@ shared_gpu.ci.windows_builder(
         short_name = "x86",
     ),
     siso_remote_jobs = siso.remote_jobs.LOW_JOBS_FOR_CI,
+    **gpu.ci.parent_builder_always_throttle_args
 )
 
 shared_gpu.ci.windows_builder(
@@ -3192,6 +3218,7 @@ shared_gpu.ci.windows_builder(
     ),
     cq_mirrors_console_view = "mirrors",
     siso_remote_jobs = siso.remote_jobs.LOW_JOBS_FOR_CI,
+    **gpu.ci.parent_builder_branch_only_throttle_args
 )
 
 # Note that the Win testers are all thin Linux VMs, triggering jobs on the
@@ -3227,6 +3254,12 @@ ci.thin_tester(
             "win10_intel_uhd_630_stable",
         ],
         per_test_modifications = {
+            "webgpu_blink_web_tests": targets.remove(
+                reason = "crbug.com/570690123",
+            ),
+            "webgpu_blink_web_tests_with_backend_validation": targets.remove(
+                reason = "crbug.com/570690123",
+            ),
             "webgpu_cts_fxc_with_validation_tests": targets.remove(
                 reason = [
                     "Disable testing with validation on x86 where they frequently OOM.",
@@ -3475,6 +3508,12 @@ ci.thin_tester(
             "win10_intel_uhd_630_stable",
         ],
         per_test_modifications = {
+            "webgpu_blink_web_tests": targets.remove(
+                reason = "crbug.com/570690123",
+            ),
+            "webgpu_blink_web_tests_with_backend_validation": targets.remove(
+                reason = "crbug.com/570690123",
+            ),
             "webgpu_cts_fxc_with_validation_tests": targets.remove(
                 reason = [
                     "Disable testing with validation on x86 where they frequently OOM.",

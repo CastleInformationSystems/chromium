@@ -595,6 +595,19 @@ BASE_FEATURE(kPointerLockRestoreScreenPosition,
 #endif
 );
 
+// When enabled, the browser only shows a popup widget (e.g. a <select> popup)
+// if the frame that created it is the focused frame, and closes popup widgets
+// when focus moves to a different frame. See https://crbug.com/573982579.
+// TODO(crbug.com/573982579): Remove this killswitch after it has been on
+// stable for a few milestones.
+BASE_FEATURE(kPopupWidgetRequiresFocusedCreator,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+// If enabled, NavigationControllerImpl::SetActive() posts the load of a tab
+// that needs a reload (e.g., a discarded or crashed tab becoming visible)
+// instead of starting it synchronously. See https://crbug.com/592511776.
+BASE_FEATURE(kPostLoadIfNecessaryOnSetActive, base::FEATURE_ENABLED_BY_DEFAULT);
+
 // If enabled, responses with an operative Cookie-Indices will not be used
 // if the relevant cookie values have changed.
 BASE_FEATURE(kPrefetchCookieIndices, base::FEATURE_DISABLED_BY_DEFAULT);
@@ -934,6 +947,11 @@ BASE_FEATURE(kUpdateDirectManipulationHelperOnParentChange,
 BASE_FEATURE(kValidateNetworkServiceProcessIdentity,
              base::FEATURE_DISABLED_BY_DEFAULT);
 #endif  // BUILDFLAG(IS_MAC)
+
+// Gates DedicatedWorker BrowserInterfaceBroker binders until script load starts
+// (killswitch for crbug.com/585386594).
+BASE_FEATURE(kVerifyScriptLoadStartedForDedicatedWorkerBinders,
+             base::FEATURE_ENABLED_BY_DEFAULT);
 
 // Pre-warm up the network process on browser startup.
 #if BUILDFLAG(IS_ANDROID)
