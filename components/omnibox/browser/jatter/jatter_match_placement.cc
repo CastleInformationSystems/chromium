@@ -51,7 +51,33 @@ void InsertMatchAt(AutocompleteResult& result,
   std::rotate(result.begin() + index, result.end() - 1, result.end());
 }
 
+// A search for the user's query on the default engine: not a calculator,
+// clipboard or voice row, and not another engine's (or Ask Jatter's) keyword.
+bool IsQuerySearch(const AutocompleteMatch& match) {
+  using Type = omnibox::AutocompleteMatchType;
+  return AutocompleteMatch::IsSearchType(match.type) &&
+         match.type != Type::kSearchOtherEngine &&
+         match.type != Type::kCalculator &&
+         match.type != Type::kClipboardText &&
+         match.type != Type::kClipboardImage &&
+         match.type != Type::kVoiceSuggest &&
+         !ui::PageTransitionCoreTypeIs(match.transition,
+                                       ui::PAGE_TRANSITION_KEYWORD) &&
+         !IsPromptUrl(match.destination_url);
+}
+
 }  // namespace
+
+std::optional<std::u16string> InlineCompletedSearch(
+    std::u16string_view typed_text,
+    const AutocompleteMatch& default_match) {
+  // The omnibox shows the typed text followed by the inline completion.
+  if (default_match.inline_autocompletion.empty() ||
+      !IsQuerySearch(default_match)) {
+    return std::nullopt;
+  }
+  return std::u16string(typed_text) + default_match.inline_autocompletion;
+}
 
 std::optional<AutocompleteMatch> PlaceAskJatterMatch(
     const AutocompleteMatch& ask_jatter,
@@ -64,6 +90,11 @@ std::optional<AutocompleteMatch> PlaceAskJatterMatch(
   // Rules 1 and 2: take out Ask Jatter, wherever upstream's ranking put it,
   // and the rows that echo it. The default match stays, whatever it is.
   const AutocompleteMatch* default_match = result.default_match();
+  // Rule 4's first case. Rules 1 and 2 keep the default match, so this holds
+  // after them too.
+  const bool follows_completed_search =
+      default_match &&
+      InlineCompletedSearch(input.text(), *default_match).has_value();
   const AutocompleteProvider* provider = ask_jatter.provider;
   result.EraseMatchesWhere([&](const AutocompleteMatch& match) {
     if (&match == default_match) {
@@ -98,10 +129,13 @@ std::optional<AutocompleteMatch> PlaceAskJatterMatch(
       prefers_jatter && !input.in_keyword_mode() && search_index == 0u &&
       IsPlainSearchDefault(*result.match_at(0));
 
-  // Rule 4.
+  // Rule 4. A completed search is never a plain search default, so the first
+  // two cases don't overlap.
   size_t index;
   if (jatter_is_default) {
     index = 0;
+  } else if (follows_completed_search) {
+    index = 1;
   } else if (search_index) {
     index = prefers_jatter ? *search_index : *search_index + 1;
   } else {
@@ -117,15 +151,17 @@ std::optional<AutocompleteMatch> PlaceAskJatterMatch(
   placed.allowed_to_be_default_match = jatter_is_default;
 
   // Rule 5.
-  if (search_index) {
-    const AutocompleteMatch& search = *result.match_at(*search_index);
-    placed.relevance = std::max(
-        1, prefers_jatter ? search.relevance + 1 : search.relevance - 1);
+  const AutocompleteMatch* neighbour = nullptr;
+  if (follows_completed_search && result.default_match()) {
+    neighbour = result.default_match();
+    placed.relevance = std::max(1, neighbour->relevance - 1);
+  } else if (search_index) {
+    neighbour = result.match_at(*search_index);
+    placed.relevance = std::max(1, prefers_jatter ? neighbour->relevance + 1
+                                                  : neighbour->relevance - 1);
+  } else if (!result.empty()) {
+    neighbour = result.match_at(index > 0 ? index - 1 : 0);
   }
-  const AutocompleteMatch* neighbour =
-      search_index ? result.match_at(*search_index)
-      : result.empty() ? nullptr
-                       : result.match_at(index > 0 ? index - 1 : 0);
   if (neighbour) {
     placed.suggestion_group_id = neighbour->suggestion_group_id;
   }

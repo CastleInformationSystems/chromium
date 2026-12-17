@@ -141,7 +141,7 @@ Paths are relative to `src/` unless they start with `beacon_development/` (the J
   1. Takes out our row and other rows whose destination is a Jatter prompt URL (history and shortcut echoes), except the default match. That makes deduplication deterministic.
   2. Re-inserts our row even if upstream culled it. Then the list mustn't grow: if our row had been culled, the last row that is neither the default nor the verbatim row goes.
   3. **Hard rules (R2).** Jatter may be the default only if `prefers_jatter`, upstream's default is the verbatim search row (`SEARCH_WHAT_YOU_TYPED`, no `inline_autocompletion`, not a `KEYWORD` transition), and the input isn't in keyword mode. So it never replaces a URL or navigation what-you-typed default.
-  4. Positions the row: Jatter at index 0 and verbatim at index 1 when it is the default. Otherwise directly above (`prefers_jatter`) or below the verbatim row, never above the default; with no verbatim row, directly below the default.
+  4. Positions the row: Jatter at index 0 and verbatim at index 1 when it is the default. Otherwise directly above (`prefers_jatter`) or below the verbatim row, never above the default; with no verbatim row, directly below the default. *(Changed 2026-12-17: when the default is a search that inline-completes the input, the row asks that completed search and goes directly below it. See "Inline-completed searches" at the end.)*
   5. Sets relevance to verbatim ± 1 and copies the verbatim row's `suggestion_group_id` (Android groups typed input).
 - **Default stability across passes.** Upstream keeps the last default match on async passes (`default_match_to_preserve`). When that was Ask Jatter, `JatterProvider::AdjustDefaultMatchToPreserve()` points it at the verbatim row Jatter displaced. Upstream then keeps the verbatim row, as it would without Jatter, and placement puts Jatter back on top. Without this, a late inline autocompletion would take the default from under the user.
 - Upstream touches, each one marked:
@@ -200,7 +200,7 @@ Paths are relative to `src/` unless they start with `beacon_development/` (the J
 
 **Stage 3: Desktop UI** (**done 2026-12-07**; see the Stage 3 report below for what changed from this plan)
 - Icon: a placeholder `components/omnibox/browser/vector_icons/jatter.icon` (copied from `rag_ingestion.icon`), a branch in `AutocompleteMatch::GetVectorIcon` for `kJatter`, and a WebUI `searchbox_handler.cc` mapping with an SVG.
-- Shortcut: in `OmniboxViewViews::HandleKeyEvent`, intercept Ctrl+Shift+Enter (Windows) or Cmd+Shift+↩ (Mac) after the modifier metric is logged. It opens Jatter in the current tab with the text the omnibox shows: the typed text, or the row the user arrowed to (as Ctrl+Enter does), never inline autocompletion.
+- Shortcut: in `OmniboxViewViews::HandleKeyEvent`, intercept Ctrl+Shift+Enter (Windows) or Cmd+Shift+↩ (Mac) after the modifier metric is logged. It opens Jatter in the current tab with the text the omnibox shows: the typed text, or the row the user arrowed to (as Ctrl+Enter does), never inline autocompletion. *(Changed 2026-12-17: a search's inline completion now counts, as in the row; a URL's still doesn't. See "Inline-completed searches" at the end.)*
 - Check the accessibility label for the row.
 - chrome://flags entry for `kJatterOmniboxAskRow`, with a "without @jatter" variation.
 - Tests:
@@ -433,7 +433,7 @@ Paths are relative to `src/` unless they start with `beacon_development/` (the J
 - **Icon.** The row shows the Jatter mascot in the Views popup, and so does `@jatter` in the "@" list.
 - **Screen readers.** The row is read as "why is the sky blue, Ask Jatter, 1 of 5". It used to be "why is the sky blue search", which is exactly how the search row is read. "Ask Jatter" is upstream's already-translated "Ask $1" description, so no new string was needed.
 - **Shortcut.** Cmd+Shift+Return on Mac, Ctrl+Shift+Enter on Windows, Linux and ChromeOS.
-  - It asks Jatter in the current tab about the text the omnibox shows: the row the user arrowed to, otherwise what they typed. It never uses inline autocompletion, the same rule Ctrl+Enter follows.
+  - It asks Jatter in the current tab about the text the omnibox shows: the row the user arrowed to, otherwise what they typed. It never uses inline autocompletion, the same rule Ctrl+Enter follows. *(Changed 2026-12-17: a search's inline completion now counts; see "Inline-completed searches" at the end.)*
   - It builds the same match and opens it through the same `OpenMatch` path as the row, so history, metrics and the shortcuts-DB skip are identical.
   - It also works on URL-like text, where no row is shown.
   - It keeps upstream's meaning when the feature is off, when nothing is typed or arrowed to (the omnibox shows the page URL), in keyword mode, or when the `@jatter` engine is missing.
@@ -1001,3 +1001,22 @@ Each turns the feature off for upstream's own checks and is marked `JATTER(omnib
 - ~~The web `%` bug (F3).~~ Corrected 2026-12-08: there is none in the live web app; see F3.
 - Android: compile and run on a Linux host.
 - None of section 6's questions are open; all were answered by 2026-12-08.
+
+### Inline-completed searches (2026-12-17, branch `development`)
+
+**Request (user, 2026-12-17):** when the omnibox inline-completes a search (typing "tallest tree" shows "tallest tree in the world"), the Ask Jatter row, the shortcut and the location bar button should ask the completed search, as Enter searches it. Until now all three asked only the typed text: Stage 2's row was built from the input, and Stage 3's shortcut copied Ctrl+Enter's rule. Upstream's own AI Mode button already used the completed text (`current_match_.contents`).
+
+**What changes**
+- `jatter::InlineCompletedSearch(typed, default_match)` (`jatter_match_placement.{h,cc}`): the typed text followed by the default match's `inline_autocompletion`, when the default is a search for the query. That excludes another engine's searches (`SEARCH_OTHER_ENGINE` or a `KEYWORD` transition), calculator, clipboard and voice rows, and Jatter prompt URLs. URL and title completions ("exam" completing to example.com) give nothing, so Ask Jatter keeps the typed text there.
+- `JatterProvider::PromptText()` wraps it. `PlaceMatch()` rebuilds the row with that text once the sorted result's default match is known; `Start()` only sees the typed text.
+- Placement rule 4 gains a first case: a row that follows a completed search goes directly below the default match, whichever way `prefers_jatter` points. Rule 5 then takes the default's group and its relevance minus 1. Rule 3 (R2) is unchanged: a completed search stays the default, and Enter still searches, even with the Enter setting on Ask Jatter.
+- `OmniboxEditModel::AskJatter()`, behind the shortcut and the AI Mode button: with no temporary text it asks `JatterProvider::PromptText(user_text_, &current_match_)`. `current_match_` is the default match the omnibox shows, and the controller clears it together with the displayed completion. An arrowed-to row still sends its own text.
+- Deleting the completion (Backspace or Delete) makes upstream rerun autocomplete without one, so the row goes back to the typed text.
+- iOS and Android need no change: they draw the row the shared provider builds, and they have no shortcut or button.
+- M159 has no `prefix_autocompletion` (split autocompletion is gone), so a completion only ever follows the typed text.
+
+**Tests** (Mac, `out/staging_debug`, 2026-12-17)
+- `components_unittests`: new `JatterMatchPlacementTest` cases (the completed query; only searches complete the prompt; the row follows a completed search with either preference; a completed search that isn't the default doesn't count), `JatterControllerTest` cases through the controller (asks the completed search; with the Enter setting on Ask Jatter the completed search stays the default; a URL completion keeps the typed text) and `JatterPromptTextTest.FollowsOnlyACompletedSearch`. The Jatter filter passes 54/54, and the omnibox filter from "On by default" passes in full (5,074 tests at M159).
+- `browser_tests`: new `JatterOmniboxBrowserTest.ShortcutAsksTheCompletedSearch`, `AiModeButtonAsksTheCompletedSearch` and `ShortcutSkipsUrlCompletions`. browser_tests' providers never complete a search by themselves, so these hand the edit model a completing default match through `OnPopupDataChanged()`, as the controller does. `JatterOmnibox*` passes 33/33.
+- `gn check` passes for `//components/omnibox/browser:*`, `//chrome/browser/ui/omnibox:*` and `//chrome/test:browser_tests`; clang-format is clean.
+- **Not run:** iOS `ios_jatter_omnibox_unittests`, Android (no Linux host), broader `browser_tests` filters, and a manual check with live Google suggestions.
