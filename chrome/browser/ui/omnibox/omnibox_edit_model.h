@@ -337,10 +337,12 @@ class OmniboxEditModel {
                                   bool command);
 
   // Asks Jatter, in the current tab, about the text the omnibox shows: the
-  // suggestion the user arrowed to, or else what they typed (never inline
-  // autocompletion). Opens it the same way as the Ask Jatter row. Returns false
-  // without doing anything when Ask Jatter is off or doesn't apply: no text
-  // typed or arrowed to, keyword mode, or no @jatter engine.
+  // suggestion the user arrowed to, or else what they typed, including the
+  // inline autocompletion when that completes a search (as the Ask Jatter row
+  // does; see JatterProvider::PromptText()), but not a URL's. Opens it the
+  // same way as the Ask Jatter row. Returns false without doing anything when
+  // Ask Jatter is off or doesn't apply: no text typed or arrowed to, keyword
+  // mode, or no @jatter engine.
   bool AskJatter(base::TimeTicks match_selection_timestamp);
 
   // Space after "@j" or a longer start of "@jatter": enters @jatter's keyword

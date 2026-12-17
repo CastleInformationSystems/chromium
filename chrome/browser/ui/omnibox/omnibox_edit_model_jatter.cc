@@ -64,8 +64,14 @@ bool OmniboxEditModel::AskJatter(base::TimeTicks match_selection_timestamp) {
     return false;
   }
 
-  // Like Ctrl+Enter's text (see AcceptInput()).
-  const std::u16string text = has_temporary_text_ ? GetText() : user_text_;
+  // The row the user arrowed to, like Ctrl+Enter's text (see AcceptInput()).
+  // Otherwise what the Ask Jatter row asks: the typed text, or the search the
+  // default match completes it to (`current_match_` is the default match
+  // while there's no temporary text).
+  const std::u16string text =
+      has_temporary_text_
+          ? GetText()
+          : JatterProvider::PromptText(user_text_, &current_match_);
   std::optional<AutocompleteMatch> match = JatterProvider::CreateAskJatterMatch(
       jatter_provider, text, controller_->client()->GetTemplateURLService());
   if (!match) {

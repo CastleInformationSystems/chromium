@@ -469,6 +469,23 @@ class JatterControllerTest : public testing::Test {
     return match;
   }
 
+  // A search suggestion that inline-completes `text` with `completion`.
+  static AutocompleteMatch CompletedSearchRow(
+      const std::u16string& text,
+      const std::u16string& completion) {
+    AutocompleteMatch match(nullptr, 1400, false,
+                            omnibox::AutocompleteMatchType::kSearchSuggest);
+    match.contents = text + completion;
+    match.contents_class = {{0, ACMatchClassification::NONE}};
+    match.fill_into_edit = text + completion;
+    match.keyword = u"search.test";
+    match.destination_url =
+        GURL("https://search.test/?q=" + base::UTF16ToUTF8(text + completion));
+    match.inline_autocompletion = completion;
+    match.allowed_to_be_default_match = true;
+    return match;
+  }
+
   static AutocompleteMatch InlineHistoryRow() {
     AutocompleteMatch match(nullptr, 1400, false,
                             omnibox::AutocompleteMatchType::kHistoryUrl);
@@ -563,6 +580,67 @@ TEST_F(JatterControllerTest, InlineAutocompletionKeepsTheDefault) {
       Input(text));
 
   EXPECT_THAT(Rows(), ElementsAre(u"whyisthesky.test", u"jatter", text));
+}
+
+// When the default search completes the typed text, Ask Jatter asks the
+// completed search, as Enter would search it, and sits right below it.
+TEST_F(JatterControllerTest, AsksTheCompletedSearch) {
+  const std::u16string text = u"tallest tree";
+  const std::u16string completed = u"tallest tree in the world";
+  controller_.SimulateAutocompletePass(
+      /*sync=*/true, /*done=*/true,
+      {SearchRow(text), CompletedSearchRow(text, u" in the world")},
+      Input(text));
+
+  EXPECT_THAT(Rows(), ElementsAre(completed, u"jatter", text));
+  const AutocompleteMatch& ask = *controller_.published_result_.match_at(1);
+  EXPECT_EQ(ask.contents, completed);
+  EXPECT_EQ(ask.fill_into_edit, completed);
+  EXPECT_EQ(ask.destination_url, jatter::BuildPromptUrl(completed));
+  EXPECT_FALSE(ask.allowed_to_be_default_match);
+}
+
+// The hard rules hold for completed searches too: with the setting on Ask
+// Jatter, the completed search stays the default.
+TEST_F(JatterControllerTest, JatterSettingKeepsTheCompletedSearch) {
+  SetEnterDefault(controller_.autocomplete_provider_client()->GetPrefs(),
+                  jatter::OmniboxEnterDefault::kJatter);
+  const std::u16string text = u"tallest tree";
+  controller_.SimulateAutocompletePass(
+      /*sync=*/true, /*done=*/true,
+      {SearchRow(text), CompletedSearchRow(text, u" in the world")},
+      Input(text));
+
+  EXPECT_THAT(Rows(),
+              ElementsAre(u"tallest tree in the world", u"jatter", text));
+}
+
+// A URL's completion isn't a question: Ask Jatter keeps the typed text.
+TEST_F(JatterControllerTest, UrlCompletionKeepsTheTypedText) {
+  const std::u16string text = u"why is the sky blue";
+  controller_.SimulateAutocompletePass(
+      /*sync=*/true, /*done=*/true, {SearchRow(text), InlineHistoryRow()},
+      Input(text));
+
+  ASSERT_THAT(Rows(), ElementsAre(u"whyisthesky.test", u"jatter", text));
+  EXPECT_EQ(controller_.published_result_.match_at(1)->destination_url,
+            jatter::BuildPromptUrl(text));
+}
+
+TEST(JatterPromptTextTest, FollowsOnlyACompletedSearch) {
+  AutocompleteMatch search(nullptr, 1400, false,
+                           omnibox::AutocompleteMatchType::kSearchSuggest);
+  search.inline_autocompletion = u" in the world";
+  EXPECT_EQ(JatterProvider::PromptText(u"tallest tree", &search),
+            u"tallest tree in the world");
+
+  EXPECT_EQ(JatterProvider::PromptText(u"tallest tree", nullptr),
+            u"tallest tree");
+
+  AutocompleteMatch url(nullptr, 1400, false,
+                        omnibox::AutocompleteMatchType::kHistoryUrl);
+  url.inline_autocompletion = u"s.test";
+  EXPECT_EQ(JatterProvider::PromptText(u"tallest tree", &url), u"tallest tree");
 }
 
 // "Pressing Enter in the address bar" set to Ask Jatter.

@@ -50,7 +50,10 @@
 #include "components/jatter/core/jatter_prefs.h"
 #include "components/jatter/core/jatter_prompt_url.h"
 #include "components/omnibox/browser/autocomplete_controller.h"
+#include "components/omnibox/browser/autocomplete_enums.h"
 #include "components/omnibox/browser/autocomplete_input.h"
+#include "components/omnibox/browser/autocomplete_match.h"
+#include "components/omnibox/browser/autocomplete_match_type.h"
 #include "components/omnibox/browser/autocomplete_result.h"
 #include "components/omnibox/browser/jatter/jatter_provider.h"
 #include "components/omnibox/browser/mock_aim_eligibility_service.h"
@@ -255,6 +258,32 @@ class JatterOmniboxBrowserTest : public InProcessBrowserTest {
         jatter::prefs::kJatterOmniboxEnterDefault, static_cast<int>(value));
   }
 
+  // A default match of `type` for `typed` text that inline-completes it with
+  // `completion`.
+  static AutocompleteMatch Completing(omnibox::AutocompleteMatchType type,
+                                      const std::u16string& typed,
+                                      const std::u16string& completion,
+                                      const GURL& url) {
+    AutocompleteMatch match(nullptr, 1400, /*deletable=*/false, type);
+    match.contents = typed + completion;
+    match.fill_into_edit = typed + completion;
+    match.inline_autocompletion = completion;
+    match.destination_url = url;
+    match.allowed_to_be_default_match = true;
+    return match;
+  }
+
+  // Shows `match` in the omnibox as the default match, inline autocompletion
+  // and all, the way the controller does when it becomes the default.
+  // browser_tests' providers never complete a search by themselves.
+  void ShowDefault(const AutocompleteMatch& match) {
+    edit_model()->OnPopupDataChanged(
+        std::u16string(), /*is_temporary_text=*/false,
+        match.inline_autocompletion, /*keyword=*/std::u16string(),
+        /*keyword_placeholder=*/std::u16string(), KeywordState::kNone,
+        /*additional_text=*/std::u16string(), match);
+  }
+
   base::test::ScopedFeatureList feature_list_;
   raw_ptr<BrowserWindowInterface> target_ = nullptr;
 };
@@ -455,6 +484,44 @@ IN_PROC_BROWSER_TEST_F(JatterOmniboxBrowserTest, AiModeButtonAsksJatter) {
   Type(u"weather");
   EXPECT_EQ(ClickAiModeButtonAndWait(), jatter::BuildPromptUrl(u"weather"));
   EXPECT_EQ(browser()->tab_strip_model()->count(), 1);
+}
+
+// The shortcut and the button ask what the row asks: a search the omnibox
+// completed, as Enter would search it, but never a URL's completion.
+
+IN_PROC_BROWSER_TEST_F(JatterOmniboxBrowserTest,
+                       ShortcutAsksTheCompletedSearch) {
+  Type(u"tallest tree");
+  ShowDefault(
+      Completing(omnibox::AutocompleteMatchType::kSearchSuggest,
+                 u"tallest tree", u" in the world",
+                 GURL("https://search.test/?q=tallest+tree+in+the+world")));
+  ASSERT_EQ(omnibox_view()->GetText(), u"tallest tree in the world");
+
+  EXPECT_EQ(PressReturnAndWait(kShortcutFlags),
+            jatter::BuildPromptUrl(u"tallest tree in the world"));
+}
+
+IN_PROC_BROWSER_TEST_F(JatterOmniboxBrowserTest,
+                       AiModeButtonAsksTheCompletedSearch) {
+  Type(u"tallest tree");
+  ShowDefault(
+      Completing(omnibox::AutocompleteMatchType::kSearchSuggest,
+                 u"tallest tree", u" in the world",
+                 GURL("https://search.test/?q=tallest+tree+in+the+world")));
+
+  EXPECT_EQ(ClickAiModeButtonAndWait(),
+            jatter::BuildPromptUrl(u"tallest tree in the world"));
+}
+
+IN_PROC_BROWSER_TEST_F(JatterOmniboxBrowserTest, ShortcutSkipsUrlCompletions) {
+  Type(u"exam");
+  ShowDefault(Completing(omnibox::AutocompleteMatchType::kHistoryUrl, u"exam",
+                         u"ple.com", GURL("https://example.com/")));
+  ASSERT_EQ(omnibox_view()->GetText(), u"example.com");
+
+  EXPECT_EQ(PressReturnAndWait(kShortcutFlags),
+            jatter::BuildPromptUrl(u"exam"));
 }
 
 IN_PROC_BROWSER_TEST_F(JatterOmniboxBrowserTest, AddingContextAsksJatter) {

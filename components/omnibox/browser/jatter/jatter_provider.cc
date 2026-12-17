@@ -132,6 +132,16 @@ std::optional<AutocompleteMatch> JatterProvider::CreateAskJatterMatch(
   return match;
 }
 
+// static
+std::u16string JatterProvider::PromptText(
+    std::u16string_view typed_text,
+    const AutocompleteMatch* default_match) {
+  std::optional<std::u16string> completed =
+      default_match ? jatter::InlineCompletedSearch(typed_text, *default_match)
+                    : std::nullopt;
+  return completed ? *std::move(completed) : std::u16string(typed_text);
+}
+
 void JatterProvider::Start(const AutocompleteInput& input,
                            bool minimal_changes) {
   matches_.clear();
@@ -185,7 +195,17 @@ void JatterProvider::PlaceMatch(const AutocompleteInput& input,
   if (matches_.empty()) {
     return;
   }
+
+  // Start() saw only the typed text. Now that the default match is known, ask
+  // the search it completes, if it does.
+  std::optional<AutocompleteMatch> completed;
+  const std::u16string prompt =
+      PromptText(input.text(), result.default_match());
+  if (prompt != input.text()) {
+    completed =
+        CreateAskJatterMatch(this, prompt, client_->GetTemplateURLService());
+  }
   displaced_default_match_ =
-      jatter::PlaceAskJatterMatch(matches_.front(), prefers_jatter_, input,
-                                  result);
+      jatter::PlaceAskJatterMatch(completed ? *completed : matches_.front(),
+                                  prefers_jatter_, input, result);
 }

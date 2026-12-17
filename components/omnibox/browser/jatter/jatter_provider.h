@@ -32,6 +32,9 @@ class TemplateURLService;
 // allow. Whether it goes above or below follows the "Pressing Enter in the
 // address bar" setting (jatter::OmniboxEnterDefault): always above, always
 // below, or, by default, above for questions and tasks and below otherwise.
+// When the default match is a search that inline-completes the typed text,
+// the row asks that completed search instead and sits right below it (see
+// PromptText()).
 //
 // Synchronous and on-device: the text is classified locally, and nothing about
 // it is logged or kept beyond the current result.
@@ -57,6 +60,14 @@ class JatterProvider : public AutocompleteProvider {
       AutocompleteProvider* provider,
       std::u16string_view text,
       TemplateURLService* template_url_service);
+
+  // What Ask Jatter asks for `typed_text` while `default_match` is the
+  // default: the search the omnibox shows when the default match is a search
+  // that inline-completes the typed text, as Enter would run it ("tallest
+  // tree" completed to "tallest tree in the world"); otherwise the typed text.
+  // The row, the shortcut and the location bar button all ask this.
+  static std::u16string PromptText(std::u16string_view typed_text,
+                                   const AutocompleteMatch* default_match);
 
   // AutocompleteProvider:
   void Start(const AutocompleteInput& input, bool minimal_changes) override;

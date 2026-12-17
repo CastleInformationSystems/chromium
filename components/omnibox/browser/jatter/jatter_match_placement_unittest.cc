@@ -31,6 +31,7 @@ namespace {
 using ::testing::ElementsAre;
 
 constexpr char16_t kQuestion[] = u"why is the sky blue";
+constexpr char16_t kCompletedQuestion[] = u"why is the sky blue at night";
 constexpr int kSearchRelevance = 1300;
 
 class JatterMatchPlacementTest : public testing::Test {
@@ -80,6 +81,16 @@ class JatterMatchPlacementTest : public testing::Test {
                                bool allowed_to_be_default = false) {
     return Match(history_.get(), omnibox::AutocompleteMatchType::kHistoryUrl, name, url,
                  relevance, allowed_to_be_default);
+  }
+
+  // A search suggestion that inline-completes kQuestion to "why is the sky
+  // blue at night", allowed to be the default.
+  AutocompleteMatch CompletedSearch(int relevance = 1400) {
+    AutocompleteMatch match =
+        Suggestion(std::u16string(kCompletedQuestion), relevance);
+    match.allowed_to_be_default_match = true;
+    match.inline_autocompletion = u" at night";
+    return match;
   }
 
   AutocompleteMatch AskJatter() {
@@ -281,6 +292,75 @@ TEST_F(JatterMatchPlacementTest, JoinsTheSearchRowsGroup) {
 
   EXPECT_THAT(Contents(), ElementsAre(u"h", u"search", u"ask"));
   EXPECT_EQ(Ask().suggestion_group_id, omnibox::GROUP_SEARCH);
+}
+
+// Inline-completed searches: what Ask Jatter asks, and where it goes.
+
+TEST_F(JatterMatchPlacementTest, CompletedSearchIsTheQueryTheOmniboxShows) {
+  EXPECT_EQ(InlineCompletedSearch(kQuestion, CompletedSearch()),
+            kCompletedQuestion);
+}
+
+TEST_F(JatterMatchPlacementTest, OnlySearchesCompleteThePrompt) {
+  AutocompleteMatch no_completion = CompletedSearch();
+  no_completion.inline_autocompletion.clear();
+  EXPECT_FALSE(InlineCompletedSearch(kQuestion, no_completion));
+
+  AutocompleteMatch url = HistoryRow(u"h", "https://h.test/", 1400,
+                                     /*allowed_to_be_default=*/true);
+  url.inline_autocompletion = u"h.test";
+  EXPECT_FALSE(InlineCompletedSearch(kQuestion, url));
+
+  AutocompleteMatch keyword = CompletedSearch();
+  keyword.transition = ui::PAGE_TRANSITION_KEYWORD;
+  EXPECT_FALSE(InlineCompletedSearch(kQuestion, keyword));
+
+  AutocompleteMatch other_engine = CompletedSearch();
+  other_engine.type = omnibox::AutocompleteMatchType::kSearchOtherEngine;
+  EXPECT_FALSE(InlineCompletedSearch(kQuestion, other_engine));
+
+  AutocompleteMatch calculator = CompletedSearch();
+  calculator.type = omnibox::AutocompleteMatchType::kCalculator;
+  EXPECT_FALSE(InlineCompletedSearch(kQuestion, calculator));
+
+  // An earlier Ask Jatter prompt.
+  AutocompleteMatch echo = CompletedSearch();
+  echo.destination_url = BuildPromptUrl(kCompletedQuestion);
+  EXPECT_FALSE(InlineCompletedSearch(kQuestion, echo));
+}
+
+TEST_F(JatterMatchPlacementTest, FollowsACompletedSearch) {
+  // Directly below the completed search, not next to the search row further
+  // down, and never the default, whichever way the user prefers.
+  for (bool prefers_jatter : {false, true}) {
+    SCOPED_TRACE(prefers_jatter);
+    result_.Reset();
+    AutocompleteMatch completed = CompletedSearch();
+    completed.suggestion_group_id = omnibox::GROUP_OTHER_NAVS;
+    SetResult({completed, Suggestion(u"a", 1350),
+               SearchRow(/*allowed_to_be_default=*/false), AskJatter()});
+
+    EXPECT_FALSE(Place(prefers_jatter));
+
+    EXPECT_THAT(Contents(),
+                ElementsAre(kCompletedQuestion, u"ask", u"a", u"search"));
+    EXPECT_EQ(result_.default_match()->contents, kCompletedQuestion);
+    EXPECT_FALSE(Ask().allowed_to_be_default_match);
+    EXPECT_EQ(Ask().relevance, 1399);
+    EXPECT_EQ(Ask().suggestion_group_id, omnibox::GROUP_OTHER_NAVS);
+  }
+}
+
+TEST_F(JatterMatchPlacementTest, CompletedSearchNeedsTheDefaultSlot) {
+  // A completed search that isn't the default doesn't show in the omnibox, so
+  // Ask Jatter stays with the search row.
+  AutocompleteMatch completed = CompletedSearch(1200);
+  completed.allowed_to_be_default_match = false;
+  SetResult({SearchRow(), completed, AskJatter()});
+
+  Place(false);
+
+  EXPECT_THAT(Contents(), ElementsAre(u"search", u"ask", kCompletedQuestion));
 }
 
 }  // namespace
